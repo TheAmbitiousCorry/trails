@@ -394,3 +394,21 @@ func TestOnlyDoesNotTakeADirectoryThatIsOnlyAPrefix(t *testing.T) {
 		t.Fatalf("parsed %q: dir: server/internal/billing/ is not an anchor on server/internal", got)
 	}
 }
+
+func TestSearchFindsWordsInTextWrittenWithoutSpaces(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, ".trail/id", "plaintest06\n")
+	write(t, root, ".trail/settings.yml", "docs: [d]\n")
+	write(t, root, "d/x.md", "## Notes\n\n東京は大きい。\n\n## Other\n\nUnrelated line about paint.\n\n## ภาษา\n\nสวัสดีครับ\n")
+	ix := load(t, root)
+	for q, want := range map[string]string{"東京": "d/x.md#notes", "大きい": "d/x.md#notes", "สวัสดี": "d/x.md#ภาษา"} {
+		h, err := ix.Search(q, "")
+		if err != nil || len(h) == 0 || h[0].Ref() != want || !h[0].Good {
+			t.Errorf("%q: %v %v", q, h, err)
+			continue
+		}
+		if len(h[0].Lines) == 0 {
+			t.Errorf("%q: no line shown", q)
+		}
+	}
+}

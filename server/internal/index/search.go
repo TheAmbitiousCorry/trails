@@ -244,7 +244,17 @@ func (t term) tf(u *unit) float64 {
 	case phrase:
 		return float64(strings.Count(" "+u.norm+" ", " "+t.text+" "))
 	}
-	return u.counts[t.text]
+	if n := u.counts[t.text]; n > 0 || !unspaced(t.text) {
+		return n
+	}
+	return float64(strings.Count(u.lower, t.text))
+}
+
+// unspaced reports a word in a script written without spaces (Han, Hiragana, Katakana), where a word of the query is a part of a longer run of the text.
+func unspaced(w string) bool {
+	return strings.IndexFunc(w, func(r rune) bool {
+		return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana)
+	}) >= 0
 }
 
 // units are the searchable pieces: every entry whole, and every section of every plain file, limited to the document `in` names when it is not empty.
@@ -384,7 +394,7 @@ func (u *unit) snippets(terms []term, pages []string) []SnippetLine {
 			hit, at := false, -1
 			switch t.kind {
 			case word:
-				if set[t.text] {
+				if set[t.text] || unspaced(t.text) && strings.Contains(lower, t.text) {
 					hit = true
 					at = strings.Index(lower, t.text)
 				}
