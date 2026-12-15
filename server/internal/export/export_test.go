@@ -283,18 +283,22 @@ func TestMapMdIsCreatedWithSignsAndDefinedTags(t *testing.T) {
 	}
 }
 
-func TestHistoryIsKeptOnlyWhenAsked(t *testing.T) {
+func TestHistoryIsWrittenUnlessLeftOut(t *testing.T) {
 	f := newFixture(t)
 	f.standard()
 	f.exec(`INSERT INTO versions (entry_id, body_json, title, read_when, anchors_json, actor, created_at) VALUES ('sum-ok', '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"older words"}]}]}', 'Old title', 'old rw', '[{"type":"file","path_or_url":"src/a.go","hash":"abc","ok":true},{"type":"dir","path_or_url":"src/sub","hash":"def","ok":true},{"type":"commit","hash":"0123abc","ok":true}]', 's-0', '2026-10-28T00:00:00Z')`)
-	run(t, f, true)
-	if _, err := os.Stat(filepath.Join(f.repo, ".trail", "history")); !os.IsNotExist(err) {
-		t.Fatal("history written without --history")
-	}
-	rep, err := Run(context.Background(), Options{Repo: f.repo, Home: f.home, Apply: true, History: true})
+	left, err := Run(context.Background(), Options{Repo: f.repo, Home: f.home, NoHistory: true})
 	if err != nil {
 		t.Fatal(err)
 	}
+	counted := false
+	for _, d := range left.Dropped {
+		counted = counted || strings.HasPrefix(d.Name, "versions")
+	}
+	if !counted {
+		t.Errorf("history left out must be counted as dropped: %v", left.Dropped)
+	}
+	rep := run(t, f, true)
 	b, err := os.ReadFile(filepath.Join(f.repo, ".trail", "history", "entry", "sum-ok.jsonl"))
 	if err != nil || !strings.Contains(string(b), "older words") || !strings.Contains(string(b), `"actor":"s-0"`) || !strings.HasPrefix(string(b), `{"unit":"entry:sum-ok",`) {
 		t.Fatalf("history: %v %s", err, b)

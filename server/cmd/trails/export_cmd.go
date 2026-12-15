@@ -13,11 +13,11 @@ import (
 
 // runExport is `trails export`: write an old project database out as files under .trail/. A dry run unless --apply.
 func runExport(args []string, stdout, stderr io.Writer) int {
-	var apply, history bool
+	var apply, noHistory bool
 	var home string
 	repo, _, ok := docFlags("export", args, stderr, func(fs *flag.FlagSet) {
 		fs.BoolVar(&apply, "apply", false, "back the database up and write the files; without it nothing is written")
-		fs.BoolVar(&history, "history", false, "also write each entry's earlier versions to .trail/history/<id>.jsonl")
+		fs.BoolVar(&noHistory, "no-history", false, "leave each entry's earlier versions out of .trail/history/entry/; they stay in the backup")
 		fs.StringVar(&home, "home", trailsHome(), "Trail home (default $TRAILS_HOME, else ~/.trail)")
 	})
 	if !ok {
@@ -53,7 +53,7 @@ func runExport(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	rep, err := export.Run(ctx, export.Options{Repo: repo, Home: filepath.Clean(home), Apply: apply, History: history})
+	rep, err := export.Run(ctx, export.Options{Repo: repo, Home: filepath.Clean(home), Apply: apply, NoHistory: noHistory})
 	if err != nil {
 		fmt.Fprintln(stderr, "trails export:", err)
 		return 1

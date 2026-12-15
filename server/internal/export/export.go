@@ -27,7 +27,7 @@ type Options struct {
 	Repo    string // checkout top level; its .trail/id names the project
 	Home    string // Trails home holding <id>/trail.db
 	Apply   bool   // write; without it nothing in the repo or the home changes
-	History bool   // also write .trail/history/<id>.jsonl from the versions table
+	NoHistory bool // leave the versions table out; by default each entry's earlier versions go to .trail/history/entry/<id>.jsonl
 	Now     func() time.Time
 }
 
@@ -143,7 +143,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		written[e.ID] = true
 	}
 
-	rep.Dropped = dropped(src, written, o.History)
+	rep.Dropped = dropped(src, written, !o.NoHistory)
 	if walked > 0 {
 		rep.Dropped = append(rep.Dropped, Count{"folder anchors that no longer held, kept with their old hash as walk: (not recomputed)", walked})
 	}
@@ -184,7 +184,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	}
 	defer os.RemoveAll(stage)
 
-	if err := stageFiles(stage, src, files, planned, o.History, run); err != nil {
+	if err := stageFiles(stage, src, files, planned, !o.NoHistory, run); err != nil {
 		return nil, err
 	}
 	if testHook != nil {
@@ -288,6 +288,12 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 			return rep, err
 		}
 		rep.Wrote = append(rep.Wrote, doc.ExportsPath)
+	}
+	if attrs, changed := withGitAttributes(trail); changed {
+		if err := replaceFile(filepath.Join(trail, ".gitattributes"), attrs); err != nil {
+			return rep, err
+		}
+		rep.Wrote = append(rep.Wrote, ".trail/.gitattributes")
 	}
 	if planned.Changed {
 		if err := replaceFile(filepath.Join(trail, "map.md"), []byte(planned.Text)); err != nil {
@@ -461,6 +467,28 @@ func withStoreFiles(cur []byte) ([]byte, bool) {
 		out = append(append([]byte{}, out...), '\n')
 	}
 	return append(append([]byte{}, out...), []byte("store: files\n")...), true
+}
+
+// withGitAttributes is .trail/.gitattributes with every line of doc.GitAttributes, so git merges the append-only files by union; a line already there, and any other line, stays as it is. It reports whether that changes the file.
+func withGitAttributes(trail string) ([]byte, bool) {
+	cur, _ := os.ReadFile(filepath.Join(trail, ".gitattributes"))
+	have := map[string]bool{}
+	for _, l := range strings.Split(string(cur), "\n") {
+		have[strings.TrimSpace(l)] = true
+	}
+	out := cur
+	changed := false
+	for _, l := range strings.Split(strings.TrimSpace(doc.GitAttributes), "\n") {
+		if have[l] {
+			continue
+		}
+		if len(out) > 0 && !bytes.HasSuffix(out, []byte("\n")) {
+			out = append(out, '\n')
+		}
+		out = append(append([]byte{}, out...), l+"\n"...)
+		changed = true
+	}
+	return out, changed
 }
 
 // appendFile adds a line to an append-only file, creating it when it is missing; the line goes after a newline so it never joins the last one.

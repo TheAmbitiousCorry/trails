@@ -2,6 +2,7 @@ package export
 
 import (
 	"context"
+	"github.com/TheAmbitiousCorry/trails/internal/doc"
 	"os"
 	"path/filepath"
 	"strings"
@@ -174,5 +175,31 @@ func TestTheFlipWritesFormatOne(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(f.repo, ".trail", "settings.yml"))
 	if string(b) != "format: 1\ndocs: [src]\nstore: files\n" {
 		t.Fatalf("settings.yml: %q", b)
+	}
+}
+
+func TestTheExportWritesGitattributesForTheAppendOnlyFiles(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	run(t, f, true)
+	b, err := os.ReadFile(filepath.Join(f.repo, ".trail", ".gitattributes"))
+	if err != nil || string(b) != doc.GitAttributes {
+		t.Fatalf(".gitattributes %q %v", b, err)
+	}
+	// a file the team already has keeps its lines and gains only the missing ones, once
+	g := newFixture(t)
+	g.standard()
+	os.MkdirAll(filepath.Join(g.repo, ".trail"), 0o755)
+	os.WriteFile(filepath.Join(g.repo, ".trail", ".gitattributes"), []byte("*.md text\nconfirm/** merge=union\n"), 0o644)
+	run(t, g, true)
+	rep := run(t, g, true)
+	b, _ = os.ReadFile(filepath.Join(g.repo, ".trail", ".gitattributes"))
+	if string(b) != "*.md text\nconfirm/** merge=union\ncomments/** merge=union\nhistory/** merge=union\nexports.jsonl merge=union\n" {
+		t.Fatalf("merged .gitattributes %q", b)
+	}
+	for _, w := range rep.Wrote {
+		if strings.HasSuffix(w, ".gitattributes") {
+			t.Error("a second run rewrote .gitattributes")
+		}
 	}
 }
