@@ -73,5 +73,30 @@ class QuestionsTest(unittest.TestCase):
             self.assertNotEqual(script("questions.py", src, os.path.join(d, "o")).returncode, 0)
 
 
+class SpecIndexTest(unittest.TestCase):
+    def test_one_line_per_spec_without_the_index_itself(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "docs/context/core"))
+            open(os.path.join(d, "docs/context/core/zeta.md"), "w").write("# Zeta\n\nZeta holds the zebra rules. More text.\n\n## Part\nx\n")
+            open(os.path.join(d, "docs/context/alpha.md"), "w").write("---\ndomain: a\n---\n\n# Alpha thing\n\n> note\n\nAlpha is first.\nSecond line of it.\n")
+            open(os.path.join(d, "docs/context/index.md"), "w").write("# Table of Contents\n")
+            open(os.path.join(d, "docs/context/specs-index.md"), "w").write("old\n")
+            r = script("specindex.py", d, "docs/context", "docs/context/specs-index.md")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            lines = open(os.path.join(d, "docs/context/specs-index.md")).read().splitlines()
+        body = [l for l in lines if l.startswith("- ")]
+        self.assertEqual(body, ["- docs/context/alpha.md: Alpha thing. Alpha is first.",
+                                "- docs/context/core/zeta.md: Zeta. Zeta holds the zebra rules."])
+        self.assertEqual(len(lines), len(body) + 2)  # a title line and a blank line
+
+    def test_a_long_summary_is_cut_on_one_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "s"))
+            open(os.path.join(d, "s/a.md"), "w").write("# A\n\n" + "word " * 100 + "\n")
+            self.assertEqual(script("specindex.py", d, "s", "s/i.md").returncode, 0)
+            line = [l for l in open(os.path.join(d, "s/i.md")).read().splitlines() if l.startswith("- ")][0]
+        self.assertLessEqual(len(line), 200)
+
+
 if __name__ == "__main__":
     unittest.main()
