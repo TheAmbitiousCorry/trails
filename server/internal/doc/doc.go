@@ -437,17 +437,19 @@ func (p *parser) links(n *yaml.Node) {
 	}
 }
 
-func fenceOpen(line string) (string, bool) {
+// fence reads a code fence line: up to three spaces, then three or more backticks or tildes. It returns the fence character, its length and the text after it.
+func fence(line string) (ch byte, n int, rest string, ok bool) {
 	t := strings.TrimLeft(line, " ")
-	if len(line)-len(t) > 3 {
-		return "", false
+	if len(line)-len(t) > 3 || len(t) < 3 || (t[0] != '`' && t[0] != '~') {
+		return 0, 0, "", false
 	}
-	for _, f := range []string{"```", "~~~"} {
-		if strings.HasPrefix(t, f) {
-			return f, true
-		}
+	for n < len(t) && t[n] == t[0] {
+		n++
 	}
-	return "", false
+	if n < 3 {
+		return 0, 0, "", false
+	}
+	return t[0], n, strings.TrimRight(t[n:], " \t\r"), true
 }
 
 // sections splits spec text at `##` headings outside code fences. first is the file line of lines[0].
@@ -457,23 +459,28 @@ func (p *parser) sections(lines []string, first int) {
 		line    int // index in lines
 	}
 	var heads []raw
-	fence := ""
+	var open byte // the character of the fence we are inside, 0 outside
+	openLen, openLine := 0, 0
 	for i, l := range lines {
-		if f, ok := fenceOpen(l); ok {
+		if ch, n, rest, ok := fence(l); ok {
 			switch {
-			case fence == "":
-				fence = f
-			case fence == f:
-				fence = ""
+			case open == 0 && !(ch == '`' && strings.Contains(rest, "`")):
+				open, openLen, openLine = ch, n, i
+				continue
+			case open == ch && n >= openLen && rest == "":
+				open = 0
+				continue
 			}
-			continue
 		}
-		if fence != "" {
+		if open != 0 {
 			continue
 		}
 		if m := headingRe.FindStringSubmatch(l); m != nil && !strings.HasPrefix(l, "###") {
 			heads = append(heads, raw{m[1], i})
 		}
+	}
+	if open != 0 {
+		p.add(first+openLine, "unclosed_fence", Error, "code fence opened here is never closed, so every heading after it is read as code")
 	}
 	pre := lines
 	if len(heads) > 0 {

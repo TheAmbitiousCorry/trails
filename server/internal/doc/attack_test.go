@@ -36,3 +36,27 @@ func TestHeadingKeepsATrailingHashThatIsPartOfTheWord(t *testing.T) {
 		t.Errorf("id %q", d.Sections[0].ID)
 	}
 }
+
+func TestFencesFollowCommonMark(t *testing.T) {
+	cases := map[string]struct {
+		body     string
+		sections int
+		problems string
+	}{
+		"longer outer fence holds a short one": {"````md\n```\n## inner\n```\n````\n", 2, ""},
+		"a closing fence has no info string":   {"```go\n```go\n## inner\n```\n", 2, ""},
+		"other fence char does not close":      {"```\n~~~\n## inner\n```\n", 2, ""},
+		"unclosed fence hides what follows":    {"```\ncode\n", 2, "unclosed_fence"},
+	}
+	for name, c := range cases {
+		src := specHead + "## A" + secFields + c.body + "## B" + secFields
+		d, ps := Parse(".trail/spec/t.md", []byte(src))
+		want := c.sections
+		if c.problems != "" {
+			want = 1 // B is inside the unclosed fence
+		}
+		if len(d.Sections) != want || rules(ps) != c.problems {
+			t.Errorf("%s: sections %d (want %d), problems %q (want %q)", name, len(d.Sections), want, rules(ps), c.problems)
+		}
+	}
+}
