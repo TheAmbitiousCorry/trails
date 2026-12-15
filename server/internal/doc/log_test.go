@@ -1,6 +1,7 @@
 package doc
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -84,7 +85,7 @@ func TestTheTrustRule(t *testing.T) {
 		{[]Confirm{confirm("agent:s1", cur), confirm("agent:s1", cur)}, "provisional", ""},
 		{[]Confirm{confirm("agent:s1", cur), confirm("agent:s2", cur)}, "verified", "agents"},
 		{[]Confirm{confirm("user:corry", "sha256:old"), confirm("agent:s1", cur)}, "provisional", ""},
-		{[]Confirm{confirm("export", cur)}, "verified", ""},
+		{[]Confirm{confirm("export", cur)}, "provisional", ""},
 	}
 	for i, c := range cases {
 		tr := Judge(c.lines, "entry", cur, nil)
@@ -126,9 +127,11 @@ func TestEditingWhoDecidedOrWhenDropsAConfirmation(t *testing.T) {
 }
 
 func at(c Confirm, when string) Confirm {
-	lg, _ := ParseLog(".trail/confirm/entry/x.jsonl", []byte(`{"unit":"entry:x","text":"`+c.Text+`","by":"`+c.By+`","at":"`+when+`"`+map[bool]string{true: `,"retract":"` + c.Retract + `"`, false: ""}[c.Retract != ""]+"}\n"), Format)
+	c.At, c.UnitRaw = when, c.Unit.String()
+	b, _ := MarshalLine(c)
+	lg, ps := ParseLog(".trail/confirm/entry/x.jsonl", b, Format)
 	if len(lg.Confirms) != 1 {
-		panic("fixture line does not parse: " + c.By)
+		panic(fmt.Sprintf("fixture line does not parse: %s %v", b, ps))
 	}
 	return lg.Confirms[0]
 }
@@ -158,5 +161,39 @@ func TestARetractWithdrawsTheConfirmationsBeforeIt(t *testing.T) {
 	_, ps := ParseLog(".trail/confirm/entry/x.jsonl", []byte(`{"unit":"entry:x","text":"sha256:now","by":"agent:s1","at":"2026-12-15T12:00:00Z","retract":"agent:s2"}`+"\n"), Format)
 	if len(ps) != 1 || ps[0].Rule != "bad_line" {
 		t.Errorf("an agent may retract only its own lines: %v", ps)
+	}
+}
+
+func TestAnExportLineCountsOnlyWithItsExportsRecord(t *testing.T) {
+	cur := "sha256:now"
+	exp := at(Confirm{Unit: Unit{"entry", "x"}, Text: cur, By: "export", Export: "2026-12-16T09:00:00Z"}, "2026-11-02T10:00:00Z")
+	rec, err := ExportRecord("2026-12-16T09:00:00Z", []Confirm{exp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, ps := ParseExports(".trail/exports.jsonl", rec, Format)
+	if len(ps) != 0 || len(runs) != 1 {
+		t.Fatalf("record: %v %v", runs, ps)
+	}
+	if !Judge([]Confirm{exp}, "entry", cur, ExportOK(runs)).Verified {
+		t.Error("the export's own line must count")
+	}
+	// the same line added later by hand, for another unit or another time, is not in the record
+	forged := exp
+	forged.UnitRaw, forged.Unit = "entry:y", Unit{"entry", "y"}
+	if Judge([]Confirm{forged}, "entry", cur, ExportOK(runs)).Verified {
+		t.Error("a line the record does not list must not count")
+	}
+	late := at(Confirm{Unit: Unit{"entry", "x"}, Text: cur, By: "export", Export: "2026-12-16T09:00:00Z"}, "2026-12-20T10:00:00Z")
+	if Judge([]Confirm{late}, "entry", cur, ExportOK(runs)).Verified {
+		t.Error("a line with another time is another line")
+	}
+	if Judge([]Confirm{exp}, "entry", cur, ExportOK(nil)).Verified {
+		t.Error("with no record no export line counts")
+	}
+	// a by: export line with no run never came from an export
+	_, ps = ParseLog(".trail/confirm/entry/x.jsonl", []byte(`{"unit":"entry:x","text":"sha256:now","by":"export","at":"2026-12-15T12:00:00Z"}`+"\n"), Format)
+	if len(ps) != 1 || ps[0].Rule != "bad_line" {
+		t.Errorf("by export without a run: %v", ps)
 	}
 }

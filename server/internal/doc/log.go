@@ -181,6 +181,10 @@ func ParseLog(rel string, src []byte, format int) (*Log, []Problem) {
 				p.add(n, "bad_line", Error, "an agent may retract only its own lines: %s cannot retract %s", by, c.Retract)
 				continue
 			}
+			if by == "export" && c.Export == "" {
+				p.add(n, "bad_line", Error, "a line by export names its run (export: <time>); one without never came from an export")
+				continue
+			}
 			c.Path, c.Line = rel, n
 			if u, t, ok := p.lineHead(n, lg.Kind, unitRaw, by, at); ok {
 				c.Unit, c.at = u, t

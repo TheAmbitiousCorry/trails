@@ -59,7 +59,9 @@ type view struct {
 	in    map[*doc.Doc][]Rel
 	plain map[string]*doc.Doc
 
-	confirms []doc.Confirm // every confirmation line on this checkout
+	confirms []doc.Confirm          // every confirmation line on this checkout
+	runs     []doc.ExportRun        // every export run in exports.jsonl
+	exportOK func(doc.Confirm) bool // whether exports.jsonl lists a line that claims an export
 }
 
 func (ix *Index) view() *view {
@@ -71,6 +73,10 @@ func (ix *Index) view() *view {
 	for _, lg := range ix.Logs() {
 		v.confirms = append(v.confirms, lg.Confirms...)
 	}
+	for _, f := range ix.files {
+		v.runs = append(v.runs, f.runs...)
+	}
+	v.exportOK = doc.ExportOK(v.runs)
 	docs := ix.Docs()
 	for _, d := range docs {
 		switch {

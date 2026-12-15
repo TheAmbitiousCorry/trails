@@ -26,6 +26,8 @@ type file struct {
 	stat     stat
 	doc      *doc.Doc
 	log      *doc.Log // an append-only file under confirm/, comments/ or history/
+	runs     []doc.ExportRun // exports.jsonl
+	isRuns   bool
 	problems []doc.Problem
 }
 
@@ -210,6 +212,23 @@ func (ix *Index) Writable() error {
 // refreshLogs reads the append-only files, .trail/<folder>/<kind>/<id>.jsonl, parsing only those whose mtime or size changed. A hook that asks about one path does not need them, so Only skips them.
 func (ix *Index) refreshLogs(realRoot string, seen map[string]bool) int {
 	changed := 0
+	if fi, err := os.Lstat(filepath.Join(ix.Root, filepath.FromSlash(doc.ExportsPath))); err == nil {
+		rel := doc.ExportsPath
+		seen[rel] = true
+		st := stat{fi.ModTime(), fi.Size()}
+		if bad := unreadable(realRoot, rel, fi); bad != nil {
+			ix.files[rel] = &file{problems: []doc.Problem{*bad}, isRuns: true}
+		} else if old := ix.files[rel]; old == nil || old.stat != st {
+			changed++
+			src, err := os.ReadFile(filepath.Join(ix.Root, filepath.FromSlash(rel)))
+			if err != nil {
+				ix.files[rel] = &file{problems: []doc.Problem{{Path: rel, Line: 1, Rule: "unreadable", Severity: doc.Error, Msg: err.Error()}}, isRuns: true}
+			} else {
+				runs, ps := doc.ParseExports(rel, src, ix.format)
+				ix.files[rel] = &file{stat: st, runs: runs, problems: ps, isRuns: true}
+			}
+		}
+	}
 	for _, folder := range logDirs {
 		for _, kind := range doc.UnitKinds {
 			dir := filepath.Join(ix.Root, ".trail", folder, kind)
@@ -268,7 +287,8 @@ func (ix *Index) Trust(d *doc.Doc) doc.Trust {
 	if u.Kind == "" {
 		return doc.Trust{}
 	}
-	return doc.Judge(ix.view().confirms, u.Kind, doc.UnitHash(d), nil)
+	v := ix.view()
+	return doc.Judge(v.confirms, u.Kind, doc.UnitHash(d), v.exportOK)
 }
 
 // maxDocBytes is the largest plain Markdown file read in place; a bigger one is a warning and is left out.

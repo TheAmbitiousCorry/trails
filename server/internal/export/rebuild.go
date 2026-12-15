@@ -120,6 +120,13 @@ func Rebuild(dir string) (*Rebuilt, error) {
 			}
 		}
 	}
+	var runs []doc.ExportRun
+	if b, err := os.ReadFile(filepath.Join(dir, "exports.jsonl")); err == nil {
+		var ps []doc.Problem
+		runs, ps = doc.ParseExports(doc.ExportsPath, b, doc.Format)
+		rb.Problems = append(rb.Problems, ps...)
+	}
+	exportOK := doc.ExportOK(runs)
 	ents, err := os.ReadDir(filepath.Join(dir, "entries"))
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
@@ -135,7 +142,7 @@ func Rebuild(dir string) (*Rebuilt, error) {
 		if err != nil {
 			return nil, err
 		}
-		row, ps := rowOf(rel, src, lines)
+		row, ps := rowOf(rel, src, lines, exportOK)
 		for _, p := range ps {
 			if p.Severity == doc.Error {
 				rb.Problems = append(rb.Problems, p)
@@ -149,7 +156,7 @@ func Rebuild(dir string) (*Rebuilt, error) {
 }
 
 // rowOf parses one entry file and judges its trust from the confirmation lines by doc.Judge, the rule a files-mode server uses.
-func rowOf(rel string, src []byte, lines []doc.Confirm) (*Row, []doc.Problem) {
+func rowOf(rel string, src []byte, lines []doc.Confirm, exportOK func(doc.Confirm) bool) (*Row, []doc.Problem) {
 	d, ps := doc.Parse(rel, src)
 	if d == nil || d.Broken {
 		return nil, ps
@@ -169,7 +176,7 @@ func rowOf(rel string, src []byte, lines []doc.Confirm) (*Row, []doc.Problem) {
 	} else {
 		r.Body = "unreadable: " + err.Error()
 	}
-	tr := doc.Judge(lines, "entry", doc.UnitHash(d), nil)
+	tr := doc.Judge(lines, "entry", doc.UnitHash(d), exportOK)
 	r.Base, r.Promoted = tr.Tier(), tr.Promoted()
 	return r, ps
 }

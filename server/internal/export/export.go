@@ -184,7 +184,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	}
 	defer os.RemoveAll(stage)
 
-	if err := stageFiles(stage, src, files, planned, o.History); err != nil {
+	if err := stageFiles(stage, src, files, planned, o.History, run); err != nil {
 		return nil, err
 	}
 	if testHook != nil {
@@ -267,6 +267,28 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 			}
 		}
 	}
+	// The record of this run lists the confirmation lines it put in place, so a line added later that claims the export is not counted.
+	var placed []doc.Confirm
+	for _, w := range rep.Wrote {
+		if strings.HasPrefix(w, ".trail/confirm/entry/") {
+			b, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(w)))
+			if err != nil {
+				return rep, err
+			}
+			lg, _ := doc.ParseLog(w, b, doc.Format)
+			placed = append(placed, lg.Confirms...)
+		}
+	}
+	if len(placed) > 0 {
+		rec, err := doc.ExportRecord(run, placed)
+		if err != nil {
+			return rep, err
+		}
+		if err := appendFile(filepath.Join(trail, "exports.jsonl"), rec); err != nil {
+			return rep, err
+		}
+		rep.Wrote = append(rep.Wrote, doc.ExportsPath)
+	}
 	if planned.Changed {
 		if err := replaceFile(filepath.Join(trail, "map.md"), []byte(planned.Text)); err != nil {
 			return rep, err
@@ -333,7 +355,9 @@ func tryBuild(ctx context.Context, ck *Checks, e Entry, links []Link, run string
 		lg, _ := doc.ParseLog(".trail/confirm/entry/"+e.ID+".jsonl", b.Confirm, doc.Format)
 		lines = lg.Confirms
 	}
-	row, ps := rowOf(".trail/entries/"+e.ID+".md", b.Entry, lines)
+	rec, _ := doc.ExportRecord(run, lines)
+	runs, _ := doc.ParseExports(doc.ExportsPath, rec, doc.Format)
+	row, ps := rowOf(".trail/entries/"+e.ID+".md", b.Entry, lines, doc.ExportOK(runs))
 	var errs []string
 	seen := map[string]bool{}
 	for _, p := range ps {
@@ -356,7 +380,7 @@ func tryBuild(ctx context.Context, ck *Checks, e Entry, links []Link, run string
 	return b, ""
 }
 
-func stageFiles(stage string, src *Source, files map[string]*built, mp *mapPlan, history bool) error {
+func stageFiles(stage string, src *Source, files map[string]*built, mp *mapPlan, history bool, run string) error {
 	w := func(rel string, b []byte) error {
 		p := filepath.Join(stage, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -364,6 +388,7 @@ func stageFiles(stage string, src *Source, files map[string]*built, mp *mapPlan,
 		}
 		return os.WriteFile(p, b, 0o644)
 	}
+	var all []doc.Confirm
 	for id, b := range files {
 		if err := w("entries/"+id+".md", b.Entry); err != nil {
 			return err
@@ -372,6 +397,17 @@ func stageFiles(stage string, src *Source, files map[string]*built, mp *mapPlan,
 			if err := w("confirm/entry/"+id+".jsonl", b.Confirm); err != nil {
 				return err
 			}
+			lg, _ := doc.ParseLog(".trail/confirm/entry/"+id+".jsonl", b.Confirm, doc.Format)
+			all = append(all, lg.Confirms...)
+		}
+	}
+	if len(all) > 0 {
+		rec, err := doc.ExportRecord(run, all)
+		if err != nil {
+			return err
+		}
+		if err := w("exports.jsonl", rec); err != nil {
+			return err
 		}
 	}
 	if err := w("map.md", []byte(mp.Text)); err != nil {
@@ -425,6 +461,26 @@ func withStoreFiles(cur []byte) ([]byte, bool) {
 		out = append(append([]byte{}, out...), '\n')
 	}
 	return append(append([]byte{}, out...), []byte("store: files\n")...), true
+}
+
+// appendFile adds a line to an append-only file, creating it when it is missing; the line goes after a newline so it never joins the last one.
+func appendFile(path string, line []byte) error {
+	cur, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if len(cur) > 0 && !bytes.HasSuffix(cur, []byte("\n")) {
+		line = append([]byte("\n"), line...)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(line); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // replaceFile writes next to the target and renames, so a reader never sees half a file.
