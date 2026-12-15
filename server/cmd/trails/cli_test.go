@@ -290,3 +290,27 @@ func TestRegisterWithoutServer(t *testing.T) {
 		t.Fatalf("code %d, stderr %q", code, errb.String())
 	}
 }
+
+func TestTrailsHomeMovesTheServerFileLookup(t *testing.T) {
+	realHome := t.TempDir() // a stand-in for the user's own ~/.trail: must stay unread
+	t.Setenv("HOME", realHome)
+	os.MkdirAll(filepath.Join(realHome, ".trail"), 0o700)
+	os.WriteFile(filepath.Join(realHome, ".trail", "server"), []byte(fmt.Sprintf("127.0.0.1:7777 %d\n", os.Getpid())), 0o600)
+	t.Setenv("TRAILS_ADDR", "")
+	t.Setenv("TRAILS_PORT", "")
+	if got := defaultAddr(); got != "127.0.0.1:7777" {
+		t.Fatalf("without TRAILS_HOME: %q", got)
+	}
+	scratch := t.TempDir()
+	t.Setenv("TRAILS_HOME", scratch)
+	if got := defaultAddr(); got != fallbackAddr {
+		t.Fatalf("TRAILS_HOME is empty, the file under HOME must not be read: %q", got)
+	}
+	os.WriteFile(filepath.Join(scratch, "server"), []byte(fmt.Sprintf("127.0.0.1:7701 %d\n", os.Getpid())), 0o600)
+	if got := defaultAddr(); got != "127.0.0.1:7701" {
+		t.Fatalf("TRAILS_HOME file: %q", got)
+	}
+	if trailsHome() != scratch {
+		t.Fatalf("trailsHome %q", trailsHome())
+	}
+}

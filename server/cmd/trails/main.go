@@ -86,7 +86,6 @@ func (r *repoFlags) String() string     { return strings.Join(*r, ",") }
 func (r *repoFlags) Set(v string) error { *r = append(*r, v); return nil }
 
 func serve(args []string) {
-	userHome, _ := os.UserHomeDir()
 	var repos repoFlags
 	flag.Var(&repos, "repo", "repository to serve, its .trail/id created when absent; repeatable")
 	listenDefault := envAddr()
@@ -94,7 +93,7 @@ func serve(args []string) {
 		listenDefault = fallbackAddr
 	}
 	addr := flag.String("addr", listenDefault, "listen address (default $TRAILS_ADDR, else 127.0.0.1 on $TRAILS_PORT, else "+fallbackAddr+")")
-	home := flag.String("home", filepath.Join(userHome, ".trail"), "Trail home")
+	home := flag.String("home", trailsHome(), "Trail home (default $TRAILS_HOME, else ~/.trail)")
 	flag.CommandLine.Parse(args)
 	if err := run(repos, *addr, *home); err != nil {
 		log.Fatal(err)

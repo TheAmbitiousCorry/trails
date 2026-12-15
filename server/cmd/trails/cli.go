@@ -39,12 +39,23 @@ func defaultAddr() string {
 	if a := envAddr(); a != "" {
 		return a
 	}
-	if userHome, err := os.UserHomeDir(); err == nil {
-		if addr, _, ok := readServerFile(filepath.Join(userHome, ".trail")); ok {
+	if home := trailsHome(); home != "" {
+		if addr, _, ok := readServerFile(home); ok {
 			return addr
 		}
 	}
 	return fallbackAddr
+}
+
+// trailsHome is where the server keeps its files and the hooks keep their state: $TRAILS_HOME, else ~/.trail, "" when neither can be found.
+func trailsHome() string {
+	if h := os.Getenv("TRAILS_HOME"); h != "" {
+		return h
+	}
+	if userHome, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(userHome, ".trail")
+	}
+	return ""
 }
 
 // readServerFile parses <home>/server, "<addr> <pid>", and reports ok only when that pid is alive.

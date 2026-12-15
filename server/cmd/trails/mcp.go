@@ -248,8 +248,7 @@ func (r *relay) startServer() {
 		args = append(args, "--repo", r.root)
 	}
 	cmd := exec.Command(exe, args...)
-	if home, err := os.UserHomeDir(); err == nil {
-		dir := filepath.Join(home, ".trail")
+	if dir := trailsHome(); dir != "" {
 		os.MkdirAll(dir, 0o700)
 		if log, err := os.OpenFile(filepath.Join(dir, "server.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
 			defer log.Close()
