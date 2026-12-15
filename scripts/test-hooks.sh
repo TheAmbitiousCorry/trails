@@ -60,7 +60,7 @@ expect "claude off-trail" ".hookSpecificOutput.hookEventName == \"PostToolUse\" 
 out=$(printf '{"session_id":"rt-claude","tool_input":{"file_path":"%s/other.txt"}}' "$tmp/repo" | TRAILS_CONTEXT_FORMAT=hook-json "$hooks/trails-off-trail.sh")
 expect_empty "claude off-trail unanchored" "$out"
 # Claude Code before-read gate: an unread anchoring entry denies the read with the exact reason, an unanchored path passes, and reading the entry lets the same read through.
-want=$(jq -cn --arg r "Trails has an entry for this file: $entry, you touch package a. Read it with read($entry) first, then open the file." '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}')
+want=$(jq -cn --arg r "Read refused because Trails has an entry for this file and this session has not read it: $entry, you touch package a. Read it with read($entry) first, then open the file. If the entry no longer matches the file, update it with write(entry_id: $entry) so it is current." '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}')
 out=$(printf '{"session_id":"rt-claude","hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"%s/src/a.go"}}' "$tmp/repo" | "$hooks/trails-pre-read.sh")
 [ "$out" = "$want" ] || fail "claude pre-read deny: got '$out', want '$want'"
 out=$(printf '{"session_id":"rt-claude","tool_name":"Grep","tool_input":{"pattern":"x","path":"%s/src/a.go"}}' "$tmp/repo" | "$hooks/trails-pre-read.sh")
@@ -70,7 +70,7 @@ expect_empty "claude pre-read unanchored" "$out"
 out=$(printf '{"session_id":"rt-claude","tool_name":"Grep","tool_input":{"pattern":"x"}}' | "$hooks/trails-pre-read.sh")
 expect_empty "claude pre-read without a path" "$out"
 # No session has this runtime id yet: an anchored path is unstarted and denied with the session_start pointer; an unanchored path passes.
-want=$(jq -cn --arg r "Trails: this repo has a map and an entry for this file ($entry, you touch package a). Start with session_start(task, project: $rid) and read($entry) before opening it." '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}')
+want=$(jq -cn --arg r "Read refused because this repo has a Trails map with an entry for this file ($entry, you touch package a) and no session is started. Start with session_start(task, project: $rid), read it with read($entry), then open the file. If the entry no longer matches the file, update it with write(entry_id: $entry) so it is current." '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}')
 out=$(printf '{"session_id":"nobody","tool_input":{"file_path":"%s/src/a.go"}}' "$tmp/repo" | "$hooks/trails-pre-read.sh")
 [ "$out" = "$want" ] || fail "pre-read unstarted before any session: got '$out', want '$want'"
 out=$(printf '{"session_id":"nobody","tool_input":{"file_path":"%s/other.txt"}}' "$tmp/repo" | "$hooks/trails-pre-read.sh")
@@ -84,7 +84,7 @@ echo 'package multi' > "$tmp/repo/src/multi.go"
 m1=$(tool write "{\"session_id\":\"$sid\",\"parent_sign_id\":\"root\",\"kind\":\"decision\",\"decided_by\":\"test\",\"decided_at\":\"2026-10-27\",\"title\":\"Multi one\",\"read_when\":\"you touch multi one\",\"body\":\"Rounding is set in one function.\",\"anchors\":[{\"type\":\"file\",\"path\":\"src/multi.go\"}]}" | jq -r .entry_id)
 m2=$(tool write "{\"session_id\":\"$sid\",\"parent_sign_id\":\"root\",\"kind\":\"decision\",\"decided_by\":\"test\",\"decided_at\":\"2026-10-27\",\"title\":\"Multi two\",\"read_when\":\"you touch multi two\",\"body\":\"Tax rates live in a separate table.\",\"anchors\":[{\"type\":\"file\",\"path\":\"src/multi.go\"}]}" | jq -r .entry_id)
 pairs=$(printf '%s\n' "$m1 (you touch multi one)" "$m2 (you touch multi two)" | LC_ALL=C sort | awk 'BEGIN { ORS = "" } NR > 1 { printf "; " } { printf "%s", $0 }')
-want=$(jq -cn --arg r "Trails has 2 entries for this file; read the one whose read_when matches your task, then open the file: $pairs" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}')
+want=$(jq -cn --arg r "Read refused because Trails has 2 entries for this file and this session has read none of them. Read the one whose read_when matches your task, then open the file: $pairs. If an entry no longer matches the file, update it with write(entry_id: <id>) so it is current." '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}')
 out=$(printf '{"session_id":"rt-claude","tool_input":{"file_path":"%s/src/multi.go"}}' "$tmp/repo" | "$hooks/trails-pre-read.sh")
 [ "$out" = "$want" ] || fail "claude pre-read lists every entry: got '$out', want '$want'"
 tool read "{\"session_id\":\"$csid\",\"entry_id\":\"$m2\",\"depth\":\"summary\"}" >/dev/null
