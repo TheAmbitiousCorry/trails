@@ -61,7 +61,7 @@ func Judge(lines []Confirm, kind, text string, exportOK func(Confirm) bool) Trus
 
 var tickRe = regexp.MustCompile(`(?m)^- \[[xX]\] `)
 
-// UnitHash is the `text` a confirmation of d carries: the words that were confirmed. An entry hashes its title, read_when and body; a plan the same with every tick cleared, so ticking a step or changing its status keeps an approval; a roadmap item adds its outcome and why; a decision adds its words. Anchors, tags, links, sign, lane and rank are not words and are left out.
+// UnitHash is the `text` a confirmation of d carries: the words that were confirmed. An entry hashes its title, read_when and body; a plan the same with every tick cleared, so ticking a step or changing its status keeps an approval; a roadmap item adds its outcome and why; a decision adds who decided, when, and the words, and an entry of kind decision who decided and when, so editing either drops the confirmation. Anchors, tags, links, sign, lane and rank are not words and are left out.
 func UnitHash(d *Doc) string {
 	extra, body := "", d.Body
 	switch d.Dir {
@@ -70,7 +70,11 @@ func UnitHash(d *Doc) string {
 	case "roadmap":
 		extra = "outcome: " + d.Outcome + "\nwhy: " + d.Why
 	case "decisions":
-		extra = "words: " + d.Words
+		extra = "decided_by: " + d.DecidedBy + "\ndecided_at: " + d.DecidedAt + "\nwords: " + d.Words
+	case "entries":
+		if d.Kind == "decision" {
+			extra = "decided_by: " + d.DecidedBy + "\ndecided_at: " + d.DecidedAt
+		}
 	}
 	return TextHash(d.Title, d.ReadWhen, extra, body)
 }

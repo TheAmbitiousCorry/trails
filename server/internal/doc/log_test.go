@@ -110,3 +110,17 @@ func TestUnitHashLeavesOutTicksButNotWords(t *testing.T) {
 		t.Error("a changed step must drop it")
 	}
 }
+
+func TestEditingWhoDecidedOrWhenDropsAConfirmation(t *testing.T) {
+	file := "---\nkind: decision\ntitle: Credit notes\nread_when: r\ndecided_by: corry\ndecided_at: 2026-12-10\nwords: |\n  Never edit an issued invoice.\n---\nWhy.\n"
+	entry := "---\nkind: decision\nsign: billing\ntitle: Credit notes\nread_when: r\ndecided_by: corry\ndecided_at: 2026-12-10\n---\nNever edit an issued invoice.\n"
+	for path, src := range map[string]string{".trail/decisions/x.md": file, ".trail/entries/x.md": entry} {
+		base, _ := Parse(path, []byte(src))
+		for _, change := range [][2]string{{"decided_by: corry", "decided_by: an agent"}, {"decided_at: 2026-12-10", "decided_at: 2026-12-11"}} {
+			d, _ := Parse(path, []byte(strings.Replace(src, change[0], change[1], 1)))
+			if UnitHash(d) == UnitHash(base) {
+				t.Errorf("%s: %s -> %s keeps the confirmation", path, change[0], change[1])
+			}
+		}
+	}
+}

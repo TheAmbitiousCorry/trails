@@ -78,7 +78,7 @@ Three folders hold append-only files, one JSON object per line, one file per uni
 {"unit":"entry:search-index","at":"2026-10-28T00:00:00Z","actor":"s-0","title":"Search index","read_when":"...","anchors":[{"file":"server/search.go","hash":"sha256:..."}],"body":"..."}
 ```
 
-- A **confirmation** (`confirm/`) has `text`, the `doc.UnitHash` of the unit when it was confirmed, and may have `seen`, the hash of each anchored path as the confirmer saw it, and `export`, the export run that wrote it. `UnitHash` covers the words: an entry's title, `read_when` and body; a plan's the same with every tick cleared (ticking a step or changing `status` keeps an approval); a roadmap item's with its outcome and why; a decision's with its words. Anchors, tags, links, sign, lane and rank are left out.
+- A **confirmation** (`confirm/`) has `text`, the `doc.UnitHash` of the unit when it was confirmed, and may have `seen`, the hash of each anchored path as the confirmer saw it, and `export`, the export run that wrote it. `UnitHash` covers the words: an entry's title, `read_when` and body; a plan's the same with every tick cleared (ticking a step or changing `status` keeps an approval); a roadmap item's with its outcome and why; a decision's with `decided_by`, `decided_at` and its words, and an entry of kind `decision` with its `decided_by` and `decided_at`, so editing who decided or when drops the confirmation like editing the words does. Anchors, tags, links, sign, lane and rank are left out.
 - A **comment** (`comments/`) has an `id` and `text`, and may name a `section` and `reply_to`; `resolve` closes the comment it names.
 - A **history** line (`history/`) is an earlier version: `actor`, `title`, `read_when`, `anchors` as a file writes them, and `body` as Markdown.
 
