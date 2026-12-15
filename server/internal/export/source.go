@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/TheAmbitiousCorry/trails/internal/store"
 )
 
 // Anchor is one anchors row.
@@ -174,6 +176,11 @@ func readFrom(ctx context.Context, db *sql.DB) (*Source, error) {
 	src := &Source{Counts: map[string]int{}}
 	if sc.has("schema_version") {
 		_ = db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&src.Schema)
+	}
+	if latest, err := store.LatestSchema(); err != nil {
+		return nil, err
+	} else if src.Schema > latest {
+		return nil, fmt.Errorf("the database is at schema %d, newer than this binary (%d): it may keep columns where this reader does not look, so nothing is exported", src.Schema, latest)
 	}
 
 	q := `SELECT id, sign_id, kind, title, read_when, body_json, body_schema, tags_json, tier, ` +

@@ -143,6 +143,15 @@ func loadMigrations() ([]migration, error) {
 	return out, nil
 }
 
+// LatestSchema is the schema version this binary migrates to.
+func LatestSchema() (int, error) {
+	ms, err := loadMigrations()
+	if err != nil || len(ms) == 0 {
+		return 0, err
+	}
+	return ms[len(ms)-1].version, nil
+}
+
 // migrate is forward-only: a database newer than this binary is refused, never downgraded.
 func (s *Store) migrate() error {
 	if _, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL, applied_at TEXT NOT NULL)`); err != nil {

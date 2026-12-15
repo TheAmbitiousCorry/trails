@@ -1,8 +1,10 @@
 package export
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -29,5 +31,19 @@ func TestEntryUnderASignMapMdCannotNameIsHeldBack(t *testing.T) {
 	}
 	if !rep.Incomplete() {
 		t.Fatal("a run with held entries must be incomplete, so the command exits 1")
+	}
+}
+
+// A database a newer binary migrated may have moved or renamed columns this reader falls back on, so it is refused as the server refuses it.
+func TestADatabaseNewerThanTheBinaryIsRefused(t *testing.T) {
+	f := newFixture(t)
+	f.add(ent{id: "one", kind: "summary", tier: "provisional"})
+	f.exec(`INSERT INTO schema_version (version, applied_at) VALUES (99, '2026-12-01T00:00:00Z')`)
+	_, err := Run(context.Background(), Options{Repo: f.repo, Home: f.home})
+	if err == nil || !strings.Contains(err.Error(), "newer") {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.repo, ".trail", "entries")); !os.IsNotExist(err) {
+		t.Fatal("wrote files")
 	}
 }
