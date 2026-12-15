@@ -24,13 +24,13 @@ Every file starts with a `---` block of YAML. A key the parser does not know is 
 
 | Key | Where | Rule |
 |---|---|---|
-| `kind` | entries | one of the five entry kinds |
+| `kind` | entries | one of `summary`, `decision`, `procedure`, `example`, `render`, `reference`. A `decision` entry is the old database kind and needs `decided_by` and `decided_at` (`missing_key`); it is not the owner's-words document under `decisions/` |
 | `sign`, `title`, `read_when` | entries | required, one line each; `sign` is not yet checked against `map.md` |
-| `created` | entries | `YYYY-MM-DD` |
+| `created` | entries | `YYYY-MM-DD`, or a UTC timestamp such as `2026-10-27T19:02:22.366318424Z`, which an exported entry keeps so its order survives |
 | `tags`, `aliases` | entries | lists of text |
-| `anchors` | entries | a list of one-type mappings: `file`, `range` (`path:first-last`), `dir`, `commit`, `url`, `transcript`; with `hash`, `fetched`, and on render entries `produced_by`. Paths under `.env*` and `.secrets/` are refused |
+| `anchors` | entries | a list of one-type mappings: `file`, `range` (`path:first-last`), `dir`, `commit`, `url`, `transcript`; with `hash`, `fetched`; and on render entries `produced_by: {cmd: <command>, head: <sha>}`, which is a type of its own and needs both parts. Paths under `.env*` and `.secrets/` are refused |
 | `links` | entries | `requires`, `see_also`, `supersedes`, `conflicts_with`, each a list of entry ids; an id naming no entry is `dangling_ref` |
-| `dormant`, `decided_by`, `decided_at`, `distinct_reason` | entries | carried over from the database |
+| `dormant`, `decided_by`, `decided_at`, `distinct_reason` | entries | carried over from the database; `distinct_reason` is one line |
 
 ## Plans, roadmap items and decisions
 

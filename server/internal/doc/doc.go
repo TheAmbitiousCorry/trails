@@ -17,8 +17,8 @@ import (
 // SectionWordCap is the starting cap on a section's words; over it is a warning.
 const SectionWordCap = 1200
 
-// EntryKinds are the five kinds stored in .trail/entries/.
-var EntryKinds = []string{"summary", "procedure", "example", "render", "reference"}
+// EntryKinds are the kinds stored in .trail/entries/. A decision entry is the old database kind, carrying decided_by and decided_at; it is not the owner's-words document under decisions/.
+var EntryKinds = []string{"summary", "decision", "procedure", "example", "render", "reference"}
 
 // Severity of a problem: errors make `trails check` exit 1, warnings only print.
 type Severity string
@@ -81,7 +81,9 @@ type Doc struct {
 	Anchors  []Anchor
 	Links    map[string][]string
 	Dormant  bool
-	LinkLine int            // file line of the links: key, 0 when absent
+
+	DistinctReason string // entry: why a near-duplicate is a different entry
+	LinkLine       int               // file line of the links: key, 0 when absent
 	KeyLine  map[string]int // file line of each front matter key
 
 	Status    string // plan: live, waiting, finished or replaced
@@ -302,8 +304,8 @@ func (p *parser) frontMatter(m *yaml.Node) {
 			d.ReadWhen = p.str(v, "read_when")
 		case "created":
 			d.Created = p.str(v, "created")
-			if _, err := parseDate(d.Created); err != nil {
-				p.add(ln(v), "bad_value", Error, "created must be a date like 2026-12-15")
+			if !validCreated(d.Created) {
+				p.add(ln(v), "bad_value", Error, "created must be a date like 2026-12-15 or a UTC timestamp like 2026-12-15T09:30:00Z")
 			}
 		case "tags":
 			d.Tags = p.strList(v, "tags")
@@ -313,6 +315,8 @@ func (p *parser) frontMatter(m *yaml.Node) {
 			d.DecidedBy = p.str(v, "decided_by")
 		case "decided_at":
 			d.DecidedAt = p.str(v, "decided_at")
+		case "distinct_reason":
+			d.DistinctReason = p.str(v, "distinct_reason")
 		case "dormant":
 			switch b := p.str(v, "dormant"); b {
 			case "true", "false":
@@ -335,9 +339,25 @@ func (p *parser) frontMatter(m *yaml.Node) {
 			p.add(1, "missing_key", Error, "front matter lacks %q", k)
 		}
 	}
+	if d.Dir == "entries" && d.Kind == "decision" {
+		for _, k := range []string{"decided_by", "decided_at"} {
+			if !seen[k] {
+				p.add(1, "missing_key", Error, "a decision entry lacks %q", k)
+			}
+		}
+	}
 	if seen["kind"] {
 		p.checkKind(m)
 	}
+}
+
+// validCreated accepts a date, or the UTC timestamp an exported entry keeps so its order survives.
+func validCreated(s string) bool {
+	if _, err := parseDate(s); err == nil {
+		return true
+	}
+	_, err := time.Parse(time.RFC3339Nano, s)
+	return err == nil && strings.HasSuffix(s, "Z")
 }
 
 func parseDate(s string) (string, error) {
@@ -411,6 +431,13 @@ func (p *parser) anchors(n *yaml.Node) {
 				p.add(ln(k), "bad_anchor", Error, "unknown anchor key %q", k.Value)
 				ok = false
 			}
+		}
+		if a.Type == "" && a.ProducedBy != nil && ok {
+			if a.ProducedBy["cmd"] == "" || a.ProducedBy["head"] == "" {
+				p.add(ln(it), "bad_anchor", Error, "produced_by needs a cmd and a head, such as {cmd: make docs, head: <sha>}")
+				continue
+			}
+			a.Type, a.Value, a.Hash = "produced_by", a.ProducedBy["cmd"], a.ProducedBy["head"]
 		}
 		if a.Type == "" {
 			if ok {
