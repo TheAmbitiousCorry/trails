@@ -53,8 +53,10 @@ func main() {
 			os.Exit(runRead(args, os.Stdout, os.Stderr))
 		case "look":
 			os.Exit(runLook(args, os.Stdout, os.Stderr))
+		case "import":
+			os.Exit(runImport(args, os.Stdout, os.Stderr))
 		default:
-			fmt.Fprintf(os.Stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read or look\n", cmd)
+			fmt.Fprintf(os.Stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read, look or import\n", cmd)
 			os.Exit(2)
 		}
 	}
@@ -72,6 +74,7 @@ const usage = `usage: trails <command> [flags]
   outline   a document's sections with their read_when and covers
   read      print one section (id#section) or one document
   look      list the documents, or --path <file> to see what names that file
+  import    move a Markdown file into .trail/spec/ as a spec with sections (--sign, --init, --dry-run)
 
 Flags go after the command; each command takes --help.
 `

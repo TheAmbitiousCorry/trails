@@ -2,6 +2,9 @@ package doc
 
 import (
 	"bytes"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -201,4 +204,52 @@ func TestImportQuotesAFrontMatterValueThatYAMLWouldMisread(t *testing.T) {
 	if len(errorsOf(ps)) != 0 || d.Title != "Billing: a #1 guide" || d.ReadWhen != "Pay now: it is due" {
 		t.Fatalf("title %q read_when %q problems %v", d.Title, d.ReadWhen, ps)
 	}
+}
+
+// TestImportTree imports every Markdown file under TRAILS_IMPORT_TREE (read only), parses the result and checks the original comes back byte for byte. It skips when the variable is unset.
+func TestImportTree(t *testing.T) {
+	root := os.Getenv("TRAILS_IMPORT_TREE")
+	if root == "" {
+		t.Skip("TRAILS_IMPORT_TREE not set")
+	}
+	files, sections, weak, over := 0, 0, 0, 0
+	err := filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() || !strings.HasSuffix(p, ".md") {
+			return err
+		}
+		src, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		im, err := Import(filepath.Base(p), src, ImportOpts{Sign: "s", Created: "2026-12-15"})
+		if err != nil {
+			t.Errorf("%s: import: %v", p, err)
+			return nil
+		}
+		d, ps := Parse(".trail/spec/"+im.ID+".md", im.Out)
+		for _, pr := range ps {
+			switch {
+			case pr.Severity == Error:
+				t.Errorf("%s: %v", p, pr)
+			case pr.Rule == "over_cap":
+				over++
+			}
+		}
+		back, err := Unimport(im.Out)
+		if err != nil || !bytes.Equal(back, src) {
+			t.Errorf("%s: round trip differs (%v)", p, err)
+		}
+		files++
+		sections += len(d.Sections)
+		for _, s := range im.Sections {
+			if s.Weak {
+				weak++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d files, %d sections, %d weak read_when, %d still over the cap", files, sections, weak, over)
 }

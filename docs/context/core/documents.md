@@ -65,4 +65,8 @@ All take `--repo <dir>`, else use the nearest parent of the working directory th
 - `trails read <ref>`: one section (its heading through its last line) or one whole file.
 - `trails look`: one line per document. `trails look --path <file>`: the sections whose `covers` name the file, and the entries with a `file`, `range` or `dir` anchor on it.
 
+- `trails import --sign <sign> [--init] [--dry-run] [--created D] <file.md>`: turn one Markdown file inside the checkout into `.trail/spec/<id>.md` (see Import), `git mv` it there when it is tracked (a plain rename otherwise), and write a short stub at the old path that names `trails outline` and `trails read`. The moved file and the stub are staged when git tracks them; nothing is committed. It refuses a source outside the checkout or inside `.trail/`, a spec that already exists, an unclosed fence, and any result that would not parse without errors or would not give the original back, and then writes nothing. `--init` writes a random 10-character `.trail/id` when the checkout has none. It prints the section count, the sections split at `###`, the weak `read_when` lines and the sections still over the cap.
+
+`TRAILS_IMPORT_TREE` points `TestImportTree` at a tree of Markdown (read only): every file is imported, parsed and un-imported. Over MyDot `docs/context` (50 files) that is 751 sections, 30 weak `read_when`, 45 sections still over the cap, and every original comes back byte for byte. Over all of MyDot `docs/` one plan file is refused because it opens a code fence that never closes.
+
 The index re-reads a file only when its mtime or size changed. At 2,000 entry files, a cold load took 150 to 160 ms and a refresh with nothing changed 4 ms, on a busy machine.
