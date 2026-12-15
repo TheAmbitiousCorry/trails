@@ -1,0 +1,526 @@
+package export
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/TheAmbitiousCorry/trails/internal/anchor"
+	"github.com/TheAmbitiousCorry/trails/internal/content/markdown"
+	"github.com/TheAmbitiousCorry/trails/internal/doc"
+	"github.com/TheAmbitiousCorry/trails/internal/gitx"
+	"github.com/TheAmbitiousCorry/trails/internal/store"
+)
+
+// Options say what to export and where from.
+type Options struct {
+	Repo    string // checkout top level; its .trail/id names the project
+	Home    string // Trails home holding <id>/trail.db
+	Apply   bool   // write; without it nothing in the repo or the home changes
+	History bool   // also write .trail/history/<id>.jsonl from the versions table
+	Now     func() time.Time
+}
+
+// Held is an entry, with the reason, that was not written.
+type Held struct{ ID, Why string }
+
+// Count is a named number.
+type Count struct {
+	Name string
+	N    int
+}
+
+// Report is what a run found and did.
+type Report struct {
+	DB, Backup, Branch string
+	Schema             int
+	Applied            bool
+	Found              int
+	Written            []string // entry ids newly written, or that would be
+	Present            int      // already in .trail/entries, byte for byte
+	Differs            []string // in .trail/entries and different; left alone
+	Held               []Held   // the format cannot hold them
+	OtherBranch        []Held   // staged on a branch this checkout is not on
+	ConfirmLines       int
+	Rebuilt            int
+	Diffs              []Diff
+	Problems           []doc.Problem
+	Moved              Moved
+	NewSigns, NewTags  int
+	Unholdable         []string
+	StoreFlipped       bool
+	StoreAlready       bool
+	Dropped            []Count
+	Wrote              []string // repo-relative paths written by --apply
+}
+
+// Blocked is true when the files do not give back what the database holds; nothing is written then.
+func (r *Report) Blocked() bool { return len(r.Diffs) > 0 || len(r.Problems) > 0 }
+
+// Incomplete is true while an entry still lives only in the database.
+func (r *Report) Incomplete() bool { return len(r.Held)+len(r.OtherBranch) > 0 }
+
+var errNoDB = errors.New("no database")
+
+// testHook runs on the staged tree before it is read back; tests use it to corrupt a file or stop the run.
+var testHook func(stage string) error
+
+// Run exports the project of o.Repo. The caller has made sure no server holds the home.
+func Run(ctx context.Context, o Options) (*Report, error) {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	repo, err := filepath.Abs(o.Repo)
+	if err != nil {
+		return nil, err
+	}
+	id, err := store.ReadID(repo)
+	if err != nil {
+		return nil, fmt.Errorf("%w: run `trails register` in the repo first", err)
+	}
+	dbPath := filepath.Join(o.Home, id, "trail.db")
+	if _, err := os.Stat(dbPath); err != nil {
+		return nil, fmt.Errorf("%w: %s does not exist, so there is nothing to export for this repo", errNoDB, dbPath)
+	}
+	src, err := Read(ctx, dbPath)
+	if err != nil {
+		return nil, err
+	}
+	rep := &Report{DB: dbPath, Schema: src.Schema, Found: len(src.Entries)}
+	rep.Branch, _, _ = gitx.Out(ctx, repo, "symbolic-ref", "--short", "HEAD")
+
+	out := map[string][]Link{}
+	for _, l := range src.Links {
+		out[l.From] = append(out[l.From], l)
+	}
+	ck := &Checks{Checker: anchor.Checker{Repo: repo}}
+
+	files := map[string]*built{}
+	written := map[string]bool{}
+	for _, e := range src.Entries {
+		if e.StagedBranch != "" && e.StagedBranch != rep.Branch {
+			rep.OtherBranch = append(rep.OtherBranch, Held{e.ID, "staged on branch " + e.StagedBranch + ", export again on that branch"})
+			continue
+		}
+		b, why := tryBuild(ctx, ck, e, out[e.ID])
+		if why != "" {
+			rep.Held = append(rep.Held, Held{e.ID, why})
+			continue
+		}
+		files[e.ID] = b
+		written[e.ID] = true
+	}
+
+	planned, err := planMapFile(repo, src)
+	if err != nil {
+		return nil, err
+	}
+	rep.NewSigns, rep.NewTags, rep.Unholdable = planned.NewSigns, planned.NewTags, planned.Unholdable
+	rep.Dropped = dropped(src, written, o.History)
+
+	trail := filepath.Join(repo, ".trail")
+	sf, _ := os.ReadFile(filepath.Join(trail, "settings.yml"))
+	newSettings, flip := withStoreFiles(sf)
+	flip = flip && len(rep.Held)+len(rep.OtherBranch) == 0
+	pending := planned.Changed || flip
+	for id := range files {
+		if _, err := os.Stat(filepath.Join(trail, "entries", id+".md")); err != nil {
+			pending = true
+		}
+		if len(files[id].Confirm) > 0 {
+			if _, err := os.Stat(filepath.Join(trail, "confirm", id+".jsonl")); err != nil {
+				pending = true
+			}
+		}
+	}
+	// A backup is for a run that changes something; one that finds everything in place leaves the home alone.
+	if o.Apply && pending {
+		rep.Backup, err = backup(ctx, dbPath, filepath.Join(o.Home, id), o.Now(), len(src.Entries))
+		if err != nil {
+			return nil, fmt.Errorf("the backup failed, nothing was written: %w", err)
+		}
+	}
+	var stage string
+	if o.Apply {
+		stage = filepath.Join(repo, ".trail.new")
+		if err := os.RemoveAll(stage); err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(stage, 0o755); err != nil {
+			return nil, err
+		}
+	} else if stage, err = os.MkdirTemp("", "trails-export-"); err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(stage)
+
+	if err := stageFiles(stage, src, files, planned, o.History); err != nil {
+		return nil, err
+	}
+	if testHook != nil {
+		if err := testHook(stage); err != nil {
+			return nil, err
+		}
+	}
+	rb, err := Rebuild(stage)
+	if err != nil {
+		return nil, err
+	}
+	rep.Rebuilt, rep.Problems = len(rb.Rows), rb.Problems
+	byID := map[string]Entry{}
+	for _, e := range src.Entries {
+		byID[e.ID] = e
+	}
+	ids := make([]string, 0, len(files))
+	for id := range files {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		rep.Diffs = append(rep.Diffs, compareEntry(ctx, ck, byID[id], rb.Rows[id], &rep.Moved)...)
+	}
+	for id := range rb.Rows {
+		if !written[id] {
+			rep.Diffs = append(rep.Diffs, Diff{id, "file that was not written"})
+		}
+	}
+	rep.Diffs = append(rep.Diffs, compareLinks(src, rb, written)...)
+	if md, err := os.ReadFile(filepath.Join(stage, "map.md")); err == nil {
+		ds, err := compareMap(md, src.Signs, src.Tags)
+		if err != nil {
+			return nil, err
+		}
+		rep.Diffs = append(rep.Diffs, ds...)
+	}
+
+	for _, id := range ids {
+		cur, err := os.ReadFile(filepath.Join(trail, "entries", id+".md"))
+		switch {
+		case err != nil:
+			rep.Written = append(rep.Written, id)
+		case bytes.Equal(cur, files[id].Entry):
+			rep.Present++
+		default:
+			rep.Differs = append(rep.Differs, id)
+		}
+		if _, err := os.Stat(filepath.Join(trail, "confirm", id+".jsonl")); err != nil {
+			rep.ConfirmLines += bytes.Count(files[id].Confirm, []byte("\n"))
+		}
+	}
+	_, flipNeeded := withStoreFiles(sf)
+	rep.StoreAlready = !flipNeeded
+	if !o.Apply || rep.Blocked() {
+		return rep, nil
+	}
+
+	// Rename into place: entries, confirmations and history by id, never over a file that is there; the map, then the setting last.
+	put := func(sub, name string) error {
+		from := filepath.Join(stage, sub, name)
+		to := filepath.Join(trail, sub, name)
+		if _, err := os.Stat(to); err == nil {
+			return nil
+		}
+		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+			return err
+		}
+		if err := os.Rename(from, to); err != nil {
+			return err
+		}
+		rep.Wrote = append(rep.Wrote, filepath.ToSlash(filepath.Join(".trail", sub, name)))
+		return nil
+	}
+	for _, sub := range []string{"entries", "confirm", "history"} {
+		ents, _ := os.ReadDir(filepath.Join(stage, sub))
+		for _, f := range ents {
+			if err := put(sub, f.Name()); err != nil {
+				return rep, err
+			}
+		}
+	}
+	if planned.Changed {
+		if err := replaceFile(filepath.Join(trail, "map.md"), []byte(planned.Text)); err != nil {
+			return rep, err
+		}
+		rep.Wrote = append(rep.Wrote, ".trail/map.md")
+	}
+	if flip && !rep.Incomplete() {
+		if err := replaceFile(filepath.Join(trail, "settings.yml"), newSettings); err != nil {
+			return rep, err
+		}
+		rep.StoreFlipped = true
+		rep.Wrote = append(rep.Wrote, ".trail/settings.yml")
+	}
+	rep.Applied = true
+	return rep, nil
+}
+
+func planMapFile(repo string, src *Source) (*mapPlan, error) {
+	cur, err := os.ReadFile(filepath.Join(repo, ".trail", "map.md"))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	return planMap(cur, src.Signs, src.Tags)
+}
+
+// tryBuild renders an entry and proves its own file gives its columns back; the reason it cannot is returned instead.
+func tryBuild(ctx context.Context, ck *Checks, e Entry, links []Link) (*built, string) {
+	if !regexp.MustCompile(`^[a-z0-9-]{1,80}$`).MatchString(e.ID) {
+		return nil, "its id is not 1 to 80 characters of a-z, 0-9 and -"
+	}
+	b, err := build(e, links)
+	if err != nil {
+		return nil, err.Error()
+	}
+	var lines []confirmLine
+	if len(b.Confirm) > 0 {
+		lines = parseConfirm(b.Confirm)
+	}
+	row, ps := rowOf(".trail/entries/"+e.ID+".md", b.Entry, lines)
+	var errs []string
+	seen := map[string]bool{}
+	for _, p := range ps {
+		if p.Severity == doc.Error && !seen[p.Rule+p.Msg] {
+			seen[p.Rule+p.Msg] = true
+			errs = append(errs, fmt.Sprintf("%s (line %d, rule %s)", p.Msg, p.Line, p.Rule))
+		}
+	}
+	if len(errs) > 0 {
+		return nil, strings.Join(errs, "; ")
+	}
+	var moved Moved
+	var fields []string
+	for _, d := range compareEntry(ctx, ck, e, row, &moved) {
+		fields = append(fields, d.Field)
+	}
+	if len(fields) > 0 {
+		return nil, "the file does not give back: " + strings.Join(fields, ", ")
+	}
+	return b, ""
+}
+
+func stageFiles(stage string, src *Source, files map[string]*built, mp *mapPlan, history bool) error {
+	w := func(rel string, b []byte) error {
+		p := filepath.Join(stage, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(p, b, 0o644)
+	}
+	for id, b := range files {
+		if err := w("entries/"+id+".md", b.Entry); err != nil {
+			return err
+		}
+		if len(b.Confirm) > 0 {
+			if err := w("confirm/"+id+".jsonl", b.Confirm); err != nil {
+				return err
+			}
+		}
+	}
+	if err := w("map.md", []byte(mp.Text)); err != nil {
+		return err
+	}
+	if history {
+		for _, e := range src.Entries {
+			if files[e.ID] == nil || len(e.Versions) == 0 {
+				continue
+			}
+			var buf bytes.Buffer
+			for _, v := range e.Versions {
+				body, err := markdown.ToMarkdown(json.RawMessage(v.Body))
+				if err != nil {
+					body = v.Body
+				}
+				line, _ := json.Marshal(map[string]string{"at": v.At, "actor": v.Actor, "title": v.Title, "read_when": v.ReadWhen, "anchors": v.AnchorsJSON, "body": strings.TrimSpace(body)})
+				buf.Write(line)
+				buf.WriteByte('\n')
+			}
+			if err := w("history/"+e.ID+".jsonl", buf.Bytes()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+var storeLine = regexp.MustCompile(`(?m)^store:.*$`)
+
+// withStoreFiles returns settings.yml with `store: files`, and whether that changed anything.
+func withStoreFiles(cur []byte) ([]byte, bool) {
+	if len(cur) == 0 {
+		return []byte("store: files\n"), true
+	}
+	if storeLine.Match(cur) {
+		out := storeLine.ReplaceAll(cur, []byte("store: files"))
+		return out, !bytes.Equal(out, cur)
+	}
+	out := cur
+	if !bytes.HasSuffix(out, []byte("\n")) {
+		out = append(append([]byte{}, out...), '\n')
+	}
+	return append(append([]byte{}, out...), []byte("store: files\n")...), true
+}
+
+// replaceFile writes next to the target and renames, so a reader never sees half a file.
+func replaceFile(path string, b []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".tmp")
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// backup writes a consistent copy of the database beside it. It is never deleted by anything in this program.
+func backup(ctx context.Context, dbPath, dir string, now time.Time, entries int) (string, error) {
+	base := "trail.db.pre-files-" + now.UTC().Format("20060102T150405Z")
+	dst := filepath.Join(dir, base)
+	for n := 2; ; n++ {
+		if _, err := os.Stat(dst); os.IsNotExist(err) {
+			break
+		}
+		dst = filepath.Join(dir, fmt.Sprintf("%s-%d", base, n))
+	}
+	db, err := openReadOnly(dbPath)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", dst); err != nil {
+		os.Remove(dst)
+		return "", err
+	}
+	if err := os.Chmod(dst, 0o600); err != nil {
+		return "", err
+	}
+	cp, err := openReadOnly(dst)
+	if err != nil {
+		return "", err
+	}
+	defer cp.Close()
+	var n int
+	if err := cp.QueryRowContext(ctx, `SELECT COUNT(*) FROM entries`).Scan(&n); err != nil || n != entries {
+		return "", fmt.Errorf("the backup holds %d entries, the database %d", n, entries)
+	}
+	return dst, nil
+}
+
+// dropped counts what the files do not hold, for the owner to sign off.
+func dropped(src *Source, written map[string]bool, history bool) []Count {
+	c := map[string]int{}
+	for k, v := range src.Counts {
+		if v > 0 && !(history && strings.HasPrefix(k, "versions")) {
+			c[k] = v
+		}
+	}
+	for _, e := range src.Entries {
+		if e.UpdatedAt != e.CreatedAt {
+			c["entries whose updated_at is not kept (it is computed)"]++
+		}
+		if e.StagesOver != "" || e.StagedBase != "" {
+			c["entries with staged provenance columns (stages_over, staged_base_name)"]++
+		}
+		if e.PromotedBy != "" && baseTier(e) != "verified" {
+			c["entries with promoted_by but no verified tier"]++
+		}
+		if baseTier(e) == "verified" && !promotersRecoverable(e) && e.PromotedBy != "" {
+			c["verified entries whose promoting sessions are gone from events (promoted_by not kept)"]++
+		}
+		for _, a := range e.Anchors {
+			if a.LastChecked != "" {
+				c["anchors with a last_checked_at (the check is run again)"]++
+			}
+			if a.FetchedAt != "" && a.Type != "url" {
+				c["anchors with a fetched_at on a non-url anchor"]++
+			}
+			if a.Type != "range" && (a.Start != 0 || a.End != 0) {
+				c["non-range anchors with stray range numbers"]++
+			}
+		}
+	}
+	for _, t := range src.Tags {
+		if !t.Defined {
+			c["undefined tags (the vocabulary lists defined tags only)"]++
+		}
+	}
+	c["root sign titles (map.md has no title for the root)"]++
+	var out []Count
+	for k, v := range c {
+		out = append(out, Count{k, v})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// Print writes the report the way `trails export` shows it.
+func (r *Report) Print(w io.Writer) {
+	mode := "dry run, nothing was written"
+	if r.Applied {
+		mode = "applied"
+	} else if r.Blocked() {
+		mode = "blocked, nothing was written"
+	}
+	fmt.Fprintf(w, "trails export (%s)\n", mode)
+	fmt.Fprintf(w, "database: %s (schema %d)\n", r.DB, r.Schema)
+	if r.Backup != "" {
+		fmt.Fprintf(w, "backup: %s\n", r.Backup)
+	}
+	fmt.Fprintf(w, "entries found: %d\n", r.Found)
+	verb := "to write"
+	if r.Applied {
+		verb = "written"
+	}
+	fmt.Fprintf(w, "  %s: %d\n", verb, len(r.Written))
+	fmt.Fprintf(w, "  already in .trail/entries, same bytes: %d\n", r.Present)
+	fmt.Fprintf(w, "  in .trail/entries and different, left alone: %d\n", len(r.Differs))
+	for _, id := range r.Differs {
+		fmt.Fprintf(w, "    %s\n", id)
+	}
+	fmt.Fprintf(w, "  held back, the format cannot hold them: %d\n", len(r.Held))
+	for _, h := range r.Held {
+		fmt.Fprintf(w, "    %s: %s\n", h.ID, h.Why)
+	}
+	fmt.Fprintf(w, "  staged on another branch, not written here: %d\n", len(r.OtherBranch))
+	for _, h := range r.OtherBranch {
+		fmt.Fprintf(w, "    %s: %s\n", h.ID, h.Why)
+	}
+	fmt.Fprintf(w, "confirmation lines %s: %d\n", verb, r.ConfirmLines)
+	fmt.Fprintf(w, "map.md: %d new signs, %d new tags\n", r.NewSigns, r.NewTags)
+	for _, u := range r.Unholdable {
+		fmt.Fprintf(w, "  map.md cannot name %s\n", u)
+	}
+	fmt.Fprintf(w, "rebuilt from the files: %d entries, %d differences\n", r.Rebuilt, len(r.Diffs)+len(r.Problems))
+	for _, d := range r.Diffs {
+		fmt.Fprintf(w, "  difference %s\n", d)
+	}
+	for _, p := range r.Problems {
+		fmt.Fprintf(w, "  problem %s\n", p)
+	}
+	if r.Moved.Anchors > 0 || r.Moved.Entries > 0 {
+		fmt.Fprintf(w, "changed in the repo since the server last checked: %d anchors, %d entries (the files carry the state the repo has now)\n", r.Moved.Anchors, r.Moved.Entries)
+	}
+	fmt.Fprintln(w, "dropped on purpose, for the owner to sign off:")
+	for _, d := range r.Dropped {
+		fmt.Fprintf(w, "  %d %s\n", d.N, d.Name)
+	}
+	switch {
+	case r.Applied && r.StoreFlipped:
+		fmt.Fprintln(w, "wrote store: files to .trail/settings.yml; commit .trail/ with the code")
+	case r.Applied && r.Incomplete():
+		fmt.Fprintln(w, "store: files was NOT written: entries are still only in the database; fix them and run again")
+	case r.Applied && r.StoreAlready:
+		fmt.Fprintln(w, "store: files was already set")
+	case !r.Applied && !r.Blocked():
+		fmt.Fprintln(w, "run again with --apply to back the database up and write these files")
+	}
+}

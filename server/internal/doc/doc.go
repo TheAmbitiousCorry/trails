@@ -82,9 +82,9 @@ type Doc struct {
 	Links    map[string][]string
 	Dormant  bool
 
-	DistinctReason string // entry: why a near-duplicate is a different entry
-	LinkLine       int               // file line of the links: key, 0 when absent
-	KeyLine  map[string]int // file line of each front matter key
+	DistinctReason string         // entry: why a near-duplicate is a different entry
+	LinkLine       int            // file line of the links: key, 0 when absent
+	KeyLine        map[string]int // file line of each front matter key
 
 	Status    string // plan: live, waiting, finished or replaced
 	Lane      string // roadmap: now, next or later
