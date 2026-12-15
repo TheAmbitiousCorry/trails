@@ -328,3 +328,39 @@ func TestReplacesAndSupersedesCyclesAreErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchByACodePathFindsThePlanAndDecisionThatNameIt(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, ".trail/id", "x\n")
+	write(t, root, "src/billing/void.go", "package billing\n")
+	write(t, root, "src/billing/number.go", "package billing\n")
+	write(t, root, ".trail/plan/live-one.md", "---\nkind: plan\ntitle: Credit notes\nread_when: you reverse invoices\nstatus: live\nchanges: [\"code:src/billing/\"]\n---\n")
+	write(t, root, ".trail/plan/old-one.md", "---\nkind: plan\ntitle: Void route\nread_when: you void invoices\nstatus: finished\nchanges: [\"code:src/billing/void.go\"]\n---\n")
+	write(t, root, ".trail/plan/other.md", "---\nkind: plan\ntitle: Mail\nread_when: mail\nstatus: live\nchanges: [\"code:src/mail/\"]\n---\n")
+	write(t, root, ".trail/decisions/never.md", "---\nkind: decision\ntitle: Never edit\nread_when: editing invoices\ndecided_by: o\ndecided_at: 2026-12-01\nwords: Never edit an issued invoice.\nchanges: [\"code:src/billing/\"]\n---\n")
+	ix := load(t, root)
+	for _, q := range []string{"src/billing/number.go", "src/billing", "src/billing/", "what governs src/billing/number.go?"} {
+		hits, err := ix.Search(q, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, h := range hits {
+			if !h.Good {
+				t.Errorf("%q: %s is not a good hit", q, h.Ref())
+			}
+			got = append(got, h.Ref())
+		}
+		if len(got) < 2 || got[0] != "plan:live-one" && got[0] != "decision:never" || got[1] != "plan:live-one" && got[1] != "decision:never" {
+			t.Errorf("%q: the live plan and the decision that name the folder come first, got %v", q, got)
+		}
+	}
+	hits, _ := ix.Search("src/billing/void.go", "")
+	var got []string
+	for _, h := range hits {
+		got = append(got, h.Ref())
+	}
+	if strings.Join(got, " ") != "plan:live-one decision:never plan:old-one" && strings.Join(got, " ") != "decision:never plan:live-one plan:old-one" {
+		t.Errorf("void.go: live before finished, nothing about mail: %v", got)
+	}
+}

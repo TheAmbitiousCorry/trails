@@ -340,10 +340,23 @@ func (ix *Index) Search(query, in string) ([]SearchHit, error) {
 		}
 	}
 	n := float64(len(units))
+	paths := queryPaths(query)
 	var hits []SearchHit
 	for _, u := range units {
 		var score, found float64
 		strong := false
+		// A plan or decision names code in its `changes:` front matter, which is not text a word can match: a path in the query finds what names the file or a folder above it.
+		pathHit := false
+		if typed(u.hit.Doc) && u.hit.Doc.Dir != "roadmap" {
+			for _, p := range paths {
+				if ix.NamesPath(u.hit.Doc, p) != "" {
+					pathHit = true
+				}
+			}
+		}
+		if pathHit {
+			score, strong = 4, true
+		}
 		for i, t := range terms {
 			tf := t.tf(u)
 			if tf == 0 {
@@ -362,7 +375,7 @@ func (ix *Index) Search(query, in string) ([]SearchHit, error) {
 			continue
 		}
 		cov := 1.0
-		if nWords > 0 {
+		if nWords > 0 && !pathHit {
 			cov = found / nWords
 		}
 		h := u.hit
@@ -383,6 +396,18 @@ func (ix *Index) Search(query, in string) ([]SearchHit, error) {
 		return hits[i].Ref() < hits[j].Ref()
 	})
 	return hits, nil
+}
+
+// queryPaths are the words of a query written like a repo path: they hold a slash, once the punctuation around them is off.
+func queryPaths(query string) []string {
+	var out []string
+	for _, w := range strings.Fields(query) {
+		w = strings.Trim(w, "\"'`()[]{},;:?!")
+		if strings.Contains(w, "/") && !strings.Contains(w, "://") && !strings.HasPrefix(w, "/") {
+			out = append(out, strings.TrimSuffix(w, "."))
+		}
+	}
+	return out
 }
 
 const snippetBytes = 150
