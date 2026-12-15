@@ -125,3 +125,16 @@ func TestPathsThatLeaveTheRepoAreRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestRepeatedSectionFieldIsAProblem(t *testing.T) {
+	for _, f := range []string{"read_when: q", "covers: b.go", "id: x"} {
+		src := specHead + "## A\nread_when: r\ncovers: a.go\nid: x\n" + f + "\n\nbody\n"
+		d, ps := Parse(".trail/spec/t.md", []byte(src))
+		if rules(ps) != "dup_field" || ps[0].Line != 11 {
+			t.Errorf("%s: %v", f, ps)
+		}
+		if d.Sections[0].ReadWhen != "r" || len(d.Sections[0].Covers) != 1 {
+			t.Errorf("%s: the later line replaced the first: %+v", f, d.Sections[0])
+		}
+	}
+}

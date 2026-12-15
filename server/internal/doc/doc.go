@@ -528,6 +528,7 @@ func (p *parser) sections(lines []string, first int) {
 		nf := 0
 		explicit := ""
 		explicitLine := 0
+		fields := map[string]bool{}
 		for nf < len(block) && strings.TrimSpace(block[nf]) != "" {
 			m := keyLineRe.FindStringSubmatch(strings.TrimRight(block[nf], " \t\r"))
 			if m == nil {
@@ -535,6 +536,12 @@ func (p *parser) sections(lines []string, first int) {
 			}
 			fl := first + h.line + 1 + nf
 			val := strings.TrimSpace(m[2])
+			if fields[m[1]] {
+				p.add(fl, "dup_field", Error, "section field %q appears twice: the first one counts", m[1])
+				nf++
+				continue
+			}
+			fields[m[1]] = true
 			switch m[1] {
 			case "read_when":
 				s.ReadWhen = val
