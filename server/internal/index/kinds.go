@@ -361,3 +361,14 @@ func (ix *Index) planHits(p string) (plans, decisions []*doc.Doc) {
 	}
 	return plans, decisions
 }
+
+// NamesPath returns the `changes:` link of d that names p, as written (`code:server/billing/`), "" when none does.
+func (ix *Index) NamesPath(d *doc.Doc, p string) string {
+	p = path.Clean(filepath.ToSlash(p))
+	for _, r := range d.Refs {
+		if r.Key == "changes" && ix.codeCovers(r, p) {
+			return r.String()
+		}
+	}
+	return ""
+}

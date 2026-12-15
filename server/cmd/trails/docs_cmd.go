@@ -135,7 +135,7 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func ref(d *doc.Doc) string { return d.ID }
+func ref(d *doc.Doc) string { return d.Ref() }
 
 // outlineBudget is the most bytes the default outline of one spec prints.
 const outlineBudget = 4000
@@ -183,7 +183,7 @@ func plural(n int, w string) string {
 // outlineLine is one line for a section: its ref, heading, words, and how to open its subsections when it has some.
 func outlineLine(d *doc.Doc, secs []doc.Section, g group, full bool) string {
 	s := secs[g.top]
-	ref := d.ID + "#" + s.ID
+	ref := d.Ref() + "#" + s.ID
 	more := ""
 	if len(g.kids) > 0 {
 		w := 0
@@ -267,10 +267,17 @@ func runOutline(args []string, stdout, stderr io.Writer) int {
 	}
 	head := fmt.Sprintf("%s: %s\n", ref(d), d.Title)
 	if len(d.Sections) > 0 {
-		head += fmt.Sprintf("  a section is %s#<id>, open it with trails read\n", d.ID)
+		head += fmt.Sprintf("  a section is %s#<id>, open it with trails read\n", ref(d))
 	}
 	if d.ReadWhen != "" {
 		head += fmt.Sprintf("  read_when: %s\n", clip(d.ReadWhen, 300))
+	}
+	if typedDoc(d) {
+		head += typedHead(ix, d)
+	} else if d.Dir == "docs" {
+		for _, l := range relLines(ix, d, false) {
+			head += "  " + l + "\n"
+		}
 	}
 	if d.Broken {
 		head += "  (this file does not parse now; this is its last good version, see trails check)\n"
@@ -282,7 +289,7 @@ func runOutline(args []string, stdout, stderr io.Writer) int {
 		var b strings.Builder
 		b.WriteString(head)
 		for _, s := range d.Sections {
-			fmt.Fprintf(&b, "  %s#%s  %s  (line %d, %s)\n", d.ID, s.ID, s.Heading, s.Line, plural(s.Words, "word"))
+			fmt.Fprintf(&b, "  %s#%s  %s  (line %d, %s)\n", d.Ref(), s.ID, s.Heading, s.Line, plural(s.Words, "word"))
 		}
 		if err := writePaged(stdout, b.String(), *part, func(n int) string {
 			return fmt.Sprintf("trails outline%s %s --all --part %d", repoArg(repo), doc.ShellQuote(rest[0]), n)
@@ -305,7 +312,7 @@ func runOutline(args []string, stdout, stderr io.Writer) int {
 func outlineSection(stdout io.Writer, d *doc.Doc, sec *doc.Section, head string) int {
 	var b strings.Builder
 	b.WriteString(head)
-	ref := d.ID + "#" + sec.ID
+	ref := d.Ref() + "#" + sec.ID
 	parts := len(doc.Pages(sec.Full, doc.PageBytes))
 	fmt.Fprintf(&b, "  %s  %s  (line %d, %s, %s): trails read %s\n", ref, sec.Heading, sec.Line, plural(sec.Words, "word"), plural(parts, "part"), doc.ShellQuote(ref))
 	var kids []group
@@ -328,7 +335,7 @@ func outlineSection(stdout io.Writer, d *doc.Doc, sec *doc.Section, head string)
 		return 0
 	}
 	fmt.Fprintf(&b, "  %d subsections:\n", len(kids))
-	fitOutline(stdout, b.String(), kids, func(g group, full bool) string { return outlineLine(d, d.Sections, g, full) }, "trails outline "+doc.ShellQuote(d.ID)+" --all")
+	fitOutline(stdout, b.String(), kids, func(g group, full bool) string { return outlineLine(d, d.Sections, g, full) }, "trails outline "+doc.ShellQuote(d.Ref())+" --all")
 	return 0
 }
 
@@ -359,7 +366,7 @@ func runRead(args []string, stdout, stderr io.Writer) int {
 	if s != nil {
 		text = s.Full + "\n"
 		if s.Cut > 0 {
-			text += fmt.Sprintf("\n--- %s are not included because the section is long: trails outline %s\n", plural(s.Cut, "subsection"), doc.ShellQuote(d.ID+"#"+s.ID))
+			text += fmt.Sprintf("\n--- %s are not included because the section is long: trails outline %s\n", plural(s.Cut, "subsection"), doc.ShellQuote(d.Ref()+"#"+s.ID))
 		}
 	} else {
 		b, err := os.ReadFile(filepath.Join(ix.Root, filepath.FromSlash(d.Path)))
@@ -368,6 +375,14 @@ func runRead(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		text = string(b)
+		if typedDoc(d) {
+			if ls := relLines(ix, d, true); len(ls) > 0 {
+				if !strings.HasSuffix(text, "\n") {
+					text += "\n"
+				}
+				text += "\n--- links from other files, not written here:\n" + strings.Join(ls, "\n") + "\n"
+			}
+		}
 	}
 	err = writePaged(stdout, text, *part, func(n int) string {
 		return fmt.Sprintf("trails read%s %s --part %d", repoArg(repo), doc.ShellQuote(rest[0]), n)
@@ -438,6 +453,8 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 		size := "entry"
 		if h.Section != nil {
 			size = plural(h.Section.Words, "word")
+		} else if typedDoc(h.Doc) {
+			size = typeLabel(ix, h.Doc)
 		}
 		fmt.Fprintf(&e, "%s  %s  (%s", h.Ref(), hitTitle(h), size)
 		if h.Parts > 1 {
@@ -488,8 +505,8 @@ func runLook(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return 2
 	}
-	if len(rest) != 0 {
-		fmt.Fprintln(stderr, "usage: trails look [--repo R] [--path <file>]")
+	if len(rest) > 1 || (len(rest) == 1 && (*p != "" || !oneOf(rest[0], "plans", "roadmap", "decisions"))) {
+		fmt.Fprintln(stderr, "usage: trails look [--repo R] [plans | roadmap | decisions | --path <file>]")
 		return 2
 	}
 	ix, err := openIndex(repo, stderr)
@@ -497,19 +514,37 @@ func runLook(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "trails look:", err)
 		return 2
 	}
+	if len(rest) == 1 {
+		lookList(ix, rest[0], stdout)
+		return 0
+	}
 	var lines []string
 	more := ""
 	if *p == "" {
 		docs := ix.Docs()
-		sort.SliceStable(docs, func(i, j int) bool { return docs[i].Dir == "entries" && docs[j].Dir != "entries" })
+		rank := map[string]int{"plan": 0, "roadmap": 1, "decisions": 2, "entries": 3}
+		sort.SliceStable(docs, func(i, j int) bool {
+			ri, oi := rank[docs[i].Dir]
+			rj, oj := rank[docs[j].Dir]
+			if !(oi || docs[i].Dir == "entries") {
+				ri = 4
+			}
+			if !(oj || docs[j].Dir == "entries") {
+				rj = 4
+			}
+			return ri < rj
+		})
 		for _, d := range docs {
-			if d.Dir == "entries" {
+			switch {
+			case typedDoc(d):
+				lines = append(lines, fmt.Sprintf("%s  %s  %s  read_when: %s\n", ref(d), d.Title, stateTag(ix, d), clip(firstOf(d.ReadWhen, d.Outcome), 160)))
+			case d.Dir == "entries":
 				lines = append(lines, fmt.Sprintf("%s  %s  read_when: %s\n", ref(d), d.Title, d.ReadWhen))
-			} else {
+			default:
 				lines = append(lines, fmt.Sprintf("%s  %s  (%s)\n", ref(d), d.Title, plural(len(d.Sections), "section")))
 			}
 		}
-		more = "trails search <words> finds a section, trails look --path <file> names the ones about a file"
+		more = "trails look plans|roadmap|decisions lists one kind, trails search <words> finds a section, trails look --path <file> names the ones about a file"
 	} else {
 		target := *p
 		if filepath.IsAbs(target) {
@@ -519,9 +554,23 @@ func runLook(args []string, stdout, stderr io.Writer) int {
 		}
 		target = filepath.ToSlash(filepath.Clean(target))
 		h := ix.LookPath(target)
-		if len(h.Sections)+len(h.Entries) == 0 {
+		if len(h.Sections)+len(h.Entries)+len(h.Plans)+len(h.Decisions) == 0 {
 			fmt.Fprintf(stdout, "nothing names %s\n", target)
 			return 0
+		}
+		for _, group := range [][]*doc.Doc{h.Plans, h.Decisions} {
+			for _, d := range group {
+				line := fmt.Sprintf("%s  %s  %s  (names %s)\n", ref(d), d.Title, stateTag(ix, d), ix.NamesPath(d, target))
+				if d.Dir == "decisions" {
+					line += fmt.Sprintf("  decided by %s on %s: %s\n", d.DecidedBy, d.DecidedAt, clip(strings.Join(strings.Fields(d.Words), " "), 200))
+				} else {
+					line += fmt.Sprintf("  read_when: %s\n", clip(d.ReadWhen, 160))
+					if ix.State(d) == "live" || ix.State(d) == "waiting" {
+						line += "  " + stepsLine(d) + "\n"
+					}
+				}
+				lines = append(lines, line+fmt.Sprintf("  trails read %s\n", doc.ShellQuote(ref(d))))
+			}
 		}
 		for _, d := range h.Entries {
 			lines = append(lines, fmt.Sprintf("%s  %s  read_when: %s\n  trails read %s\n", d.ID, d.Title, d.ReadWhen, doc.ShellQuote(d.ID)))
@@ -545,4 +594,20 @@ func runLook(args []string, stdout, stderr io.Writer) int {
 		size += len(l)
 	}
 	return 0
+}
+
+func oneOf(s string, set ...string) bool {
+	for _, v := range set {
+		if s == v {
+			return true
+		}
+	}
+	return false
+}
+
+func firstOf(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
