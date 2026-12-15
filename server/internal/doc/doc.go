@@ -56,6 +56,7 @@ type Anchor struct {
 // Section is one `##` part of a spec.
 type Section struct {
 	ID        string
+	Level     int // 2 for a `##` section, 3 for a `###` heading that carries a read_when line
 	Heading   string
 	Line      int
 	ReadWhen  string
@@ -94,15 +95,17 @@ type Doc struct {
 }
 
 var (
-	idRe       = regexp.MustCompile(`^[a-z0-9-]{1,80}$`)
-	keyLineRe  = regexp.MustCompile(`^([a-z][a-z_]*):(?:\s+(.*))?$`)
-	headingRe  = regexp.MustCompile(`^##\s+(\S.*?)(?:\s+#+)?\s*$`)
-	slugStrip  = regexp.MustCompile(`[^a-z0-9]+`)
-	rangeRe    = regexp.MustCompile(`^(.+):(\d+)-(\d+)$`)
-	computed   = map[string]bool{"tier": true, "tier_before_stale": true, "updated_at": true, "superseded_by": true, "promoted_by": true}
-	linkRels   = map[string]bool{"requires": true, "see_also": true, "supersedes": true, "conflicts_with": true}
-	anchorType = map[string]bool{"file": true, "range": true, "dir": true, "commit": true, "url": true, "transcript": true}
-	anchorAux  = map[string]bool{"hash": true, "fetched": true, "produced_by": true}
+	idRe           = regexp.MustCompile(`^[a-z0-9-]{1,80}$`)
+	keyLineRe      = regexp.MustCompile(`^([a-z][a-z_]*):(?:\s+(.*))?$`)
+	headingRe      = regexp.MustCompile(`^##\s+(\S.*?)(?:\s+#+)?\s*$`)
+	heading3Re     = regexp.MustCompile(`^###\s+(\S.*?)(?:\s+#+)?\s*$`)
+	readWhenLineRe = regexp.MustCompile(`^read_when:(\s|$)`)
+	slugStrip      = regexp.MustCompile(`[^a-z0-9]+`)
+	rangeRe        = regexp.MustCompile(`^(.+):(\d+)-(\d+)$`)
+	computed       = map[string]bool{"tier": true, "tier_before_stale": true, "updated_at": true, "superseded_by": true, "promoted_by": true}
+	linkRels       = map[string]bool{"requires": true, "see_also": true, "supersedes": true, "conflicts_with": true}
+	anchorType     = map[string]bool{"file": true, "range": true, "dir": true, "commit": true, "url": true, "transcript": true}
+	anchorAux      = map[string]bool{"hash": true, "fetched": true, "produced_by": true}
 )
 
 // Slug is the section id a heading gets: lowercase letters and digits joined by single hyphens.
@@ -491,16 +494,18 @@ func rawJoin(lines []string, last bool) string {
 	return s
 }
 
-// sections splits spec text at `##` headings outside code fences. front holds the lines of the front matter block and first is the file line of lines[0]. It also keeps each part's exact bytes, so the file can be rebuilt.
-func (p *parser) sections(front, lines []string, first int) {
-	type raw struct {
-		heading string
-		line    int // index in lines
-	}
-	var heads []raw
+// Heading is a `##` or `###` heading outside code fences and HTML comments.
+type Heading struct {
+	Index int // index in the scanned lines
+	Level int // 2 or 3
+	Text  string
+}
+
+// ScanHeadings finds the `##` and `###` headings of a text, skipping code fences and multi-line HTML comments by the CommonMark rules. fenceAt and commentAt are the indexes of a fence or comment that is never closed, or -1.
+func ScanHeadings(lines []string) (heads []Heading, fenceAt, commentAt int) {
 	var open byte // the character of the fence we are inside, 0 outside
-	openLen, openLine := 0, 0
-	inComment, commentLine := false, 0
+	openLen, openLine := 0, -1
+	inComment, commentLine := false, -1
 	for i, l := range lines {
 		if inComment {
 			inComment = !strings.Contains(l, "-->")
@@ -524,14 +529,41 @@ func (p *parser) sections(front, lines []string, first int) {
 			continue
 		}
 		if m := headingRe.FindStringSubmatch(l); m != nil && !strings.HasPrefix(l, "###") {
-			heads = append(heads, raw{m[1], i})
+			heads = append(heads, Heading{i, 2, m[1]})
+		} else if m := heading3Re.FindStringSubmatch(l); m != nil {
+			heads = append(heads, Heading{i, 3, m[1]})
 		}
 	}
+	fenceAt, commentAt = -1, -1
 	if open != 0 {
-		p.add(first+openLine, "unclosed_fence", Error, "code fence opened here is never closed, so every heading after it is read as code")
+		fenceAt = openLine
 	}
 	if inComment {
-		p.add(first+commentLine, "unclosed_fence", Error, "HTML comment opened here is never closed, so every heading after it is read as comment text")
+		commentAt = commentLine
+	}
+	return heads, fenceAt, commentAt
+}
+
+// sections splits spec text at `##` headings outside code fences, and at a `###` heading whose next line is a read_when field (the import writes those to split a section over the cap). front holds the lines of the front matter block and first is the file line of lines[0]. It also keeps each part's exact bytes, so the file can be rebuilt.
+func (p *parser) sections(front, lines []string, first int) {
+	type raw struct {
+		heading string
+		level   int
+		line    int // index in lines
+	}
+	var heads []raw
+	all, fenceAt, commentAt := ScanHeadings(lines)
+	for _, h := range all {
+		if h.Level == 3 && !(h.Index+1 < len(lines) && readWhenLineRe.MatchString(lines[h.Index+1])) {
+			continue
+		}
+		heads = append(heads, raw{h.Text, h.Level, h.Index})
+	}
+	if fenceAt >= 0 {
+		p.add(first+fenceAt, "unclosed_fence", Error, "code fence opened here is never closed, so every heading after it is read as code")
+	}
+	if commentAt >= 0 {
+		p.add(first+commentAt, "unclosed_fence", Error, "HTML comment opened here is never closed, so every heading after it is read as comment text")
 	}
 	pre := lines
 	if len(heads) > 0 {
@@ -549,7 +581,7 @@ func (p *parser) sections(front, lines []string, first int) {
 			endIdx = heads[hi+1].line
 		}
 		block := lines[h.line+1 : endIdx]
-		s := Section{Heading: h.heading, Line: first + h.line}
+		s := Section{Heading: h.heading, Level: h.level, Line: first + h.line}
 		s.Raw = rawJoin(lines[h.line:endIdx], endIdx == len(lines))
 		s.Text = strings.TrimRight(strings.Join(lines[h.line:endIdx], "\n"), " \t\n")
 		// field block: key: value lines up to the first blank line

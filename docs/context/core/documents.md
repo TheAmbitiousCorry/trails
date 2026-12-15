@@ -32,7 +32,7 @@ Every file starts with a `---` block of YAML. A key the parser does not know is 
 
 ## Spec sections
 
-A section starts at a `##` heading outside a code fence and outside a multi-line HTML comment (CommonMark fences: a closing fence is at least as long as the opening one, uses the same character and has no text after it). Right under it come `key: value` lines up to the first blank line, then the body. Body headings are `###` and `####`.
+A section starts at a `##` heading outside a code fence and outside a multi-line HTML comment (CommonMark fences: a closing fence is at least as long as the opening one, uses the same character and has no text after it). Right under it come `key: value` lines up to the first blank line, then the body. Body headings are `###` and `####`. A `###` heading whose very next line is a `read_when:` line opens a section of its own (level 3, same fields); `trails import` writes these to split a section over the cap, and the parent section then ends where the first one starts. A `###` without that line stays body text.
 
 - `read_when`: required and not empty (`section_read_when`).
 - `covers`: required, a comma-separated list of files, or directories written with a trailing `/`; present but empty is allowed, a missing line is `section_covers`.
