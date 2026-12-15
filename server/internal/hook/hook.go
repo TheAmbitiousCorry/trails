@@ -56,10 +56,16 @@ func Run(event string, stdin []byte, env Env) (string, error) {
 	}
 	st, _ := index.LoadSettings(root)
 	if event == "subagent-start" {
-		if len(st.Docs) == 0 && !hasEntries(root) {
+		var folders []string
+		for _, d := range st.Docs {
+			if index.HasDocs(root, d) {
+				folders = append(folders, d)
+			}
+		}
+		if len(folders) == 0 && !hasEntries(root) {
 			return "", nil
 		}
-		return encode(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "SubagentStart", "additionalContext": Notice(st.Docs)}}), nil
+		return encode(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "SubagentStart", "additionalContext": Notice(folders)}}), nil
 	}
 	if env.GateOff || (event == "bash-read" && !st.BashGate) {
 		return "", nil

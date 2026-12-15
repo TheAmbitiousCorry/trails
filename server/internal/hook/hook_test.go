@@ -106,6 +106,9 @@ func TestNoticeStaysUnderSixHundredCharactersWithManyFolders(t *testing.T) {
 		dirs = append(dirs, fmt.Sprintf("some/rather/long/folder/name/number%d", i))
 	}
 	put(t, root, ".trail/settings.yml", "docs: ["+strings.Join(dirs, ", ")+"]\n")
+	for _, d := range dirs {
+		put(t, root, d+"/a.md", "## A\n\ntext\n")
+	}
 	out := run(t, "subagent-start", env, map[string]any{"session_id": "s1", "cwd": root})
 	if !strings.Contains(out, "trails search") {
 		t.Fatalf("no notice: %q", out)
@@ -130,6 +133,18 @@ func TestNoNoticeWithoutAMapOrWithNothingToRead(t *testing.T) {
 	put(t, empty, ".trail/id", "emptytest01\n")
 	if out := run(t, "subagent-start", Env{Home: t.TempDir(), ProjectDir: empty, Cwd: empty}, map[string]any{"session_id": "s"}); out != "" {
 		t.Fatalf("nothing to read: %q", out)
+	}
+	// folders that are listed but hold no Markdown file are not written rules
+	put(t, empty, ".trail/settings.yml", "docs: [nowhere, docs]\n")
+	put(t, empty, "docs/readme.txt", "x")
+	put(t, empty, "docs/.hid/a.md", "## A\n") // not read: a dot folder below the docs folder
+	if out := run(t, "subagent-start", Env{Home: t.TempDir(), ProjectDir: empty, Cwd: empty}, map[string]any{"session_id": "s"}); out != "" {
+		t.Fatalf("empty folders: %q", out)
+	}
+	put(t, empty, "docs/sub/x.md", "## A\n")
+	out := run(t, "subagent-start", Env{Home: t.TempDir(), ProjectDir: empty, Cwd: empty}, map[string]any{"session_id": "s"})
+	if !strings.Contains(out, "(docs)") || strings.Contains(out, "nowhere") {
+		t.Fatalf("notice should name only the folder with files: %q", out)
 	}
 }
 

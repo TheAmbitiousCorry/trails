@@ -198,6 +198,29 @@ func skipDir(name string) bool {
 	return strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor"
 }
 
+// HasDocs reports whether the docs folder dir (relative to root) holds at least one Markdown file that would be read. It stops at the first.
+func HasDocs(root, dir string) bool {
+	base := filepath.Join(root, filepath.FromSlash(dir))
+	found := false
+	filepath.WalkDir(base, func(p string, e os.DirEntry, err error) error {
+		switch {
+		case found:
+			return filepath.SkipAll
+		case err != nil:
+			return nil
+		case e.IsDir():
+			if p != base && skipDir(e.Name()) {
+				return filepath.SkipDir
+			}
+		case strings.HasSuffix(e.Name(), ".md") && !strings.HasPrefix(e.Name(), "."):
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
 // refreshDocs walks one docs folder from settings.yml and loads its Markdown files as plain documents, parsing only those whose mtime or size changed. Nothing in the folder is written.
 func (ix *Index) refreshDocs(dir, realRoot string, seen map[string]bool) (int, error) {
 	changed := 0
