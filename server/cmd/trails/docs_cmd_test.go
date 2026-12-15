@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -140,5 +143,78 @@ func TestRepoPathWithSpacesAndFromAWorktree(t *testing.T) {
 	}
 	if code, out, _ := runCmd(t, look, "--path", "a b/c d/x.go"); code != 0 || !strings.Contains(out, "nothing names") {
 		t.Fatalf("look: %d %q", code, out)
+	}
+}
+
+// longRepo holds one spec whose "Long" section is about 60 KB of numbered paragraphs, and a short "Small" one.
+func longRepo(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, ".trail/spec"), 0o755)
+	os.WriteFile(filepath.Join(root, ".trail/id"), []byte("longrepo001\n"), 0o644)
+	var b strings.Builder
+	b.WriteString("---\nkind: spec\nsign: s\ntitle: Gizmos\nread_when: gizmos\n---\n\n## Long\nread_when: you read the long part\ncovers:\n\n")
+	for i := 0; i < 120; i++ {
+		fmt.Fprintf(&b, "Paragraph %03d. %s\n\n", i, strings.Repeat("The gizmo turns a sprocket. ", 18))
+	}
+	b.WriteString("## Small\nread_when: you want the short one\ncovers:\n\nA short section.\n")
+	os.WriteFile(filepath.Join(root, ".trail/spec/gizmos.md"), []byte(b.String()), 0o644)
+	return root
+}
+
+func TestReadPagesALongSection(t *testing.T) {
+	root := longRepo(t)
+	code, out, _ := runCmd(t, read, "--repo", root, "gizmos#long")
+	if code != 0 || len(out) > 20000 {
+		t.Fatalf("code %d, %d bytes", code, len(out))
+	}
+	m := regexp.MustCompile(`part 1 of (\d+)\. next: (trails read .*)\n$`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("no footer: %q", out[len(out)-200:])
+	}
+	if !strings.Contains(m[2], "gizmos#long") || !strings.Contains(m[2], "--part 2") || !strings.Contains(m[2], "--repo") {
+		t.Fatalf("next command %q", m[2])
+	}
+	parts, _ := strconv.Atoi(m[1])
+	var all strings.Builder
+	for p := 1; p <= parts; p++ {
+		code, out, _ := runCmd(t, read, "--repo", root, "gizmos#long", "--part", strconv.Itoa(p))
+		if code != 0 || len(out) > 20000 {
+			t.Fatalf("part %d: code %d, %d bytes", p, code, len(out))
+		}
+		i := strings.LastIndex(out, "\n--- part ")
+		all.WriteString(out[:i+1])
+		if p == parts && !strings.Contains(out[i:], "last part") {
+			t.Errorf("last part footer: %q", out[i:])
+		}
+	}
+	for i := 0; i < 120; i++ {
+		if !strings.Contains(all.String(), fmt.Sprintf("Paragraph %03d.", i)) {
+			t.Fatalf("paragraph %d never arrived", i)
+		}
+	}
+}
+
+func TestReadShortSectionHasNoFooterAndFlagsMayFollowTheRef(t *testing.T) {
+	root := longRepo(t)
+	code, out, _ := runCmd(t, read, "gizmos#small", "--repo", root)
+	if code != 0 || strings.Contains(out, "--- part") || !strings.Contains(out, "A short section.") {
+		t.Fatalf("code %d out %q", code, out)
+	}
+	code, _, errs := runCmd(t, read, "--repo", root, "gizmos#small", "--part", "2")
+	if code != 1 || !strings.Contains(errs, "1 part") {
+		t.Fatalf("code %d err %q", code, errs)
+	}
+	code, _, errs = runCmd(t, read, "--repo", root, "gizmos#long", "--part", "99")
+	if code != 1 || !strings.Contains(errs, "parts") {
+		t.Fatalf("code %d err %q", code, errs)
+	}
+}
+
+func TestReadPagesAWholeFile(t *testing.T) {
+	root := longRepo(t)
+	code, out, _ := runCmd(t, read, "--repo", root, "gizmos")
+	if code != 0 || len(out) > 20000 || !strings.Contains(out, "gizmos --part 2") {
+		t.Fatalf("code %d, %d bytes, tail %q", code, len(out), out[len(out)-150:])
 	}
 }

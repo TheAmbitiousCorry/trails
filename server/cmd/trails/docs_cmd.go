@@ -51,18 +51,59 @@ func openIndex(repo string, stderr io.Writer) (*index.Index, error) {
 	return ix, nil
 }
 
-// docFlags parses --repo and any extra flags registered by setup; it returns the repo and the remaining arguments.
+// docFlags parses --repo and any extra flags registered by setup, wherever they stand among the arguments, and returns the repo and the positional arguments. Go's flag package stops at the first positional, so the rest is parsed again.
 func docFlags(name string, args []string, stderr io.Writer, setup func(*flag.FlagSet)) (string, []string, bool) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	repo := fs.String("repo", "", "checkout top level (default: the nearest parent holding .trail/)")
+	repo := fs.String("repo", "", "checkout top level (default: the nearest parent holding .trail/id)")
 	if setup != nil {
 		setup(fs)
 	}
-	if err := fs.Parse(args); err != nil {
-		return "", nil, false
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return "", nil, false
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		pos = append(pos, fs.Arg(0))
+		args = fs.Args()[1:]
 	}
-	return *repo, fs.Args(), true
+	return *repo, pos, true
+}
+
+// writePaged prints text, one page of it when it is long, and ends a page with how many parts there are and the command for the next. cmd is the command that prints part n, given n.
+func writePaged(stdout io.Writer, text string, part int, cmd func(n int) string) error {
+	pages := doc.Pages(text, doc.PageBytes)
+	if len(pages) == 1 && part <= 1 {
+		_, err := io.WriteString(stdout, text)
+		return err
+	}
+	if part < 1 || part > len(pages) {
+		if len(pages) == 1 {
+			return fmt.Errorf("this is 1 part, not part %d", part)
+		}
+		return fmt.Errorf("there are %d parts, not part %d", len(pages), part)
+	}
+	body := pages[part-1]
+	if !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+	foot := fmt.Sprintf("--- part %d of %d (last part)\n", part, len(pages))
+	if part < len(pages) {
+		foot = fmt.Sprintf("--- part %d of %d. next: %s\n", part, len(pages), cmd(part+1))
+	}
+	_, err := io.WriteString(stdout, body+foot)
+	return err
+}
+
+// repoArg is the --repo flag as the user gave it, to repeat in a command printed for the next step.
+func repoArg(repo string) string {
+	if repo == "" {
+		return ""
+	}
+	return " --repo " + repo
 }
 
 // runCheck prints every problem in .trail/ and exits 1 when any is an error.
@@ -132,14 +173,17 @@ func runOutline(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// runRead prints one section, or one whole file.
+// runRead prints one section, or one whole file, in parts of at most doc.PageBytes.
 func runRead(args []string, stdout, stderr io.Writer) int {
-	repo, rest, ok := docFlags("read", args, stderr, nil)
+	var part *int
+	repo, rest, ok := docFlags("read", args, stderr, func(fs *flag.FlagSet) {
+		part = fs.Int("part", 1, "which part of a long section or file to print")
+	})
 	if !ok {
 		return 2
 	}
 	if len(rest) != 1 {
-		fmt.Fprintln(stderr, "usage: trails read [--repo R] <id | spec:id | id#section>")
+		fmt.Fprintln(stderr, "usage: trails read [--repo R] <id | spec:id | id#section> [--part N]")
 		return 2
 	}
 	ix, err := openIndex(repo, stderr)
@@ -152,16 +196,24 @@ func runRead(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "trails read:", err)
 		return 1
 	}
+	text := ""
 	if s != nil {
-		fmt.Fprintln(stdout, s.Text)
-		return 0
+		text = s.Text + "\n"
+	} else {
+		b, err := os.ReadFile(filepath.Join(ix.Root, filepath.FromSlash(d.Path)))
+		if err != nil {
+			fmt.Fprintln(stderr, "trails read:", err)
+			return 1
+		}
+		text = string(b)
 	}
-	b, err := os.ReadFile(filepath.Join(ix.Root, filepath.FromSlash(d.Path)))
+	err = writePaged(stdout, text, *part, func(n int) string {
+		return fmt.Sprintf("trails read%s %s --part %d", repoArg(repo), rest[0], n)
+	})
 	if err != nil {
 		fmt.Fprintln(stderr, "trails read:", err)
 		return 1
 	}
-	stdout.Write(b)
 	return 0
 }
 
