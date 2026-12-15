@@ -93,3 +93,34 @@ func TestAStaleBackupFolderIsCleared(t *testing.T) {
 		t.Fatal("stale folder kept")
 	}
 }
+
+// A file a teammate committed under an id the database also holds, with other text, means the database's version is not in the files; flipping the store would retire it unseen.
+func TestStoreStaysOffWhileAnExistingFileDiffersFromTheDatabase(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	ents := filepath.Join(f.repo, ".trail", "entries")
+	os.MkdirAll(ents, 0o755)
+	os.WriteFile(filepath.Join(ents, "ref-url.md"), []byte("---\nkind: reference\nsign: arch\ntitle: edited by a teammate\nread_when: x\n---\nhi\n"), 0o644)
+	rep := run(t, f, true)
+	if len(rep.Differs) != 1 {
+		t.Fatalf("differs %v", rep.Differs)
+	}
+	if rep.StoreFlipped || !rep.Incomplete() {
+		t.Fatalf("flipped %v incomplete %v", rep.StoreFlipped, rep.Incomplete())
+	}
+	if _, err := os.Stat(filepath.Join(f.repo, ".trail", "settings.yml")); !os.IsNotExist(err) {
+		t.Fatal("settings.yml written")
+	}
+	// the owner settles it by deleting the file; the next run writes it and flips
+	os.Remove(filepath.Join(ents, "ref-url.md"))
+	rep = run(t, f, true)
+	if !rep.StoreFlipped || rep.Incomplete() {
+		t.Fatalf("after the file is gone: flipped %v incomplete %v", rep.StoreFlipped, rep.Incomplete())
+	}
+	// once the store is files, a hand-edited entry is the normal state and does not fail a run
+	os.WriteFile(filepath.Join(ents, "ref-url.md"), []byte("---\nkind: reference\nsign: arch\ntitle: edited later\nread_when: x\n---\nhi\n"), 0o644)
+	rep = run(t, f, true)
+	if len(rep.Differs) != 1 || rep.Incomplete() {
+		t.Fatalf("later edit: differs %v incomplete %v", rep.Differs, rep.Incomplete())
+	}
+}

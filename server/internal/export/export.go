@@ -66,8 +66,10 @@ type Report struct {
 // Blocked is true when the files do not give back what the database holds; nothing is written then.
 func (r *Report) Blocked() bool { return len(r.Diffs) > 0 || len(r.Problems) > 0 }
 
-// Incomplete is true while an entry still lives only in the database.
-func (r *Report) Incomplete() bool { return len(r.Held)+len(r.OtherBranch) > 0 }
+// Incomplete is true while the files do not hold every entry the database does: one is held back or staged elsewhere, or a file already under .trail/entries has other text than the database and the store is not yet files (afterwards a hand-edited entry is the normal state).
+func (r *Report) Incomplete() bool {
+	return len(r.Held)+len(r.OtherBranch) > 0 || (len(r.Differs) > 0 && !r.StoreAlready)
+}
 
 var errNoDB = errors.New("no database")
 
@@ -547,6 +549,8 @@ func (r *Report) Print(w io.Writer) {
 	switch {
 	case r.Applied && r.StoreFlipped:
 		fmt.Fprintln(w, "wrote store: files to .trail/settings.yml; commit .trail/ with the code")
+	case r.Applied && len(r.Differs) > 0 && len(r.Held)+len(r.OtherBranch) == 0:
+		fmt.Fprintln(w, "store: files was NOT written: the files listed above hold other text than the database; delete one to take the database's version, or keep it and set store: files by hand, then run again")
 	case r.Applied && r.Incomplete():
 		fmt.Fprintln(w, "store: files was NOT written: entries are still only in the database; fix them and run again")
 	case r.Applied && r.StoreAlready:
