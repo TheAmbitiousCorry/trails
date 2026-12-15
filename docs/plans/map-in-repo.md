@@ -26,19 +26,44 @@ Custom types, nested documents, a "page" type, tasks, time, users, roles (settle
 
 ## Formats (all under `.trail/`)
 
-The **Spec** format below is dropped (step 2 failed its bar): specs stay plain Markdown in `docs/context/`, listed in `settings.yml` as `docs: [docs/context]` and read in place. A confirmation or comment names a section of a plain file by its path and heading slug, `docs/context/core/drive.md#zip-download`, and the file has no `covers:` or `read_when:` lines.
+Specs are not here: they stay plain Markdown in `docs/context/`, listed in `settings.yml` as `docs: [docs/context]` and read in place (step 2b). A comment or link names a section of a plain file by its path and heading slug, `spec:docs/context/core/drive.md#zip-download`. The full reference is [documents](../context/core/documents.md); the examples below were checked together in a scratch repo, where `trails check` reports 0 errors and 0 warnings.
 
 ```
-.trail/id  map.md  settings.yml  index.md  README.md      committed; map.md keeps signs and tags, its `base:` line is ignored with a notice; `settings.yml` has `store: files`
-.trail/entries/<id>.md    summary procedure example render reference
-.trail/decisions/<id>.md  .trail/spec/<id>.md  .trail/plan/<id>.md  .trail/roadmap/<id>.md
-.trail/confirm/<id>.jsonl  .trail/comments/<id>.jsonl      append-only, `merge=union` in .trail/.gitattributes
-~/.trail/<id>/private/<id>.md                              same format, machine only, never indexed into index.md
+.trail/id                         the project id; links the checkout to ~/.trail/<id>/
+.trail/settings.yml               format: 1, store: files, docs:, caps
+.trail/map.md                     signs and tags
+.trail/.gitattributes             merge=union for the four append-only paths below
+.trail/entries/<id>.md            summary, procedure, example, render, reference
+.trail/plans/<id>.md  .trail/roadmap/<id>.md  .trail/decisions/<id>.md
+.trail/confirm/<kind>/<id>.jsonl  confirmations and retracts        append-only
+.trail/comments/<kind>/<id>.jsonl comments, replies, resolves        append-only
+.trail/history/<kind>/<id>.jsonl  earlier versions (the export)      append-only
+.trail/exports.jsonl              one record per export run          append-only
 ```
 
-The id is the file stem, `[a-z0-9-]{1,80}` (what the title slug plus a `-N` suffix can produce), unique within its kind directory; a link names it with its kind, `plan:credit-notes`, `roadmap:credit-notes`, `spec:invoicing#numbering`, `decision:x`, `code:path`, and a bare id is an entry. The server creates it as the title slug and a title edit never changes it. A section that is the target of a link must carry an explicit `id:` line (`check` reports a link to a `-2` slug), so inserting an earlier twin heading cannot move it. Sign ids live in `map.md` and are not file stems. Front matter is YAML (yaml.v3, line numbers from its nodes); anything the parser does not know is a reported problem, never ignored text. `tier`, `tier_before_stale`, `updated_at`, `superseded_by` and `promoted_by` are not front matter keys, they are computed (`created:` and `dormant:` are keys), and a file that carries one gets a problem line.
+`<kind>` is `entry`, `plan`, `roadmap` or `decision`. Also allowed: `index.md`, `README.md`, `.gitignore`, `.journal`. Any other file or folder under `.trail/` is `unknown_file`, a warning, with a hint when it resembles a known name (`plan/` says "did you mean plans/?"). The id is the file stem, `[a-z0-9-]{1,80}`; a link names it with its kind (`plan:credit-notes`, `decision:x`, `code:path`, `spec:path#heading`), and a bare id is an entry. Sign ids are not file stems: a sign's id is `doc.SignID` of its bullet in `map.md`, the id the server gives it.
 
-**Entry** (`entries/search-index-freshness.md`):
+**settings.yml.** `format` is the version of these files; this binary writes and fully reads `format: 1`, and a file with no `format` line reads as 1. At a higher format the binary reads what it knows, reports the rest as warnings (`newer_format`, `unknown_setting`, `unknown_key`, `bad_line`), keeps an anchor of an unknown type visible as `unchecked`, and refuses every write: `Index.Writable()` is false and `trails export` stops before its backup. At format 1 an unknown key stays an error.
+```
+format: 1
+store: files
+docs: [docs]
+roadmap_now_cap: 3
+```
+
+**map.md.**
+```
+# Signs
+
+- Architecture
+- Billing
+
+# Tags
+
+- backend: server code
+```
+
+**Entry** (`entries/search-index-freshness.md`). Every anchor hash names what it is: `sha256:` of the file bytes (file), of the lines (range) or of the fetched body (url); a folder is `tracked:`, the sha256 of the paths and blob ids `git ls-files` lists under it, so an ignored or untracked file never changes it; `walk:` is a folder hash the export kept from the database as it was, because it no longer held and recomputing it would have turned a stale anchor fresh. A hash with no kind, or a kind its anchor cannot have, is `bad_anchor`. The database keeps its bare hex, unchanged in meaning.
 ```
 ---
 kind: procedure
@@ -50,60 +75,43 @@ tags: [backend]
 aliases: [search misses a row I just wrote]
 anchors:
   - file: server/internal/handlers/search_index.go
+    hash: sha256:18f9e38d72b441cd29d9dbd362b70281398c135b774d200daa4f5379f527132d
   - range: server/internal/handlers/search.go:40-88
-links: {requires: [search-per-type-sql], see_also: []}
+    hash: sha256:f3b962af197b35acb38fa0fd81903a86295d8205cddbaa46c683d1d0b938cbf5
+  - dir: server/billing/
+    hash: tracked:6e0e15008b0014a2e1e85c4a4386234e3d08dbf5c1dc92a987b7b68073eec613
+  - commit: 66668ccd52c4470fe5d3fa2ee53ad84b769fea84
 ---
 1. Add a tsvector column through a migration.
 1. Call the refresh helper from every write path that changes the field.
 ```
-Anchor forms: `file:`, `range: path:a-b`, `dir: path/`, `commit: <sha>`, `url:` (with `fetched:`), `transcript:`, and for render entries `produced_by: {cmd: ..., head: <sha>}`. The server adds `hash:` (url, range, file) when it writes. An anchor with no hash can only be reported `gone`, never drifted; staleness is computed from a baseline or not at all. `dormant: true` marks a dormant entry.
+Other anchor forms: `url:` with `fetched:`, `transcript:`, and for render entries `produced_by: {cmd: ..., head: <sha>}`. `dormant: true` marks a dormant entry; `tier`, `updated_at`, `superseded_by` and `promoted_by` are computed and never front matter.
 
-**Spec** (`spec/invoicing.md`). A section is a `##` heading, then `key: value` lines up to the first blank line, then the body. Section id is the heading slug (`numbering`), or an `id:` line when set; a ref is `invoicing#numbering`. `read_when` and `covers` are required per section. Body headings are `###` and `####`. One sentence per line is the convention for new text, so a git conflict marker wraps a sentence, not a paragraph; `import` does not reflow (it would wreck blame).
-```
----
-kind: spec
-sign: billing
-title: Invoicing
-read_when: changing how invoices are created, numbered or voided
----
-
-## Numbering
-read_when: you assign, change or explain an invoice number
-covers: server/internal/billing/number.go, server/internal/billing/number_test.go
-
-Numbers are issued per workspace, gap-free, at send time.
-
-## Voiding
-read_when: an issued invoice has to be cancelled
-covers: server/internal/billing/void.go
-...
-```
-
-**Plan** (`plan/credit-notes.md`). `status` is `live`, `waiting`, `replaced` or `finished`. a plan is plain Markdown (task lists allowed). `replaces` lists plans this one replaced; the replaced plan's `replaced_by` is derived from it, never typed. Each step is a tick line plus an indented `check:` line, and the step text goes through the adapter's inline rules.
+**Plan** (`plans/credit-notes.md`). `status` is `live`, `waiting`, `finished` or `replaced`; `replaced_by` is derived from another plan's `replaces`, never typed. Each step is a tick line plus an indented `check:` line.
 ```
 ---
 kind: plan
 title: Credit notes
 read_when: you are issuing or reversing invoices
-status: waiting
-replaces: [plan:void-only]
+status: live
 roadmap: roadmap:credit-notes
-changes: [spec:invoicing#voiding, "code:server/internal/billing/"]
+changes: [spec:docs/billing.md#voiding, "code:server/billing/"]
 ---
 ## Goal
 Issue a credit note against a voided invoice.
 ## Steps
 - [x] Add the credit_notes table
-  check: `go test ./internal/billing -run TestCreditTable`
+  check: `go test ./billing -run TestCreditTable`
 - [ ] Add the void route
   check: `curl -X POST :8080/void` returns 201
 ```
 
-**Roadmap item** (`roadmap/credit-notes.md`): `lane` is `now`, `next` or `later`; `rank` orders inside a lane (gaps of 10); `outcome` is at most 200 characters and `why` at most 300, both one line; the body is optional notes. Caps come from `settings.yml` (`roadmap_now_cap: 3`, `roadmap_next_cap: 8`).
+**Roadmap item** (`roadmap/credit-notes.md`): `lane` is `now`, `next` or `later`, `rank` orders inside a lane, `outcome` at most 200 characters and `why` at most 300; caps from `settings.yml`.
 ```
 ---
 kind: roadmap
 title: Credit notes
+read_when: you plan billing work
 lane: next
 rank: 20
 outcome: A voided invoice can be reversed by a credit note the client receives.
@@ -112,7 +120,7 @@ plan: plan:credit-notes
 ---
 ```
 
-**Decision** (`decisions/credit-notes-are-documents.md`): `words` is the owner's exact text, kept as a YAML block scalar and rendered as a quote; `decided_by` and `decided_at` are required; the body is why and what was rejected.
+**Decision** (`decisions/credit-notes-are-documents.md`): `words` is the owner's exact text; `decided_by` and `decided_at` are required; the body is why and what was rejected.
 ```
 ---
 kind: decision
@@ -123,18 +131,73 @@ decided_by: corry
 decided_at: 2026-12-10
 words: |
   Never edit an issued invoice. Make a credit note.
-changes: [plan:credit-notes, spec:invoicing#voiding, "code:server/internal/billing/"]
-supersedes: []
+changes: [plan:credit-notes, spec:docs/billing.md#voiding, "code:server/billing/"]
 ---
+Editing an issued invoice breaks the client's copy. Rejected: a void flag.
 ```
 
-**Confirmation** (`confirm/invoicing.jsonl`, one line each; `text` is the sha256 of title, read_when, covers and body of that section after trimming trailing space and collapsing blank runs; `seen` is the git blob of each linked file, or the range hash, when the confirmation was made). **Approval** of a plan is the same line with `"kind":"approve"` and `"section":"*"`, hashed over everything except tick marks and `status`.
-```
-{"section":"numbering","text":"sha256:9f2c...","by":"user:corry","at":"2026-12-15T10:02:00Z","seen":{"server/internal/billing/number.go":"blob:a41d..."}}
-```
-**Comment** (`comments/invoicing.jsonl`): `{"id":"c-7k2","section":"voiding","by":"user:corry","at":"...","text":"Credit notes need a number series?"}`; a reply sets `"reply_to"`, resolving adds `{"resolve":"c-7k2","by":"...","at":"..."}`.
+**Lines.** Every line of an append-only file is one JSON object that names its unit inside it, `"unit":"<kind>:<id>"`, and the kind must match its folder, so an entry and a decision that share an id never mix. `by` is `user:<name>`, `agent:<session>` or `export`; `at` is RFC 3339. A line that does not parse, or a field this version does not know, is `bad_line` at its line and the other lines count.
 
-A tier is read, not stored: `verified` when a confirmation line with the section's current `text` hash exists from a user, or from two distinct agent sessions; otherwise `provisional`. A hand-typed `verified:` word has no effect. Lines the server writes carry `mac` (HMAC with a key in `~/.trail/<id>/`); agent lines without a valid `mac` on this machine count once, as a foreign claim, and never make a section verified. A `user:` line is checked by `trails check` against the git author of the commit that added it (warning on mismatch), and the edit hook reports any change under `confirm/` made outside the server. A person with a text editor can still forge a user line; review of `confirm/` in the diff is the control and the plan does not claim more. `merge=union` was measured with local `git merge` only; whether a host's merge button honours it is Unknown 8.
+`text` is `doc.UnitHash` of the unit: title, `read_when` and body; a plan with every tick cleared (ticking a step or changing `status` keeps a confirmation); a roadmap item adds outcome and why; a decision adds `decided_by`, `decided_at` and `words`, and an entry of kind `decision` adds its `decided_by` and `decided_at`. Anchors, tags, links and sign are left out. `seen` holds the git blob of each linked file when the line was made, for drift (step 8).
+
+Confirmation by a user (`confirm/entry/search-index-freshness.jsonl`):
+```
+{"unit":"entry:search-index-freshness","text":"sha256:907658a5de550a1c82a799eccad3ec35cede8ff90ee6fa721fe94864881f5475","by":"user:corry","at":"2026-12-16T10:02:00Z","seen":{"server/internal/handlers/search_index.go":"blob:6e52cc55557f35d46e1b77dcab3fda1f7ec885d5"}}
+```
+Confirmations by two agent sessions (`confirm/plan/credit-notes.jsonl`):
+```
+{"unit":"plan:credit-notes","text":"sha256:29ff1ea794db96b397ebab87248bc2366a03a3658ec7f1b5a1bb62685ba8fac9","by":"agent:s-41","at":"2026-12-16T10:05:00Z"}
+{"unit":"plan:credit-notes","text":"sha256:29ff1ea794db96b397ebab87248bc2366a03a3658ec7f1b5a1bb62685ba8fac9","by":"agent:s-42","at":"2026-12-16T10:06:00Z"}
+```
+A line the export wrote carries its run:
+```
+{"unit":"entry:search-index-freshness","text":"sha256:907658a5de550a1c82a799eccad3ec35cede8ff90ee6fa721fe94864881f5475","by":"export","at":"2026-11-02T10:00:00Z","export":"2026-12-16T09:00:00Z"}
+```
+A retract (`confirm/roadmap/credit-notes.jsonl`, after the user's own confirmation of the same text): `retract` names whose lines it withdraws, `*` for everyone's; a user may retract anyone's, an agent only its own.
+```
+{"unit":"roadmap:credit-notes","text":"sha256:eb7549275fbf940621f4e726491303a809bf83947fc6c3abc79ac2834fa2a545","by":"user:corry","at":"2026-12-16T10:07:00Z"}
+{"unit":"roadmap:credit-notes","text":"sha256:eb7549275fbf940621f4e726491303a809bf83947fc6c3abc79ac2834fa2a545","retract":"user:corry","by":"user:corry","at":"2026-12-16T11:00:00Z"}
+```
+Comment, reply and resolve (`comments/plan/credit-notes.jsonl`):
+```
+{"unit":"plan:credit-notes","id":"c-7k2","section":"steps","by":"user:corry","at":"2026-12-16T10:10:00Z","text":"Credit notes need a number series?"}
+{"unit":"plan:credit-notes","id":"c-7k3","reply_to":"c-7k2","by":"agent:s-41","at":"2026-12-16T10:12:00Z","text":"Yes, per workspace, like invoices."}
+{"unit":"plan:credit-notes","resolve":"c-7k2","by":"user:corry","at":"2026-12-16T10:15:00Z"}
+```
+History, one earlier version (`history/entry/search-index-freshness.jsonl`):
+```
+{"unit":"entry:search-index-freshness","at":"2026-10-28T09:00:00Z","actor":"s-0","title":"Search index freshness","read_when":"search misses a row","anchors":[{"file":"server/internal/handlers/search_index.go","hash":"sha256:0b1c"},{"dir":"server/billing/","hash":"walk:5d2e"}],"body":"Call the refresh helper after a write."}
+```
+Export record (`exports.jsonl`), one line per run, each sum `doc.LineSum` (16 hex characters of the sha256 of the line as written):
+```
+{"run":"2026-12-16T09:00:00Z","lines":["d94ed0ca3602e2ae"]}
+```
+`.gitattributes`:
+```
+confirm/** merge=union
+comments/** merge=union
+history/** merge=union
+exports.jsonl merge=union
+```
+
+**Trust is what is committed.** A unit is verified while a committed confirmation whose `text` is its current hash comes from a user, or lines from two different agent sessions do, or a line the export wrote does and `exports.jsonl` lists it under its run; otherwise provisional. It is read from the files alone (`doc.Judge`), so it reads the same on every computer, after a rename (lines match by kind and text, so trust follows the words) and after a merge. A retract withdraws the matching confirmations whose `at` is not after its own; it is a line, so a union merge with a branch that only appended keeps it, and a confirmation made later counts again. There is no machine key and no check against the git author: **whoever can commit can write any line, a user's included, and nothing in Trails can tell**. The diff of `.trail/confirm/` and `.trail/exports.jsonl` is the control.
+
+A `by: export` line counts only when it came in with the export: the run lists the line's sum, which depends on the line alone, so it holds after a rebase, a squash and in a shallow clone, where git history is rewritten or missing. A line added later that claims the export is not in the record (`export_refused`, an error); a `by: export` line with no run is `bad_line`. What this cannot catch: someone who also appends the sum to `exports.jsonl`, a file only the export writes, which shows in the diff.
+
+A decision no user's line confirms still shows and still guides agents, but every reader says `recorded by an agent, not confirmed by the owner`: `trails look`, `look --path` and `search` in its state, `outline` and `read` as a line of their own, and the hooks and the browser through the same `Index.Vouch` when they show decisions. A user's line clears it for the current words, decider and date; editing any of them brings it back.
+
+**What `trails check` reads beyond the documents.** In the append-only files: conflict markers (`conflict`), lines that do not parse (`bad_line`), lines for a unit on no document whose text matches none either (`orphan_line`, warning), and export lines the record refuses (`export_refused`). Merges that git takes cleanly but leave something wrong, all warnings: `unknown_sign` (a sign `map.md` does not list), `dup_sign` (one sign under two parents, or twice), `superseded_twice` (two live decisions supersede one), `replaced_twice` (two live plans replace one), `open_steps` (a finished plan with an open step).
+
+## Settled for the steps that build on the format
+
+Choices that change nothing the owner sees or does:
+- **Step identity for `plan_step` (7b).** A step's id is `doc.Slug` of its text, unique within its plan; two steps with one slug are `dup_step` in `check`. Inserting a step leaves every other id as it was; rewording a step makes it a new step, and events on the old id read "not on this checkout". Rejected: the position (moves on every insert) and an `id:` line per step (noise in every plan, and agents leave it out).
+- **The write guard, `base`, for an entry (6).** `base` is `Doc.Hash`, the sha256 of the whole file as read; a write whose `base` is not the file's current hash is refused with `stale_edit`. Rejected: the unit hash, because it leaves out anchors, tags, links and sign, so a write based on it would overwrite a concurrent change to them without a word.
+
+For the owner, because each changes what they see or can do:
+- **A worktree on a branch from before the export (5).** That checkout has `.trail/id` but no `store: files`, and writing to the database there would put entries where no other checkout ever sees them. Proposed: `trails export --apply` also writes `~/.trail/<id>/store` with `files`; a server or CLI that finds it serves such a checkout from the database read-only and refuses every write with `store_moved`, naming the fix (merge or rebase onto a branch with the export). The owner sees refusals on old branches.
+- **An older `trails` binary and a project that moved (5).** A 0.9 binary knows nothing of `store: files` and would go on writing to `trail.db`. Proposed: the step-5 server, the first time it opens a project with the `store` marker, raises the database schema version by one migration that changes no data; every released binary already refuses a database at a schema newer than itself. The export itself still never changes the database. The owner sees an older binary on that machine refuse the project.
+- **Getting the live test's files back into the database (11).** Not built. Reverting today (delete `.trail/entries`, `.trail/confirm` and the `store:` line) gives back the database as it was at the export; what was written during the test stays only in the files. An import of entries back into the database is about a day (the export already parses a file into the row it came from, `rowOf`); plans, roadmap items, decisions and comments have no tables and cannot go back without new ones. The owner decides whether a failed live test needs that importer before it starts.
 
 ## Answers to the open design questions
 
@@ -206,7 +269,7 @@ Every step leaves `make test` green and the binary working. Each commit carries 
 - [ ] **3c. The rest of the hooks.** Waits for the four uncommitted files named in Step 0 to land on `main` (this worktree must not carry them), then rebases. Goes ahead on the owner's decision after 3b, not on the probe. `trails hook session-start|edited|stop`, the other scripts reduced to the stubs above, `trails init`, generated `index.md`, `README.md`, PROTOCOL copies. Specs: `adapters.md`, `mcp.md`, `PROTOCOL.md` and copies, `skills/trails/SKILL.md`. The pending file and the POST path wait for step 5, when the server drains it.
 - [x] **4. Export old databases to files.** New `server/internal/export`, `trails export` as above. Specs: `storage.md`. Tests: a fixture DB with every anchor type, alias, link, staged, dormant, `tier_before_stale` and promoted rows; failure injection asserting nothing is written; second run and existing-tree merge. Verify: on the scratch `.backup` copy with a scratch HOME and a scratch clone of MyDot, `--apply` reports 247 entries, 0 differences, `trails check` exits 0; a second dry run is empty. Reverts: delete `.trail/entries`, `.trail/confirm` and the `store:` line, and keep `.trail/id`, which links the repo to its database. Done 2026-12-16 with one entry held back by the `.env*` rule, see the Deviation log "step 4 done".
 - [ ] **5. Server read side from the index.** Per-checkout index in the registry, `store:` read from the repo, `search`, `look`, `read` (`doc`, `doc#section`), orient, `/problems`, backlinks, `look(path)`, `coverage` and `unmapped` on `covers:`; local state stays in `trail.db`; the pending file and its drain, the POST path from `trails hook`, and a read through the CLI clearing the gate (moved from step 3). This adds a second read path beside the DB one until step 10, which is the cost of keeping every step shippable. Specs: `storage.md`, `signs.md`, `mcp.md`, `trail.md`; contract 6 in `mcp/testdata/contract.golden`. Tests: two worktrees on two branches answer differently on one server; broken-file test. Verify: `make test`; scratch port and home, three worktrees. Reverts: remove `store:`.
-- [ ] **6. Writes, confirmations, secrets, private notes.** `write`, `write_sign`, `confirm`, `resolve_gap` in files mode with the existing rules plus `secret`, fan-out in `check`, per-section `base`, file mutex, journal, `confirm/` lines with `mac`, private directory, `trails mv|sync|prune`. Specs: `entries.md`. Tests: two agents write different sections of one spec (both survive); same section (`stale_edit`); crash mid-move replays; hand edit between load and save; reworded text drops `verified`; forged line without `mac` ignored. Verify: `go test ./internal/entries ./internal/index` and the step 3a hooks test after a write. Reverts: `git revert`.
+- [ ] **6. Writes, confirmations, secrets, private notes.** `write`, `write_sign`, `confirm`, `resolve_gap` in files mode with the existing rules plus `secret`, fan-out in `check`, per-section `base`, file mutex, journal, `confirm/<kind>/` lines naming their unit, retract, private directory, `trails mv|sync|prune`. Specs: `entries.md`. Tests: two agents write different sections of one spec (both survive); same section (`stale_edit`); crash mid-move replays; hand edit between load and save; reworded text drops `verified`; a hand-added `by: export` line ignored. Verify: `go test ./internal/entries ./internal/index` and the step 3a hooks test after a write. Reverts: `git revert`.
 - [x] **7a. The file side of plans, roadmap items and decisions.** Kinds `plan`, `roadmap`, `decision` (with `words`) as files, in `server/internal/doc`, `server/internal/index` and the read-only commands, no server change. Problems with path and line: status, lane, rank, caps from `settings.yml`, a step without a `check:` line, `decided_by`, `decided_at` and `words` on a decision, unknown keys, dangling links, `id_clash` across folders. Typed links resolved from both ends, `replaced_by` derived and never typed. `check`, `outline`, `read`, `search` and `look` cover all three. `trails look --path <code file>` names the live plan, the decision and the spec sections that concern it, live before waiting, and never a finished or replaced plan without saying so; search ranks a live plan above a finished one with the same words and prints the status; `trails look plans` lists plans by status, `trails look roadmap` lists items by lane and rank. Goal: findable by somebody who knows only a code path or a few words. Specs: `documents.md`, `index.md`. Verify: scratch repo with three plans (live, waiting, replaced), four roadmap items and two decisions passes `check` and answers every command above; one broken file per problem type is reported while the rest load. Reverts: kinds are additive.
 - [ ] **7b. Plans, roadmap, decisions on the server.** The rest of old step 7: lane caps reported after a merge too, `plan_step`, links on the server side, sweep exemption, the "documents" edge. Specs: `entries.md`, `signs.md`, `trail.md`, `mcp.md`. Verify: scratch repo, `trails look --path server/internal/billing/void.go` prints the live plan and decision, and the plain spec sections that mention the file, through the server too. Reverts: kinds are additive.
 - [ ] **8. Drift per confirmed unit.** Specs are plain files and carry no confirmations, so the unit is an entry or a decision. Drift: range hash differs, or a linked path is gone, or a file or dir changed by at least max(10 lines, 25%) since the confirmation's `seen`; one warning per confirmed unit, cleared by editing or reconfirming, shown as `drift`, never a tier change. Spec: `entries.md`. Tests: one-line touch (no warning), function rewrite (warning, the recall case), history rewrite (blobs still found). Verify: replay MyDot's last 90 days with a baseline at the first day: warnings per file per quarter at most 1.5, cumulative since confirmation (the 8.7% above is per commit and understates it); `replay.sh` exits nonzero above. Reverts: gate constant 0.
@@ -359,3 +422,17 @@ Scored by `score.sh` from stream-json transcripts: **right** (every key fact, no
 2026-12-16, the three `.env` names now allowed: `.env.example`, `.env.sample` and `.env.template` may be anchors in any folder, as the coordinator's call, told to the owner. Every other `.env` name stays refused, and so does any case variant such as `.ENV`, which the old rule accepted. The export dry run on the real-size copy then reports 247 found, 247 to write, 0 held back, 0 differences, so `first-time-setup-from-a-clean-checkout` is no longer held.
 
 2026-12-16, `main` merged into `feat/map-in-repo` with `--no-ff` (`ce510d9`). It clears what step 3c waited for.
+
+2026-12-16, the format made ready for real repositories, on the owner's ten rulings (one line each; the Formats section above is rewritten to match the code):
+- Ruling 1, trust is what is committed: `doc.Judge` reads only committed lines; `mac`, the machine key and the check of user lines against the git author are gone from the plan, which now says whoever can commit can forge a line and the diff is the control. Rejected: a key per machine (trust would read differently on another computer).
+- Ruling 2, export lines: an export line counts only when `.trail/exports.jsonl` lists its `doc.LineSum` under its run. It depends on the line alone, so it holds after rebase, squash and shallow clone; it cannot catch someone who also edits `exports.jsonl`. Rejected: asking git which commit added the line (rewritten by rebase and squash, missing in a shallow clone) and one digest per run (deleting one entry would void every line). Stricter than asked: a `by: export` line with no run is `bad_line`.
+- Ruling 3, agent-only decisions: `Index.Vouch` and the notice in `look`, `look --path`, `search`, `outline` and `read`; `UnitHash` covers `decided_by` and `decided_at` for decision files and entries of kind `decision`. The hooks print no decision yet, so the notice reaches them when they do.
+- Ruling 4, lines name their unit: `confirm|comments|history/<kind>/<id>.jsonl` and `"unit":"<kind>:<id>"` in every line, the kind checked against the folder; lines match by kind and text, so a rename on one branch and a confirmation under the old name on another stay confirmed after the merge (real `git merge` test).
+- Ruling 5, retract: a confirmation line with `retract` withdraws earlier matching lines by the named signer or `*`; an agent may retract only its own. Survives a union merge with a branch that only appended (real `git merge` test).
+- Ruling 6, `format: 1`: read at a newer format with warnings, unknown anchors kept as `unchecked`, no writes (`Index.Writable`, the export refuses before its backup). A missing `format:` line reads as 1 without a warning, so the files of every existing checkout stay valid; the export writes the line.
+- Ruling 7, `plans/` and unknown files: `.trail/plan/` became `.trail/plans/`; any other file or folder is `unknown_file`, a warning, with a hint for a near name.
+- Ruling 8, hash kinds: `sha256:` for file, range and url, `tracked:` for folders (paths and blob ids from `git ls-files`, so ignored and untracked files never count), `walk:` for a folder hash the export kept because it no longer held; the database keeps bare hex with its meaning unchanged, and a test pins that no DB anchor changes verdict. The real-size export kept 18 folder anchors as `walk:`.
+- Ruling 9, export and check: the export writes `.trail/.gitattributes` (adding only missing lines) and history by default, `--no-history` to leave it out; `check` reports conflicts, unparsable lines, orphan lines and export lines the record refuses.
+- Ruling 10, clean merges that are wrong: `unknown_sign`, `dup_sign`, `superseded_twice`, `replaced_twice`, `open_steps`, all warnings, from one real `git merge` of two branches. `store.ParseMap` still refuses a map with a duplicate sign, so the server will not open such a project until it is fixed; `check` now says where.
+- Process: the tests for `doc/log.go` and `doc/trust.go` were written after the code, in the same commit, and then mutated (the kind filter in `Judge`, the folder check) to see them fail; every later mechanism had its test fail first.
+- Real-size run (scratch copy of the 247-entry database, fresh clone of MyDot at `e70dcbe`, scratch home; copy sha256 `4d711589...` before and after): 247 found, 247 written, 0 differences, 340 confirmation lines and one `exports.jsonl` record; `trails check` exits 0 with 0 errors and 0 warnings, 152 of 247 entries verified, as in the database (152 with a base tier of verified); a second `--apply` writes nothing.
