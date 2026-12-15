@@ -163,6 +163,7 @@ func TestDefaultAddrFromEnv(t *testing.T) {
 		t.Fatalf("open code %d, out %q, stderr %q", code, out.String(), errb.String())
 	}
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TRAILS_HOME", "")
 	t.Setenv("TRAILS_ADDR", "")
 	t.Setenv("TRAILS_PORT", "")
 	if got := defaultAddr(); got != fallbackAddr {
@@ -172,6 +173,7 @@ func TestDefaultAddrFromEnv(t *testing.T) {
 
 func TestDefaultAddrFromTRAILSPort(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TRAILS_HOME", "")
 	t.Setenv("TRAILS_ADDR", "")
 	t.Setenv("TRAILS_PORT", "7701")
 	if got := defaultAddr(); got != "127.0.0.1:7701" {
@@ -191,6 +193,7 @@ func TestDefaultAddrFromTRAILSPort(t *testing.T) {
 func TestDefaultAddrFromServerFile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("TRAILS_HOME", "")
 	t.Setenv("TRAILS_ADDR", "")
 	t.Setenv("TRAILS_PORT", "")
 	if err := os.MkdirAll(filepath.Join(home, ".trail"), 0o700); err != nil {
