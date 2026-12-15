@@ -19,21 +19,28 @@ func stateTag(ix *index.Index, d *doc.Doc) string {
 	s := ix.State(d)
 	switch s {
 	case "replaced":
-		for _, r := range ix.Related(d) {
-			if r.Key == "replaced_by" {
-				return "[replaced by " + r.Target + "]"
-			}
+		if by := relTargets(ix, d, "replaced_by"); by != "" {
+			return "[replaced by " + by + "]"
 		}
 	case "superseded":
-		for _, r := range ix.Related(d) {
-			if r.Key == "superseded_by" {
-				return "[superseded by " + r.Target + "]"
-			}
+		if by := relTargets(ix, d, "superseded_by"); by != "" {
+			return "[superseded by " + by + "]"
 		}
 	case "":
 		return ""
 	}
 	return "[" + ix.Label(d) + "]"
+}
+
+// relTargets joins the targets of every link of d under key, so a plan two plans replaced names both.
+func relTargets(ix *index.Index, d *doc.Doc, key string) string {
+	var out []string
+	for _, r := range ix.Related(d) {
+		if r.Key == key {
+			out = append(out, r.Target)
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 // stepsLine is "1 of 2 done; next: <the first step still open>".

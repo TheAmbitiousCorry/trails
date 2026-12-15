@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -169,5 +170,26 @@ func TestCheckReportsEveryKindOfProblemAndStillLoadsTheRest(t *testing.T) {
 	}
 	if _, out, _ := runCmd(t, look, "--repo", root, "--path", "server/billing/void.go"); !strings.Contains(out, "plan:credit-notes") {
 		t.Errorf("the good files stopped loading:\n%s", out)
+	}
+}
+
+func TestLookNamesEveryPlanThatReplacesOne(t *testing.T) {
+	root := copyPlanRepo(t)
+	plan := "---\nkind: plan\ntitle: Split %s\nread_when: r\nstatus: live\nreplaces: [plan:void-only]\n---\n"
+	for _, id := range []string{"half-a", "half-b"} {
+		if err := os.WriteFile(filepath.Join(root, ".trail", "plan", id+".md"), []byte(fmt.Sprintf(plan, id)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"plans"}, {"--path", "server/billing/void.go"}} {
+		_, out, _ := runCmd(t, look, append([]string{"--repo", root}, args...)...)
+		for _, l := range strings.Split(out, "\n") {
+			if strings.Contains(l, "plan:void-only") && strings.Contains(l, "replaced by") && !(strings.Contains(l, "plan:half-a") && strings.Contains(l, "plan:half-b") && strings.Contains(l, "plan:credit-notes")) {
+				t.Errorf("look %v: a plan replaced by three names only some of them: %q", args, l)
+			}
+		}
+		if !strings.Contains(out, "replaced by") {
+			t.Errorf("look %v printed no replaced plan:\n%s", args, out)
+		}
 	}
 }
