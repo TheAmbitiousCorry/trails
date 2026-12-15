@@ -5,13 +5,13 @@ last-verified: 2026-12-15
 
 # Documents
 
-Four kinds of text are read as files and need no server: entries, plans, roadmap items and decisions, Markdown with front matter under `.trail/entries/`, `plan/`, `roadmap/` and `decisions/`, and plain Markdown in the folders `.trail/settings.yml` lists (`docs: [docs/context]`), which is how specs are read. The read-only commands `trails check`, `outline`, `read`, `search` and `look` cover both. The server does not read either yet; see [storage](./storage.md) for the database that still holds entries. A spec has no format of its own and nothing is ever written to it: the section trial failed its bar, so specs stay plain files. Plans, roadmap items and decisions are read by the same commands; their format is under Plans, roadmap items and decisions below. The server does not read them yet.
+Four kinds of text are read as files and need no server: entries, plans, roadmap items and decisions, Markdown with front matter under `.trail/entries/`, `plans/`, `roadmap/` and `decisions/`, and plain Markdown in the folders `.trail/settings.yml` lists (`docs: [docs/context]`), which is how specs are read. The read-only commands `trails check`, `outline`, `read`, `search` and `look` cover both. The server does not read either yet; see [storage](./storage.md) for the database that still holds entries. A spec has no format of its own and nothing is ever written to it: the section trial failed its bar, so specs stay plain files. Plans, roadmap items and decisions are read by the same commands; their format is under Plans, roadmap items and decisions below. The server does not read them yet.
 
 ## Layout
 
 ```
 .trail/entries/<id>.md    one entry: summary, procedure, example, render or reference
-.trail/plan/<id>.md       one plan
+.trail/plans/<id>.md      one plan
 .trail/roadmap/<id>.md    one roadmap item
 .trail/decisions/<id>.md  one decision
 ```
@@ -38,7 +38,7 @@ Each is front matter and a plain Markdown body. The body is cut at its `##` and 
 
 | Folder | Required keys | Other keys |
 |---|---|---|
-| `plan/` | `kind: plan`, `title`, `read_when`, `status` | `created`, `replaces`, `roadmap`, `changes` |
+| `plans/` | `kind: plan`, `title`, `read_when`, `status` | `created`, `replaces`, `roadmap`, `changes` |
 | `roadmap/` | `kind: roadmap`, `title`, `lane`, `rank`, `outcome`, `why` | `created`, `read_when`, `plan` |
 | `decisions/` | `kind: decision`, `title`, `read_when`, `decided_by`, `decided_at`, `words` | `created`, `sign`, `changes`, `supersedes` |
 
@@ -53,7 +53,7 @@ A link is `plan:id`, `roadmap:id`, `decision:id`, `entry:id` (or a bare id), `sp
 
 The index checks what one file cannot. Each problem has the path and line of the file that has to change.
 
-- `id_clash` (error): two files declare the same kind and id. The first by folder order (`decisions`, `entries`, `plan`, `roadmap`) is served and the second is held back, reported at line 1, and not found by `read`, `search` or a link. This is only reachable with a file in the wrong folder (`bad_kind` is reported too): a plan and a roadmap item with one stem are two different documents, not a clash.
+- `id_clash` (error): two files declare the same kind and id. The first by folder order (`decisions`, `entries`, `plans`, `roadmap`) is served and the second is held back, reported at line 1, and not found by `read`, `search` or a link. This is only reachable with a file in the wrong folder (`bad_kind` is reported too): a plan and a roadmap item with one stem are two different documents, not a clash.
 - `dangling_ref` (error): a link names a plan, roadmap item, decision, entry, `spec:` file or `#section` that is not on this checkout, at the line of its key. A `code:` path is not checked for existence, since a plan may change a file it has not created.
 - `self_ref` (error): `replaces` or `supersedes` names the document it is in.
 - `link_cycle` (error): a chain of `replaces`, or of `supersedes`, comes back to the document it started from (`a` replaces `b`, `b` replaces `a`). Every member would read as replaced or superseded, so no plan or decision of the chain is live. Each member is reported at the line of the link that closes the loop.

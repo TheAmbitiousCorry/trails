@@ -97,7 +97,7 @@ func TestOneBrokenFilePerProblemTypeTheRestStillLoad(t *testing.T) {
 		".trail/entries/bad-secret.md":   "---\nkind: summary\nsign: x\ntitle: T\nread_when: r\n---\nAKIAABCDEFGHIJKLMNOP\n",
 		".trail/entries/bad-conflict.md": "---\nkind: summary\nsign: x\ntitle: T\nread_when: r\n---\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n",
 		".trail/entries/bad-link.md":     "---\nkind: summary\nsign: x\ntitle: T\nread_when: r\nlinks: {requires: [ghost]}\n---\nb\n",
-		".trail/plan/credit-notes.md":    "---\nkind: plan\n---\n",
+		".trail/plans/credit-notes.md":   "---\nkind: plan\n---\n",
 		".trail/entries/Bad_Id.md":       "---\nkind: summary\nsign: x\ntitle: T\nread_when: r\n---\nb\n",
 		".trail/entries/no-front.md":     "just text\n",
 	}
@@ -118,7 +118,7 @@ func TestOneBrokenFilePerProblemTypeTheRestStillLoad(t *testing.T) {
 		".trail/entries/bad-secret.md":   "secret",
 		".trail/entries/bad-conflict.md": "conflict",
 		".trail/entries/bad-link.md":     "dangling_ref",
-		".trail/plan/credit-notes.md":    "missing_key",
+		".trail/plans/credit-notes.md":   "missing_key",
 		".trail/entries/Bad_Id.md":       "bad_id",
 		".trail/entries/no-front.md":     "front_matter",
 	}

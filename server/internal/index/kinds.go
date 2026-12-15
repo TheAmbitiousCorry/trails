@@ -13,7 +13,7 @@ import (
 
 // typed reports a plan, roadmap item or decision.
 func typed(d *doc.Doc) bool {
-	return d.Dir == "plan" || d.Dir == "roadmap" || d.Dir == "decisions"
+	return d.Dir == "plans" || d.Dir == "roadmap" || d.Dir == "decisions"
 }
 
 // namespace is what a document is called in a link: the declared kind, so a file in the wrong folder still takes its kind's name and clashes with the real one. entry for any of the five entry kinds; "" for a file whose kind could not be read or a plain file.
@@ -138,7 +138,7 @@ func (ix *Index) Related(d *doc.Doc) []Rel {
 func (ix *Index) State(d *doc.Doc) string {
 	v := ix.view()
 	switch d.Dir {
-	case "plan":
+	case "plans":
 		for _, r := range v.in[d] {
 			if r.Key == "replaced_by" {
 				return "replaced"
@@ -277,7 +277,7 @@ func (ix *Index) crossProblems() []doc.Problem {
 		}
 	}
 	// plan status against the plans that replace it
-	for _, d := range ix.Typed("plan") {
+	for _, d := range ix.Typed("plans") {
 		by := ""
 		for _, r := range v.in[d] {
 			if r.Key == "replaced_by" {
@@ -293,7 +293,7 @@ func (ix *Index) crossProblems() []doc.Problem {
 		}
 	}
 	// the two ends of plan and roadmap names
-	for _, d := range ix.Typed("plan") {
+	for _, d := range ix.Typed("plans") {
 		for _, r := range v.out[d] {
 			if r.Key != "roadmap" || r.Doc == nil {
 				continue
@@ -396,11 +396,11 @@ func (ix *Index) codeCovers(r doc.Ref, p string) bool {
 
 // planHits finds the plans and decisions whose `changes:` name p, live before waiting and a finished or replaced one last.
 func (ix *Index) planHits(p string) (plans, decisions []*doc.Doc) {
-	for _, dir := range []string{"plan", "decisions"} {
+	for _, dir := range []string{"plans", "decisions"} {
 		for _, d := range ix.Typed(dir) {
 			for _, r := range d.Refs {
 				if r.Key == "changes" && ix.codeCovers(r, p) {
-					if dir == "plan" {
+					if dir == "plans" {
 						plans = append(plans, d)
 					} else {
 						decisions = append(decisions, d)

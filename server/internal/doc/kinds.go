@@ -42,17 +42,17 @@ var refKeys = map[string]refRule{
 }
 
 // dirKinds maps a folder under .trail/ to the kind its files must declare.
-var dirKinds = map[string]string{"plan": "plan", "roadmap": "roadmap", "decisions": "decision"}
+var dirKinds = map[string]string{"plans": "plan", "roadmap": "roadmap", "decisions": "decision"}
 
 // kindKeys are the keys a file may carry beyond kind, title, read_when and created, by folder; required are the keys it must carry.
 var (
 	kindKeys = map[string][]string{
-		"plan":      {"status", "replaces", "roadmap", "changes"},
+		"plans":     {"status", "replaces", "roadmap", "changes"},
 		"roadmap":   {"lane", "rank", "outcome", "why", "plan"},
 		"decisions": {"sign", "decided_by", "decided_at", "words", "changes", "supersedes"},
 	}
 	kindRequired = map[string][]string{
-		"plan":      {"kind", "title", "read_when", "status"},
+		"plans":     {"kind", "title", "read_when", "status"},
 		"roadmap":   {"kind", "title", "lane", "rank", "outcome", "why"},
 		"decisions": {"kind", "title", "read_when", "decided_by", "decided_at", "words"},
 	}

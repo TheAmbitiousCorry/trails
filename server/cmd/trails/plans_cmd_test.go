@@ -48,7 +48,7 @@ func TestLookPathNamesLivePlanDecisionAndSpecSectionLiveBeforeWaiting(t *testing
 
 func TestLookPathSaysFinishedAndNeverShowsADeadPlanAsLive(t *testing.T) {
 	root := copyPlanRepo(t)
-	p := filepath.Join(root, ".trail/plan/credit-notes.md")
+	p := filepath.Join(root, ".trail/plans/credit-notes.md")
 	b, _ := os.ReadFile(p)
 	os.WriteFile(p, []byte(strings.Replace(string(b), "status: live", "status: finished", 1)), 0o644)
 	_, out, _ := runCmd(t, look, "--repo", root, "--path", "server/billing/other.go")
@@ -112,11 +112,11 @@ func TestLookDecisionsAndTheDefaultListing(t *testing.T) {
 
 func TestSearchPrintsStatusAndRanksLiveFirst(t *testing.T) {
 	root := t.TempDir()
-	os.MkdirAll(filepath.Join(root, ".trail/plan"), 0o755)
+	os.MkdirAll(filepath.Join(root, ".trail/plans"), 0o755)
 	os.WriteFile(filepath.Join(root, ".trail/id"), []byte("s1\n"), 0o644)
 	body := "---\nkind: plan\ntitle: Rebuild the zebra cache\nread_when: you touch the zebra cache\nstatus: %s\n---\n## Goal\nRebuild the zebra cache nightly.\n"
-	os.WriteFile(filepath.Join(root, ".trail/plan/a-old.md"), []byte(strings.Replace(body, "%s", "finished", 1)), 0o644)
-	os.WriteFile(filepath.Join(root, ".trail/plan/z-new.md"), []byte(strings.Replace(body, "%s", "live", 1)), 0o644)
+	os.WriteFile(filepath.Join(root, ".trail/plans/a-old.md"), []byte(strings.Replace(body, "%s", "finished", 1)), 0o644)
+	os.WriteFile(filepath.Join(root, ".trail/plans/z-new.md"), []byte(strings.Replace(body, "%s", "live", 1)), 0o644)
 	code, out, _ := runCmd(t, search, "--repo", root, "zebra", "cache")
 	if code != 0 {
 		t.Fatalf("code %d", code)
@@ -156,14 +156,14 @@ func TestOutlineAndReadShowBothEndsOfALink(t *testing.T) {
 
 func TestCheckReportsEveryKindOfProblemAndStillLoadsTheRest(t *testing.T) {
 	root := copyPlanRepo(t)
-	os.WriteFile(filepath.Join(root, ".trail/plan/bad.md"), []byte("---\nkind: plan\ntitle: B\nread_when: r\nstatus: paused\n---\n- [ ] x\n"), 0o644)
+	os.WriteFile(filepath.Join(root, ".trail/plans/bad.md"), []byte("---\nkind: plan\ntitle: B\nread_when: r\nstatus: paused\n---\n- [ ] x\n"), 0o644)
 	os.WriteFile(filepath.Join(root, ".trail/decisions/bad.md"), []byte("---\nkind: decision\ntitle: B\nread_when: r\ndecided_at: 2026-12-10\nwords: x\n---\n"), 0o644)
 	os.WriteFile(filepath.Join(root, ".trail/roadmap/bad.md"), []byte("---\nkind: roadmap\ntitle: B\nlane: soon\nrank: 10\noutcome: o\nwhy: w\nplan: plan:ghost\n---\n"), 0o644)
 	code, out, _ := runCmd(t, check, "--repo", root)
 	if code != 1 {
 		t.Fatalf("code %d\n%s", code, out)
 	}
-	for _, want := range []string{".trail/plan/bad.md:5: error:", ".trail/plan/bad.md:7: error:", ".trail/decisions/bad.md:1: error:", ".trail/roadmap/bad.md:4: error:", ".trail/roadmap/bad.md:8: error:"} {
+	for _, want := range []string{".trail/plans/bad.md:5: error:", ".trail/plans/bad.md:7: error:", ".trail/decisions/bad.md:1: error:", ".trail/roadmap/bad.md:4: error:", ".trail/roadmap/bad.md:8: error:"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %s in:\n%s", want, out)
 		}
@@ -177,7 +177,7 @@ func TestLookNamesEveryPlanThatReplacesOne(t *testing.T) {
 	root := copyPlanRepo(t)
 	plan := "---\nkind: plan\ntitle: Split %s\nread_when: r\nstatus: live\nreplaces: [plan:void-only]\n---\n"
 	for _, id := range []string{"half-a", "half-b"} {
-		if err := os.WriteFile(filepath.Join(root, ".trail", "plan", id+".md"), []byte(fmt.Sprintf(plan, id)), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(root, ".trail", "plans", id+".md"), []byte(fmt.Sprintf(plan, id)), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}

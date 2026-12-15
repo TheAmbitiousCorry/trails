@@ -109,7 +109,7 @@ func TestResolveTypedRefsAndNoBareCollision(t *testing.T) {
 		}
 	}
 	d, s, _ := ix.Resolve("plan:credit-notes#steps")
-	if d.Dir != "plan" || s == nil || s.ID != "steps" {
+	if d.Dir != "plans" || s == nil || s.ID != "steps" {
 		t.Errorf("section: %+v %+v", d, s)
 	}
 	for _, bad := range []string{"credit-notes", "plan:nope", "plan:credit-notes#nope", "decision:credit-notes", "entry:credit-notes"} {
@@ -182,7 +182,7 @@ func refsOf(h Hits) string {
 func TestProblemsAcrossFiles(t *testing.T) {
 	root := copyTree(t, planRepo)
 	// a plan and a roadmap item that name things that are not there
-	write(t, root, ".trail/plan/dangling.md", "---\nkind: plan\ntitle: D\nread_when: r\nstatus: live\nreplaces: [plan:ghost]\nroadmap: roadmap:ghost\nchanges: [spec:docs/context/billing.md#nope, spec:docs/context/none.md, decision:ghost]\n---\n")
+	write(t, root, ".trail/plans/dangling.md", "---\nkind: plan\ntitle: D\nread_when: r\nstatus: live\nreplaces: [plan:ghost]\nroadmap: roadmap:ghost\nchanges: [spec:docs/context/billing.md#nope, spec:docs/context/none.md, decision:ghost]\n---\n")
 	// the same id as a plan, written as a plan in the roadmap folder
 	write(t, root, ".trail/roadmap/credit-notes-twin.md", "---\nkind: roadmap\ntitle: T\nlane: later\nrank: 30\noutcome: o\nwhy: w\n---\n")
 	write(t, root, ".trail/roadmap/void-only.md", "---\nkind: plan\ntitle: T\nlane: later\nrank: 40\noutcome: o\nwhy: w\n---\n")
@@ -191,20 +191,20 @@ func TestProblemsAcrossFiles(t *testing.T) {
 	write(t, root, ".trail/roadmap/b-now.md", "---\nkind: roadmap\ntitle: B\nlane: now\nrank: 30\noutcome: o\nwhy: w\n---\n")
 	write(t, root, ".trail/roadmap/c-now.md", "---\nkind: roadmap\ntitle: C\nlane: now\nrank: 30\noutcome: o\nwhy: w\n---\n")
 	// a plan that points at a roadmap item that points elsewhere; a replaced status nobody earned
-	write(t, root, ".trail/plan/mismatch.md", "---\nkind: plan\ntitle: M\nread_when: r\nstatus: replaced\nroadmap: roadmap:invoice-pdf\n---\n")
+	write(t, root, ".trail/plans/mismatch.md", "---\nkind: plan\ntitle: M\nread_when: r\nstatus: replaced\nroadmap: roadmap:invoice-pdf\n---\n")
 	write(t, root, ".trail/roadmap/invoice-pdf.md", "---\nkind: roadmap\ntitle: Invoice PDF\nlane: next\nrank: 20\noutcome: o\nwhy: w\nplan: plan:ledger-export\n---\n")
-	write(t, root, ".trail/plan/selfish.md", "---\nkind: plan\ntitle: S\nread_when: r\nstatus: live\nreplaces: [plan:selfish]\n---\n")
+	write(t, root, ".trail/plans/selfish.md", "---\nkind: plan\ntitle: S\nread_when: r\nstatus: live\nreplaces: [plan:selfish]\n---\n")
 	// the old plan's status says live although credit-notes replaces it
-	write(t, root, ".trail/plan/void-only.md", strings.Replace(read(t, root, ".trail/plan/void-only.md"), "status: replaced", "status: live", 1))
+	write(t, root, ".trail/plans/void-only.md", strings.Replace(read(t, root, ".trail/plans/void-only.md"), "status: replaced", "status: live", 1))
 	got := problemsBy(load(t, root))
 	want := map[string][]string{
-		".trail/plan/dangling.md":       {"dangling_ref:6", "dangling_ref:7", "dangling_ref:8", "dangling_ref:8", "dangling_ref:8"},
+		".trail/plans/dangling.md":      {"dangling_ref:6", "dangling_ref:7", "dangling_ref:8", "dangling_ref:8", "dangling_ref:8"},
 		".trail/roadmap/void-only.md":   {"bad_kind:2", "id_clash:1"},
 		".trail/roadmap/invoice-pdf.md": {"link_mismatch:8"},
 		".trail/roadmap/c-now.md":       {"dup_rank:5", "lane_cap:4"},
-		".trail/plan/mismatch.md":       {"link_mismatch:6", "replaced_by_missing:5"},
-		".trail/plan/selfish.md":        {"self_ref:6"},
-		".trail/plan/void-only.md":      {"status_mismatch:5"},
+		".trail/plans/mismatch.md":      {"link_mismatch:6", "replaced_by_missing:5"},
+		".trail/plans/selfish.md":       {"self_ref:6"},
+		".trail/plans/void-only.md":     {"status_mismatch:5"},
 	}
 	for path, rules := range want {
 		if strings.Join(got[path], " ") != strings.Join(rules, " ") {
@@ -217,7 +217,7 @@ func TestProblemsAcrossFiles(t *testing.T) {
 		}
 	}
 	ix := load(t, root)
-	if d, _, err := ix.Resolve("plan:void-only"); err != nil || d.Dir != "plan" {
+	if d, _, err := ix.Resolve("plan:void-only"); err != nil || d.Dir != "plans" {
 		t.Errorf("the first by directory order must be served: %v %v", d, err)
 	}
 }
@@ -234,14 +234,14 @@ func read(t *testing.T, root, rel string) string {
 func TestOneBrokenFilePerKindProblemTheRestStillLoad(t *testing.T) {
 	root := copyTree(t, planRepo)
 	bad := map[string]string{
-		".trail/plan/b1.md":      "---\nkind: plan\ntitle: T\nread_when: r\nstatus: paused\n---\n",
-		".trail/plan/b2.md":      "---\nkind: plan\ntitle: T\nread_when: r\nstatus: live\n---\n- [ ] no check\n",
+		".trail/plans/b1.md":     "---\nkind: plan\ntitle: T\nread_when: r\nstatus: paused\n---\n",
+		".trail/plans/b2.md":     "---\nkind: plan\ntitle: T\nread_when: r\nstatus: live\n---\n- [ ] no check\n",
 		".trail/roadmap/b3.md":   "---\nkind: roadmap\ntitle: T\nlane: soon\nrank: 10\noutcome: o\nwhy: w\n---\n",
 		".trail/roadmap/b4.md":   "---\nkind: roadmap\ntitle: T\nlane: later\nrank: x\noutcome: o\nwhy: w\n---\n",
 		".trail/decisions/b5.md": "---\nkind: decision\ntitle: T\nread_when: r\ndecided_at: 2026-12-10\nwords: x\n---\n",
 		".trail/decisions/b6.md": "---\nkind: decision\ntitle: T\nread_when: r\ndecided_by: c\ndecided_at: 2026-13-10\nwords: x\n---\n",
 		".trail/decisions/b7.md": "---\nkind: decision\ntitle: T\nread_when: r\ndecided_by: c\ndecided_at: 2026-12-10\nwords: x\ncolour: red\n---\n",
-		".trail/plan/b8.md":      "---\nkind: plan\ntitle: [oops\nread_when: r\nstatus: live\n---\n",
+		".trail/plans/b8.md":     "---\nkind: plan\ntitle: [oops\nread_when: r\nstatus: live\n---\n",
 	}
 	for p, s := range bad {
 		write(t, root, p, s)
@@ -249,8 +249,8 @@ func TestOneBrokenFilePerKindProblemTheRestStillLoad(t *testing.T) {
 	ix := load(t, root)
 	got := problemsBy(ix)
 	for p, rule := range map[string]string{
-		".trail/plan/b1.md": "bad_status:5", ".trail/plan/b2.md": "step_no_check:7", ".trail/roadmap/b3.md": "bad_lane:4", ".trail/roadmap/b4.md": "bad_rank:5",
-		".trail/decisions/b5.md": "missing_key:1", ".trail/decisions/b6.md": "bad_value:6", ".trail/decisions/b7.md": "unknown_key:8", ".trail/plan/b8.md": "yaml:",
+		".trail/plans/b1.md": "bad_status:5", ".trail/plans/b2.md": "step_no_check:7", ".trail/roadmap/b3.md": "bad_lane:4", ".trail/roadmap/b4.md": "bad_rank:5",
+		".trail/decisions/b5.md": "missing_key:1", ".trail/decisions/b6.md": "bad_value:6", ".trail/decisions/b7.md": "unknown_key:8", ".trail/plans/b8.md": "yaml:",
 	} {
 		if !strings.Contains(strings.Join(got[p], " "), rule) {
 			t.Errorf("%s: want %s, got %v", p, rule, got[p])
@@ -267,9 +267,9 @@ func TestSearchRanksALivePlanAboveAFinishedOneAndNamesTheStatus(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, ".trail/id", "x\n")
 	body := "---\nkind: plan\ntitle: Rebuild the zebra cache\nread_when: you touch the zebra cache\nstatus: %s\n---\n## Goal\nRebuild the zebra cache nightly.\n"
-	write(t, root, ".trail/plan/a-old.md", fmt.Sprintf(body, "finished"))
-	write(t, root, ".trail/plan/z-new.md", fmt.Sprintf(body, "live"))
-	write(t, root, ".trail/plan/m-wait.md", fmt.Sprintf(body, "waiting"))
+	write(t, root, ".trail/plans/a-old.md", fmt.Sprintf(body, "finished"))
+	write(t, root, ".trail/plans/z-new.md", fmt.Sprintf(body, "live"))
+	write(t, root, ".trail/plans/m-wait.md", fmt.Sprintf(body, "waiting"))
 	hits, err := load(t, root).Search("zebra cache", "")
 	if err != nil || len(hits) != 3 {
 		t.Fatalf("%v %v", hits, err)
@@ -301,17 +301,17 @@ func TestReplacesAndSupersedesCyclesAreErrors(t *testing.T) {
 	write(t, root, ".trail/id", "x\n")
 	plan := "---\nkind: plan\ntitle: P\nread_when: r\nstatus: live\nreplaces: [plan:%s]\n---\n"
 	// a replaces b replaces c replaces a: every one reads as replaced, so no plan is live
-	write(t, root, ".trail/plan/a.md", fmt.Sprintf(plan, "b"))
-	write(t, root, ".trail/plan/b.md", fmt.Sprintf(plan, "c"))
-	write(t, root, ".trail/plan/c.md", fmt.Sprintf(plan, "a"))
+	write(t, root, ".trail/plans/a.md", fmt.Sprintf(plan, "b"))
+	write(t, root, ".trail/plans/b.md", fmt.Sprintf(plan, "c"))
+	write(t, root, ".trail/plans/c.md", fmt.Sprintf(plan, "a"))
 	// a chain that ends is fine
-	write(t, root, ".trail/plan/d.md", fmt.Sprintf(plan, "e"))
-	write(t, root, ".trail/plan/e.md", "---\nkind: plan\ntitle: E\nread_when: r\nstatus: replaced\n---\n")
+	write(t, root, ".trail/plans/d.md", fmt.Sprintf(plan, "e"))
+	write(t, root, ".trail/plans/e.md", "---\nkind: plan\ntitle: E\nread_when: r\nstatus: replaced\n---\n")
 	dec := "---\nkind: decision\ntitle: D\nread_when: r\ndecided_by: o\ndecided_at: 2026-12-01\nwords: w\nsupersedes: [decision:%s]\n---\n"
 	write(t, root, ".trail/decisions/x.md", fmt.Sprintf(dec, "y"))
 	write(t, root, ".trail/decisions/y.md", fmt.Sprintf(dec, "x"))
 	got := problemsBy(load(t, root))
-	for _, p := range []string{".trail/plan/a.md", ".trail/plan/b.md", ".trail/plan/c.md", ".trail/decisions/x.md", ".trail/decisions/y.md"} {
+	for _, p := range []string{".trail/plans/a.md", ".trail/plans/b.md", ".trail/plans/c.md", ".trail/decisions/x.md", ".trail/decisions/y.md"} {
 		found := false
 		for _, r := range got[p] {
 			found = found || r == "link_cycle:6" || r == "link_cycle:8"
@@ -320,7 +320,7 @@ func TestReplacesAndSupersedesCyclesAreErrors(t *testing.T) {
 			t.Errorf("%s: want link_cycle at the replaces or supersedes line, got %v", p, got[p])
 		}
 	}
-	for _, p := range []string{".trail/plan/d.md", ".trail/plan/e.md"} {
+	for _, p := range []string{".trail/plans/d.md", ".trail/plans/e.md"} {
 		for _, r := range got[p] {
 			if strings.HasPrefix(r, "link_cycle") {
 				t.Errorf("%s: a chain that ends is not a cycle: %v", p, got[p])
@@ -334,9 +334,9 @@ func TestSearchByACodePathFindsThePlanAndDecisionThatNameIt(t *testing.T) {
 	write(t, root, ".trail/id", "x\n")
 	write(t, root, "src/billing/void.go", "package billing\n")
 	write(t, root, "src/billing/number.go", "package billing\n")
-	write(t, root, ".trail/plan/live-one.md", "---\nkind: plan\ntitle: Credit notes\nread_when: you reverse invoices\nstatus: live\nchanges: [\"code:src/billing/\"]\n---\n")
-	write(t, root, ".trail/plan/old-one.md", "---\nkind: plan\ntitle: Void route\nread_when: you void invoices\nstatus: finished\nchanges: [\"code:src/billing/void.go\"]\n---\n")
-	write(t, root, ".trail/plan/other.md", "---\nkind: plan\ntitle: Mail\nread_when: mail\nstatus: live\nchanges: [\"code:src/mail/\"]\n---\n")
+	write(t, root, ".trail/plans/live-one.md", "---\nkind: plan\ntitle: Credit notes\nread_when: you reverse invoices\nstatus: live\nchanges: [\"code:src/billing/\"]\n---\n")
+	write(t, root, ".trail/plans/old-one.md", "---\nkind: plan\ntitle: Void route\nread_when: you void invoices\nstatus: finished\nchanges: [\"code:src/billing/void.go\"]\n---\n")
+	write(t, root, ".trail/plans/other.md", "---\nkind: plan\ntitle: Mail\nread_when: mail\nstatus: live\nchanges: [\"code:src/mail/\"]\n---\n")
 	write(t, root, ".trail/decisions/never.md", "---\nkind: decision\ntitle: Never edit\nread_when: editing invoices\ndecided_by: o\ndecided_at: 2026-12-01\nwords: Never edit an issued invoice.\nchanges: [\"code:src/billing/\"]\n---\n")
 	ix := load(t, root)
 	for _, q := range []string{"src/billing/number.go", "src/billing", "src/billing/", "what governs src/billing/number.go?"} {

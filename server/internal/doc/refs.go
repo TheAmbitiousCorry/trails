@@ -72,7 +72,7 @@ func ParseRef(raw string) (Ref, string) {
 // Ref is the reference that names the document: an entry's bare id, plan:id, roadmap:id or decision:id, or a plain file's path.
 func (d *Doc) Ref() string {
 	switch d.Dir {
-	case "plan":
+	case "plans":
 		return "plan:" + d.ID
 	case "roadmap":
 		return "roadmap:" + d.ID

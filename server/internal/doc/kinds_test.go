@@ -51,7 +51,7 @@ Why: totals drift when an issued invoice changes.
 `
 
 func TestParsePlanRoadmapDecision(t *testing.T) {
-	d, ps := Parse(".trail/plan/credit-notes.md", []byte(goodPlan))
+	d, ps := Parse(".trail/plans/credit-notes.md", []byte(goodPlan))
 	if len(ps) != 0 {
 		t.Fatalf("plan problems: %v", ps)
 	}
@@ -95,17 +95,17 @@ func TestPlanRoadmapDecisionProblemsHavePathAndLine(t *testing.T) {
 		name, path, src string
 		want            []string // rule and line
 	}{
-		{"bad status", ".trail/plan/a.md", plan("status: paused\n"), []string{"bad_status 5"}},
-		{"no status", ".trail/plan/a.md", plan(""), []string{"missing_key 1"}},
-		{"unknown key", ".trail/plan/a.md", plan("status: live\nowner: x\n"), []string{"unknown_key 6"}},
-		{"sign on a plan", ".trail/plan/a.md", plan("status: live\nsign: billing\n"), []string{"unknown_key 6"}},
-		{"computed key", ".trail/plan/a.md", plan("status: live\nreplaced_by: [plan:b]\n"), []string{"computed_key 6"}},
-		{"step with no check", ".trail/plan/a.md", plan("status: live\n") + "- [ ] one\n- [x] two\n  check: go test\n", []string{"step_no_check 8"}},
-		{"step with an empty check", ".trail/plan/a.md", plan("status: live\n") + "- [ ] one\n  check:\n", []string{"step_no_check 8"}},
-		{"replaces a roadmap item", ".trail/plan/a.md", plan("status: live\nreplaces: [roadmap:x]\n"), []string{"bad_ref 6"}},
-		{"roadmap link is a list", ".trail/plan/a.md", plan("status: live\nroadmap: [roadmap:x]\n"), []string{"bad_value 6"}},
-		{"ref with no kind word", ".trail/plan/a.md", plan("status: live\nchanges: [\"code:/etc/passwd\"]\n"), []string{"bad_ref 6"}},
-		{"code ref to a secret", ".trail/plan/a.md", plan("status: live\nchanges: [\"code:.env\"]\n"), []string{"bad_ref 6"}},
+		{"bad status", ".trail/plans/a.md", plan("status: paused\n"), []string{"bad_status 5"}},
+		{"no status", ".trail/plans/a.md", plan(""), []string{"missing_key 1"}},
+		{"unknown key", ".trail/plans/a.md", plan("status: live\nowner: x\n"), []string{"unknown_key 6"}},
+		{"sign on a plan", ".trail/plans/a.md", plan("status: live\nsign: billing\n"), []string{"unknown_key 6"}},
+		{"computed key", ".trail/plans/a.md", plan("status: live\nreplaced_by: [plan:b]\n"), []string{"computed_key 6"}},
+		{"step with no check", ".trail/plans/a.md", plan("status: live\n") + "- [ ] one\n- [x] two\n  check: go test\n", []string{"step_no_check 8"}},
+		{"step with an empty check", ".trail/plans/a.md", plan("status: live\n") + "- [ ] one\n  check:\n", []string{"step_no_check 8"}},
+		{"replaces a roadmap item", ".trail/plans/a.md", plan("status: live\nreplaces: [roadmap:x]\n"), []string{"bad_ref 6"}},
+		{"roadmap link is a list", ".trail/plans/a.md", plan("status: live\nroadmap: [roadmap:x]\n"), []string{"bad_value 6"}},
+		{"ref with no kind word", ".trail/plans/a.md", plan("status: live\nchanges: [\"code:/etc/passwd\"]\n"), []string{"bad_ref 6"}},
+		{"code ref to a secret", ".trail/plans/a.md", plan("status: live\nchanges: [\"code:.env\"]\n"), []string{"bad_ref 6"}},
 		{"plan in the roadmap folder", ".trail/roadmap/a.md", "---\nkind: plan\ntitle: T\nlane: now\nrank: 10\noutcome: o\nwhy: w\n---\n", []string{"bad_kind 2"}},
 		{"bad lane", ".trail/roadmap/a.md", "---\nkind: roadmap\ntitle: T\nlane: soon\nrank: 10\noutcome: o\nwhy: w\n---\n", []string{"bad_lane 4"}},
 		{"bad rank", ".trail/roadmap/a.md", "---\nkind: roadmap\ntitle: T\nlane: now\nrank: first\noutcome: o\nwhy: w\n---\n", []string{"bad_rank 5"}},
@@ -122,7 +122,7 @@ func TestPlanRoadmapDecisionProblemsHavePathAndLine(t *testing.T) {
 		{"decision with blank words", ".trail/decisions/a.md", "---\nkind: decision\ntitle: T\nread_when: r\ndecided_by: c\ndecided_at: 2026-12-10\nwords: \"  \"\n---\n", []string{"empty_words 7"}},
 		{"decision unknown key", ".trail/decisions/a.md", "---\nkind: decision\ntitle: T\nread_when: r\ndecided_by: c\ndecided_at: 2026-12-10\nwords: x\nlane: now\n---\n", []string{"unknown_key 8"}},
 		{"decision supersedes a plan", ".trail/decisions/a.md", "---\nkind: decision\ntitle: T\nread_when: r\ndecided_by: c\ndecided_at: 2026-12-10\nwords: x\nsupersedes: [plan:p]\n---\n", []string{"bad_ref 8"}},
-		{"secret in a plan body", ".trail/plan/a.md", plan("status: live\n") + "AKIAABCDEFGHIJKLMNOP\n", []string{"secret 8"}},
+		{"secret in a plan body", ".trail/plans/a.md", plan("status: live\n") + "AKIAABCDEFGHIJKLMNOP\n", []string{"secret 8"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

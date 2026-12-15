@@ -185,7 +185,7 @@ func Parse(path_ string, src []byte) (*Doc, []Problem) {
 	}
 	d.Body = strings.TrimSpace(strings.Join(lines[end+1:], "\n"))
 	if _, typed := kindKeys[d.Dir]; typed {
-		if d.Dir == "plan" {
+		if d.Dir == "plans" {
 			p.steps(lines[end+1:], end+2)
 		}
 		if sp, ps := Split(path_, src); sp != nil {

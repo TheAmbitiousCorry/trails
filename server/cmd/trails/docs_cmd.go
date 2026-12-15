@@ -522,7 +522,7 @@ func runLook(args []string, stdout, stderr io.Writer) int {
 	more := ""
 	if *p == "" {
 		docs := ix.Docs()
-		rank := map[string]int{"plan": 0, "roadmap": 1, "decisions": 2, "entries": 3}
+		rank := map[string]int{"plans": 0, "roadmap": 1, "decisions": 2, "entries": 3}
 		sort.SliceStable(docs, func(i, j int) bool {
 			ri, oi := rank[docs[i].Dir]
 			rj, oj := rank[docs[j].Dir]

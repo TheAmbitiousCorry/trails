@@ -11,7 +11,7 @@ import (
 
 // typedDoc reports a plan, roadmap item or decision.
 func typedDoc(d *doc.Doc) bool {
-	return d.Dir == "plan" || d.Dir == "roadmap" || d.Dir == "decisions"
+	return d.Dir == "plans" || d.Dir == "roadmap" || d.Dir == "decisions"
 }
 
 // stateTag is the bracketed state a list prints after a title: [live], [waiting], [finished], [replaced by plan:x], [superseded by decision:y], or the lane and rank of a roadmap item. A document that is not live never prints without it.
@@ -65,7 +65,7 @@ func stepsLine(d *doc.Doc) string {
 
 // typeLabel is what a search hit prints for its size: the kind and where it stands.
 func typeLabel(ix *index.Index, d *doc.Doc) string {
-	kind := map[string]string{"plan": "plan", "roadmap": "roadmap", "decisions": "decision"}[d.Dir]
+	kind := map[string]string{"plans": "plan", "roadmap": "roadmap", "decisions": "decision"}[d.Dir]
 	return kind + ", " + ix.Label(d)
 }
 
@@ -85,7 +85,7 @@ func relLines(ix *index.Index, d *doc.Doc, derivedOnly bool) []string {
 func typedHead(ix *index.Index, d *doc.Doc) string {
 	var b strings.Builder
 	switch d.Dir {
-	case "plan":
+	case "plans":
 		fmt.Fprintf(&b, "  status: %s\n  steps: %s\n", ix.State(d), stepsLine(d))
 	case "roadmap":
 		fmt.Fprintf(&b, "  lane: %s, rank %d\n  outcome: %s\n  why: %s\n", d.Lane, d.Rank, d.Outcome, d.Why)
@@ -103,9 +103,9 @@ func lookList(ix *index.Index, what string, stdout io.Writer) bool {
 	var b strings.Builder
 	switch what {
 	case "plans":
-		ds := ix.Typed("plan")
+		ds := ix.Typed("plans")
 		if len(ds) == 0 {
-			fmt.Fprintln(stdout, "no plans: they are files in .trail/plan/")
+			fmt.Fprintln(stdout, "no plans: they are files in .trail/plans/")
 			return true
 		}
 		last := ""

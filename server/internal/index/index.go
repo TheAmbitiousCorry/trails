@@ -15,7 +15,7 @@ import (
 )
 
 // parsedDirs are the .trail subdirectories whose files are parsed.
-var parsedDirs = []string{"entries", "plan", "roadmap", "decisions"}
+var parsedDirs = []string{"decisions", "entries", "plans", "roadmap"}
 
 type stat struct {
 	mtime time.Time
