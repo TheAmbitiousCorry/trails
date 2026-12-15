@@ -168,7 +168,7 @@ func ensureID(root string) error {
 }
 
 func stubText(im *doc.Imported) string {
-	return fmt.Sprintf("# %s\n\nThis document moved to `.trail/spec/%s.md` and is split into sections.\n\n    trails outline %s\n    trails read %s#<section>\n    trails read %s\n", im.Title, im.ID, im.ID, im.ID, im.ID)
+	return fmt.Sprintf("# %s\n\nThis document moved to `.trail/spec/%s.md` and is split into sections.\n\n    trails search <words> --in %s\n    trails outline %s\n    trails read %s#<section>\n    trails read %s\n", im.Title, im.ID, im.ID, im.ID, im.ID, im.ID)
 }
 
 func summary(w io.Writer, rel, destRel string, im *doc.Imported, ps []doc.Problem) {

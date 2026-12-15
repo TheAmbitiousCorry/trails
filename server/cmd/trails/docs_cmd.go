@@ -382,6 +382,87 @@ func runRead(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// searchBudget is the most bytes one `trails search` answer prints.
+const searchBudget = 4000
+
+// runSearch prints the best matching sections across every file, each with its ref, heading, size and the two or three lines that match.
+func runSearch(args []string, stdout, stderr io.Writer) int {
+	var in *string
+	repo, rest, ok := docFlags("search", args, stderr, func(fs *flag.FlagSet) {
+		in = fs.String("in", "", "search only this spec or entry")
+	})
+	if !ok {
+		return 2
+	}
+	if len(rest) == 0 {
+		fmt.Fprintln(stderr, `usage: trails search [--repo R] <words> [--in <spec>]   (a quoted phrase: trails search '"detached timestamp"')`)
+		return 2
+	}
+	words := make([]string, len(rest))
+	for i, a := range rest {
+		words[i] = a
+		if len(rest) > 1 && strings.ContainsAny(a, " \t") && !strings.Contains(a, `"`) {
+			words[i] = `"` + a + `"`
+		}
+	}
+	query := strings.Join(words, " ")
+	ix, err := openIndex(repo, stderr)
+	if err != nil {
+		fmt.Fprintln(stderr, "trails search:", err)
+		return 2
+	}
+	hits, err := ix.Search(query, *in)
+	if err != nil {
+		fmt.Fprintln(stderr, "trails search:", err)
+		return 1
+	}
+	if len(hits) == 0 {
+		fmt.Fprintf(stdout, "no section matches %s: try fewer or other words, or trails outline <spec>\n", query)
+		return 0
+	}
+	var b strings.Builder
+	shown := 0
+	for _, h := range hits {
+		var e strings.Builder
+		title, size := "", ""
+		if h.Section != nil {
+			title, size = h.Section.Heading, plural(h.Section.Words, "word")
+		} else {
+			title, size = h.Doc.Title, "entry"
+		}
+		fmt.Fprintf(&e, "%s  %s  (%s", h.Ref(), title, size)
+		if h.Parts > 1 {
+			fmt.Fprintf(&e, ", %d parts", h.Parts)
+		}
+		e.WriteString(")\n")
+		part := 0
+		for _, l := range h.Lines {
+			if part == 0 {
+				part = l.Part
+			}
+			at := ""
+			if l.Part > 0 {
+				at = fmt.Sprintf(" part %d", l.Part)
+			}
+			fmt.Fprintf(&e, "   line %d%s: %s\n", l.Line, at, l.Text)
+		}
+		if part > 0 {
+			fmt.Fprintf(&e, "   open: trails read%s %s --part %d\n", repoArg(repo), h.Ref(), part)
+		}
+		if shown > 0 && b.Len()+e.Len() > searchBudget-200 {
+			break
+		}
+		b.WriteString(e.String())
+		shown++
+	}
+	fmt.Fprintf(stdout, "%d of %d matches for %s, best first; trails read <ref> opens one\n", shown, len(hits), query)
+	io.WriteString(stdout, b.String())
+	if shown < len(hits) {
+		fmt.Fprintf(stdout, "%d more not shown: add words, or narrow with --in <spec>\n", len(hits)-shown)
+	}
+	return 0
+}
+
 // runLook lists every document, or with --path the sections and entries that name that file.
 func runLook(args []string, stdout, stderr io.Writer) int {
 	var p *string

@@ -51,12 +51,14 @@ func main() {
 			os.Exit(runOutline(args, os.Stdout, os.Stderr))
 		case "read":
 			os.Exit(runRead(args, os.Stdout, os.Stderr))
+		case "search":
+			os.Exit(runSearch(args, os.Stdout, os.Stderr))
 		case "look":
 			os.Exit(runLook(args, os.Stdout, os.Stderr))
 		case "import":
 			os.Exit(runImport(args, os.Stdout, os.Stderr))
 		default:
-			fmt.Fprintf(os.Stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read, look or import\n", cmd)
+			fmt.Fprintf(os.Stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read, search, look or import\n", cmd)
 			os.Exit(2)
 		}
 	}
@@ -73,6 +75,7 @@ const usage = `usage: trails <command> [flags]
   check     report every problem in .trail/ (no server needed; exit 1 on an error)
   outline   a document's sections with their read_when and covers
   read      print one section (id#section) or one document
+  search    the best matching sections for some words (--in <spec>)
   look      list the documents, or --path <file> to see what names that file
   import    move a Markdown file into .trail/spec/ as a spec with sections (--sign, --init, --dry-run)
 

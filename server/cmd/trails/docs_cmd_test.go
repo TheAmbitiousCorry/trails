@@ -23,6 +23,7 @@ func runCmd(t *testing.T, f func([]string, *bytes.Buffer, *bytes.Buffer) int, ar
 func check(args []string, o, e *bytes.Buffer) int   { return runCheck(args, o, e) }
 func outline(args []string, o, e *bytes.Buffer) int { return runOutline(args, o, e) }
 func read(args []string, o, e *bytes.Buffer) int    { return runRead(args, o, e) }
+func search(args []string, o, e *bytes.Buffer) int  { return runSearch(args, o, e) }
 func look(args []string, o, e *bytes.Buffer) int    { return runLook(args, o, e) }
 
 func TestCheckPassesOnFixtureRepo(t *testing.T) {
@@ -283,5 +284,40 @@ func TestOutlineWithManySectionsStillFitsTheCap(t *testing.T) {
 	code, out, _ := runCmd(t, outline, "--repo", root, "many")
 	if code != 0 || len(out) > 4200 || !strings.Contains(out, "more sections") || !strings.Contains(out, "many --all") {
 		t.Fatalf("code %d, %d bytes, tail %q", code, len(out), out[len(out)-200:])
+	}
+}
+
+// searchRepo holds two specs and an entry; the word "gizmo" is in the first only.
+func TestSearchPrintsRankedSectionsWithinTheCap(t *testing.T) {
+	root := longRepo(t)
+	code, out, _ := runCmd(t, search, "--repo", root, "gizmo", "sprocket")
+	if code != 0 || len(out) > 4200 {
+		t.Fatalf("code %d, %d bytes", code, len(out))
+	}
+	if !strings.Contains(out, "gizmos#long") || !strings.Contains(out, "parts") || !strings.Contains(out, "trails read") || !strings.Contains(out, "--part ") {
+		t.Errorf("out %q", out)
+	}
+	if n := strings.Count(out, "\n   "); n > 4 {
+		t.Errorf("too many snippet lines: %d", n)
+	}
+}
+
+func TestSearchPhraseInsideTwoArgsAndIn(t *testing.T) {
+	root := bigSpecRepo(t)
+	code, out, _ := runCmd(t, search, "--repo", root, "blade", "chapter", "--in", "turbines")
+	if code != 0 || !strings.Contains(out, "turbines#") || len(out) > 4200 || !strings.Contains(out, "more") {
+		t.Fatalf("code %d, %d bytes: %q", code, len(out), out)
+	}
+	code, out, _ = runCmd(t, search, "--repo", root, "zebra")
+	if code != 0 || !strings.Contains(out, "no section") {
+		t.Fatalf("code %d out %q", code, out)
+	}
+	code, _, errs := runCmd(t, search, "--repo", root, "blade", "--in", "nope")
+	if code != 1 || !strings.Contains(errs, "turbines") {
+		t.Fatalf("code %d err %q", code, errs)
+	}
+	code, _, errs = runCmd(t, search, "--repo", root)
+	if code != 2 || !strings.Contains(errs, "usage") {
+		t.Fatalf("code %d err %q", code, errs)
 	}
 }
