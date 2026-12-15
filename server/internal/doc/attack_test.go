@@ -209,3 +209,20 @@ func TestHeadingInsideAnHTMLCommentIsNotASection(t *testing.T) {
 		t.Fatalf("sections %d problems %v", len(d.Sections), ps)
 	}
 }
+
+// Nothing in a section body is parsed: tables, HTML, footnotes, images, thematic breaks and a 130 KB section load as text and rebuild byte for byte.
+func TestBodyMarkupIsKeptAsText(t *testing.T) {
+	body := "| a | b |\n|---|---|\n| 1 | 2 |\n\n<div>\ntext\n</div>\n\n![alt](x.png) and a note[^1]\n\n[^1]: the note\n\n---\n\n* * *\n\n### Sub\n#### Deeper\n"
+	big := strings.Repeat("word ", 26000) // about 130 KB
+	src := specHead + "## A" + secFields + body + "## Big" + secFields + big + "\n## C" + secFields
+	d, ps := Parse(".trail/spec/t.md", []byte(src))
+	if len(d.Sections) != 3 || len(d.Sections[1].Body) < 130000 {
+		t.Fatalf("sections %d", len(d.Sections))
+	}
+	if rebuild(d) != src {
+		t.Fatal("rebuild differs")
+	}
+	if rules(ps) != "over_cap" {
+		t.Fatalf("problems %v", rules(ps))
+	}
+}
