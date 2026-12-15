@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -112,5 +113,24 @@ func TestSimultaneousStartsLeaveOneServer(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the winner did not stop")
+	}
+}
+
+func TestNoCommandPrintsUsageAndStartsNothing(t *testing.T) {
+	var out, errb strings.Builder
+	code, serveArgs := dispatch(nil, strings.NewReader(""), &out, &errb)
+	if code != 2 || serveArgs != nil {
+		t.Fatalf("no arguments: code %d, serve args %v; want 2 and no server", code, serveArgs)
+	}
+	if !strings.Contains(errb.String(), "usage: trails <command>") || !strings.Contains(errb.String(), "serve") {
+		t.Errorf("stderr %q should be the usage naming serve", errb.String())
+	}
+}
+
+func TestServeNamesTheServerStart(t *testing.T) {
+	var out, errb strings.Builder
+	code, serveArgs := dispatch([]string{"serve", "--addr", "127.0.0.1:0"}, strings.NewReader(""), &out, &errb)
+	if code != 0 || len(serveArgs) != 2 || serveArgs[0] != "--addr" {
+		t.Fatalf("serve: code %d, serve args %v", code, serveArgs)
 	}
 }

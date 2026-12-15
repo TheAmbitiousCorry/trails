@@ -4,7 +4,7 @@ ADDR ?= 127.0.0.1:7777
 REPO ?= $(CURDIR)
 
 run:
-	cd server && go run ./cmd/trails --repo $(REPO) --addr $(ADDR)
+	cd server && go run ./cmd/trails serve --repo $(REPO) --addr $(ADDR)
 
 test:
 	cd server && go test ./...

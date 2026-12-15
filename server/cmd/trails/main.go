@@ -42,7 +42,9 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, []
 		return 2, nil
 	}
 	if len(args) == 0 || len(args[0]) == 0 {
-		return 0, []string{}
+		fmt.Fprint(stderr, usage)
+		fmt.Fprintln(stderr, "trails: no command given; to run the server: trails serve")
+		return 2, nil
 	}
 	cmd, args := args[0], args[1:]
 	switch cmd {
