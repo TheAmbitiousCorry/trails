@@ -18,6 +18,7 @@ import (
 	"github.com/TheAmbitiousCorry/trails/internal/content/markdown"
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
 	"github.com/TheAmbitiousCorry/trails/internal/gitx"
+	"github.com/TheAmbitiousCorry/trails/internal/index"
 	"github.com/TheAmbitiousCorry/trails/internal/store"
 )
 
@@ -88,6 +89,9 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	id, err := store.ReadID(repo)
 	if err != nil {
 		return nil, fmt.Errorf("%w: run `trails register` in the repo first", err)
+	}
+	if st, _ := index.LoadSettings(repo); st.Format > doc.Format {
+		return nil, fmt.Errorf(".trail/settings.yml says format %d, newer than this Trails (format %d): nothing is written; update Trails", st.Format, doc.Format)
 	}
 	dbPath := filepath.Join(o.Home, id, "trail.db")
 	if _, err := os.Stat(dbPath); err != nil {
@@ -362,16 +366,23 @@ func stageFiles(stage string, src *Source, files map[string]*built, mp *mapPlan,
 	return nil
 }
 
-var storeLine = regexp.MustCompile(`(?m)^store:.*$`)
+var (
+	storeLine  = regexp.MustCompile(`(?m)^store:.*$`)
+	formatLine = regexp.MustCompile(`(?m)^format:`)
+)
 
-// withStoreFiles returns settings.yml with `store: files`, and whether that changed anything.
+// withStoreFiles returns settings.yml with `store: files`, and `format: 1` first when it has no format line, and whether that changed anything.
 func withStoreFiles(cur []byte) ([]byte, bool) {
 	if len(cur) == 0 {
-		return []byte("store: files\n"), true
+		return []byte(fmt.Sprintf("format: %d\nstore: files\n", doc.Format)), true
+	}
+	orig := cur
+	if !formatLine.Match(cur) {
+		cur = append([]byte(fmt.Sprintf("format: %d\n", doc.Format)), cur...)
 	}
 	if storeLine.Match(cur) {
 		out := storeLine.ReplaceAll(cur, []byte("store: files"))
-		return out, !bytes.Equal(out, cur)
+		return out, !bytes.Equal(out, orig)
 	}
 	out := cur
 	if !bytes.HasSuffix(out, []byte("\n")) {

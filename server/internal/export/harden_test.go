@@ -142,3 +142,37 @@ func TestAPartialConfirmationIsCountedAsDropped(t *testing.T) {
 		t.Fatalf("dropped %v", rep.Dropped)
 	}
 }
+
+func TestACheckoutAtANewerFormatIsNeverWritten(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	os.WriteFile(filepath.Join(f.repo, ".trail", "settings.yml"), []byte("format: 2\n"), 0o644)
+	before := sha(t, f.dbPath)
+	_, err := Run(context.Background(), Options{Repo: f.repo, Home: f.home, Apply: true})
+	if err == nil || !strings.Contains(err.Error(), "format 2") {
+		t.Fatalf("a newer format must be refused: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.repo, ".trail", "entries")); !os.IsNotExist(err) {
+		t.Errorf("entries were written: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(f.repo, ".trail", "settings.yml")); string(b) != "format: 2\n" {
+		t.Errorf("settings.yml changed: %q", b)
+	}
+	if backups, _ := filepath.Glob(filepath.Join(f.home, f.id, "trail.db.pre-files-*")); len(backups) != 0 || sha(t, f.dbPath) != before {
+		t.Errorf("the home changed: %v", backups)
+	}
+}
+
+func TestTheFlipWritesFormatOne(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	os.WriteFile(filepath.Join(f.repo, ".trail", "settings.yml"), []byte("docs: [src]\n"), 0o644)
+	rep := run(t, f, true)
+	if !rep.StoreFlipped {
+		t.Fatalf("not flipped: %+v", rep.Held)
+	}
+	b, _ := os.ReadFile(filepath.Join(f.repo, ".trail", "settings.yml"))
+	if string(b) != "format: 1\ndocs: [src]\nstore: files\n" {
+		t.Fatalf("settings.yml: %q", b)
+	}
+}

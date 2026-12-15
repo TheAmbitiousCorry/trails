@@ -14,6 +14,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Format is the newest .trail/ format this version reads and writes, the `format:` line of settings.yml. A checkout at a higher format is read for what this version knows, the rest reported as warnings, and is never written.
+const Format = 1
+
 // SectionWordCap is the starting cap on a section's words; over it is a warning.
 const SectionWordCap = 1200
 
@@ -51,6 +54,7 @@ type Anchor struct {
 	Fetched    string
 	ProducedBy map[string]string
 	Line       int
+	Unchecked  bool // a type or hash this version does not know, from a newer format: shown, never checked
 }
 
 // Section is one `##` or `###` part of a plain Markdown file, or the text before the first of them (Level 1).
@@ -124,8 +128,18 @@ func Slug(heading string) string {
 }
 
 type parser struct {
-	d  *Doc
-	ps []Problem
+	d     *Doc
+	ps    []Problem
+	newer int // the checkout's format when it is newer than Format, else 0
+}
+
+// unknown reports what this version does not know: an error within Format, a warning from a newer format, which may define it.
+func (p *parser) unknown(line int, rule, format string, a ...any) {
+	if p.newer > 0 {
+		p.add(line, rule, Warning, format+" (format %d is newer than this Trails, so it is shown and not used)", append(a, p.newer)...)
+		return
+	}
+	p.add(line, rule, Error, format, a...)
 }
 
 func (p *parser) add(line int, rule string, sev Severity, format string, a ...any) {
@@ -138,11 +152,19 @@ func (p *parser) add(line int, rule string, sev Severity, format string, a ...an
 // Parse reads one file. path is the repo-relative path, such as .trail/entries/invoicing.md; its parent directory names the kind directory and its stem the id.
 // It never fails: whatever cannot be read becomes a Problem, and a file with no usable front matter comes back Broken.
 func Parse(path_ string, src []byte) (*Doc, []Problem) {
+	return ParseAt(path_, src, Format)
+}
+
+// ParseAt reads one file of a checkout at the given format. Above Format, what this version does not know (a key, a kind, an anchor type, a link relation) is a warning and the rest is read as usual; an anchor of an unknown type is kept with Unchecked set.
+func ParseAt(path_ string, src []byte, format int) (*Doc, []Problem) {
 	stem := strings.TrimSuffix(path.Base(path_), ".md")
 	d := &Doc{Path: path_, ID: stem, Dir: path.Base(path.Dir(path_)), Raw: string(src)}
 	sum := sha256.Sum256(src)
 	d.Hash = "sha256:" + hex.EncodeToString(sum[:])
 	p := &parser{d: d}
+	if format > Format {
+		p.newer = format
+	}
 	if !idRe.MatchString(stem) {
 		p.add(1, "bad_id", Error, "file stem %q is not an id: use 1 to 80 characters of a-z, 0-9 and -", stem)
 	}
@@ -284,10 +306,10 @@ func (p *parser) frontMatter(m *yaml.Node) {
 		d.KeyLine[k.Value] = ln(k)
 		switch {
 		case computed[k.Value]:
-			p.add(ln(k), "computed_key", Error, "%q is computed by Trails and cannot be written in a file: delete the line", k.Value)
+			p.unknown(ln(k), "computed_key", "%q is computed by Trails and cannot be written in a file: delete the line", k.Value)
 			continue
 		case !allowed[k.Value]:
-			p.add(ln(k), "unknown_key", Error, "unknown front matter key %q for a file in %s/", k.Value, d.Dir)
+			p.unknown(ln(k), "unknown_key", "unknown front matter key %q for a file in %s/", k.Value, d.Dir)
 			continue
 		}
 		if _, typed := kindKeys[d.Dir]; typed && (p.kindKey(k, v) || p.refKey(k, v)) {
@@ -387,7 +409,7 @@ func (p *parser) checkKind(m *yaml.Node) {
 				return
 			}
 		}
-		p.add(line, "bad_kind", Error, "kind %q is not an entry kind: want one of %s", d.Kind, strings.Join(EntryKinds, ", "))
+		p.unknown(line, "bad_kind", "kind %q is not an entry kind: want one of %s", d.Kind, strings.Join(EntryKinds, ", "))
 	}
 }
 
@@ -427,9 +449,11 @@ func (p *parser) anchors(n *yaml.Node) {
 				if p.d.Kind != "render" {
 					p.add(ln(k), "bad_anchor", Error, "produced_by belongs to render entries")
 				}
+			case p.newer > 0 && a.Type == "" && v.Kind == yaml.ScalarNode:
+				a.Type, a.Value, a.Unchecked = k.Value, strings.TrimSpace(v.Value), true
 			default:
-				p.add(ln(k), "bad_anchor", Error, "unknown anchor key %q", k.Value)
-				ok = false
+				p.unknown(ln(k), "bad_anchor", "unknown anchor key %q", k.Value)
+				ok = ok && p.newer > 0
 			}
 		}
 		if a.Type == "" && a.ProducedBy != nil && ok {
@@ -447,6 +471,11 @@ func (p *parser) anchors(n *yaml.Node) {
 		}
 		if a.Value == "" {
 			p.add(ln(it), "bad_anchor", Error, "%s anchor has no value", a.Type)
+			continue
+		}
+		if a.Unchecked {
+			p.add(ln(it), "unchecked_anchor", Warning, "anchor type %q is from format %d, newer than this Trails: it is shown and never checked", a.Type, p.newer)
+			p.d.Anchors = append(p.d.Anchors, a)
 			continue
 		}
 		switch a.Type {
@@ -529,7 +558,7 @@ func (p *parser) links(n *yaml.Node) {
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
 		if !linkRels[k.Value] {
-			p.add(ln(k), "unknown_key", Error, "unknown link relation %q: want requires, see_also, supersedes or conflicts_with", k.Value)
+			p.unknown(ln(k), "unknown_key", "unknown link relation %q: want requires, see_also, supersedes or conflicts_with", k.Value)
 			continue
 		}
 		for _, id := range p.strList(v, "links."+k.Value) {

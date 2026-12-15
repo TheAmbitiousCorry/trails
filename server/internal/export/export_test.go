@@ -71,7 +71,7 @@ func TestApplyThenSecondRunWritesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ := os.ReadFile(filepath.Join(f.repo, ".trail", "settings.yml"))
-	if string(st) != "store: files\n" {
+	if string(st) != "format: 1\nstore: files\n" {
 		t.Fatalf("settings.yml %q", st)
 	}
 	if _, err := os.Stat(filepath.Join(f.repo, ".trail.new")); !os.IsNotExist(err) {

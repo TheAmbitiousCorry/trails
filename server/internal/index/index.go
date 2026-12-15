@@ -36,6 +36,7 @@ type Index struct {
 	settings []doc.Problem // problems of .trail/settings.yml, from the last Refresh
 	layout   []doc.Problem // unknown files and folders under .trail/, from the last Refresh
 	cache    *view         // links and states across files, dropped when a refresh changes anything
+	format   int           // the format the files were parsed at; a change re-reads every file
 	only     bool          // see Only
 	needles  [][]byte      // Only: a file holding one of these may name the path
 	dirs     [][]byte      // Only: a file with one of these as a whole `dir:` anchor may name it
@@ -91,6 +92,14 @@ func (ix *Index) mayName(src []byte) bool {
 func (ix *Index) Refresh() (int, error) {
 	seen := map[string]bool{}
 	changed := 0
+	st, sp := LoadSettings(ix.Root)
+	ix.Settings, ix.settings = st, sp
+	if st.Format != ix.format {
+		ix.format = st.Format
+		for rel := range ix.files {
+			ix.files[rel].stat = stat{} // parsed under another format: read again
+		}
+	}
 	realRoot, err := filepath.EvalSymlinks(ix.Root)
 	if err != nil {
 		realRoot = ix.Root
@@ -144,7 +153,7 @@ func (ix *Index) Refresh() (int, error) {
 				ix.files[rel] = &file{stat: st}
 				continue
 			}
-			d, ps := doc.Parse(rel, src)
+			d, ps := doc.ParseAt(rel, src, ix.format)
 			if d.Broken {
 				if old := ix.files[rel]; old != nil && old.doc != nil {
 					kept := *old.doc
@@ -161,8 +170,6 @@ func (ix *Index) Refresh() (int, error) {
 			return changed, err
 		}
 	}
-	st, sp := LoadSettings(ix.Root)
-	ix.Settings, ix.settings = st, sp
 	if !ix.only {
 		ix.layout = layoutProblems(ix.Root)
 	}
@@ -183,6 +190,14 @@ func (ix *Index) Refresh() (int, error) {
 		ix.cache = nil
 	}
 	return changed, nil
+}
+
+// Writable says why nothing may be written into this checkout's .trail/, or is nil. A checkout at a newer format than this version is read for what it knows and never written, so a field this version cannot see is never lost.
+func (ix *Index) Writable() error {
+	if ix.Settings.Format > doc.Format {
+		return fmt.Errorf(".trail/ in %s is format %d, newer than this Trails (format %d): it is read for what this version knows and nothing is written; update Trails", ix.Root, ix.Settings.Format, doc.Format)
+	}
+	return nil
 }
 
 // maxDocBytes is the largest plain Markdown file read in place; a bigger one is a warning and is left out.

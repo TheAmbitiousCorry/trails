@@ -22,7 +22,7 @@ Everything else under `.trail/` that this version does not know is the warning `
 
 ## Front matter
 
-Every file starts with a `---` block of YAML. A key the parser does not know is an error (`unknown_key`), never ignored text. `tier`, `tier_before_stale`, `updated_at`, `superseded_by`, `replaced_by` and `promoted_by` are computed and an error to write (`computed_key`).
+Every file starts with a `---` block of YAML. A key the parser does not know is an error (`unknown_key`), never ignored text, within the format this version reads (see Format below). `tier`, `tier_before_stale`, `updated_at`, `superseded_by`, `replaced_by` and `promoted_by` are computed and an error to write (`computed_key`).
 
 | Key | Where | Rule |
 |---|---|---|
@@ -66,12 +66,19 @@ Links are read from both ends. For any document the index lists the links it wri
 
 A bare id is an entry and never a plan: `trails read credit-notes` does not open `plan:credit-notes`. `plan:`, `roadmap:`, `decision:` and `entry:` prefix a reference, `spec:` is accepted before a plain file's path, and each takes `#section`.
 
+## Format
+
+`.trail/settings.yml` carries `format: 1`, the version of everything under `.trail/`. A missing line, or no settings file, reads as format 1. This version reads format 1 (`doc.Format`). A checkout at a higher format is read for what this version knows, and the rest is reported as warnings instead of errors: `newer_format` at the `format:` line, and `unknown_key`, `unknown_setting`, an unknown entry kind (`bad_kind`), an unknown link relation and an unknown anchor key. An anchor whose type this version does not know is kept on the entry, marked unchecked (`Anchor.Unchecked`), reported as `unchecked_anchor`, and never counted as holding or failing; the anchors it knows work as before. Nothing is written into such a checkout (`Index.Writable` returns why; `trails export` refuses before it backs anything up), so no field a newer version wrote can be lost by an older one. Within format 1 every unknown name stays an error. Going back to format 1 re-reads every file, so the warnings turn back into errors.
+
 ## Plain Markdown in place
 
-`.trail/settings.yml` is YAML; this version reads four keys and leaves the rest alone.
+`.trail/settings.yml` is YAML. A key this version does not know is the error `unknown_setting` at format 1 and a warning at a newer format.
 
 | Key | Rule |
 |---|---|
+| `format` | a whole number above 0; see Format above; anything else is `bad_setting` |
+| `store` | `files` once the map lives in these files (written by `trails export`); any other value is `bad_setting`, and no line means the database still holds it |
+| `fan_out_cap`, `search_threshold`, `duplicate_threshold`, `paraphrase_threshold`, `open_gap_cap`, `dismiss_cap`, `coverage_limit`, `coverage_limit_max`, `coverage_window_days`, `coverage_dir_max`, `cap_<kind>_words` | the database's settings, moving here; a number each, accepted and not used yet |
 | `docs` | a list of repo-relative folders (`docs: [docs/context]`). A folder that is absolute, climbs out with `..`, holds a backslash, is a secrets path, or is `.trail` or `.git` is `bad_setting`; a missing one is `docs_missing` (warning); bad YAML is `settings_yaml`, at the line YAML names |
 | `roadmap_now_cap`, `roadmap_next_cap` | whole numbers above 0, default 3 and 8; anything else is `bad_setting` at its line |
 | `bash_gate` | `false` turns off the shell-read refusal of `trails hook bash-read`; default `true` |
@@ -88,7 +95,7 @@ A section has no `read_when` and no `covers`: nothing is added to the text. `tra
 
 Every problem has a path, a line, a rule and a severity. A broken file never stops the others loading. A file with a bad key still loads; a file with no readable front matter (`front_matter`, `yaml`) is `Broken`: the index keeps its last good parse when it has one, and its raw text otherwise.
 
-Other rules: `unclosed_fence` (plain files, warning), `settings_yaml`, `bad_setting`, `docs_missing`, `too_large`, `conflict` (git conflict markers), `secret` (private-key block, `AKIA`, `ghp_`, `xox`, `sk-` tokens, and `password|secret|token|key` set to a 16-character value with a letter, a digit and 8 distinct characters; a net, not a guarantee), `unreadable`, `outside_repo` (a symlink out of the checkout is never read) and `not_regular` (a pipe or socket is never opened), `bad_id`, `bad_kind`, `missing_key`, `bad_value`, `bad_anchor`, `bad_link`, and for plans, roadmap items and decisions `bad_status`, `bad_lane`, `bad_rank`, `over_cap`, `empty_words`, `step_no_check` and `bad_ref`. An anchor path that is absolute, climbs out with `..` or holds a backslash is `bad_anchor`. A YAML syntax error is reported at the line YAML names, which can be near the real fault.
+Other rules: `unclosed_fence` (plain files, warning), `settings_yaml`, `bad_setting`, `unknown_setting`, `newer_format` (warning), `unchecked_anchor` (warning), `docs_missing`, `too_large`, `conflict` (git conflict markers), `secret` (private-key block, `AKIA`, `ghp_`, `xox`, `sk-` tokens, and `password|secret|token|key` set to a 16-character value with a letter, a digit and 8 distinct characters; a net, not a guarantee), `unreadable`, `outside_repo` (a symlink out of the checkout is never read) and `not_regular` (a pipe or socket is never opened), `bad_id`, `bad_kind`, `missing_key`, `bad_value`, `bad_anchor`, `bad_link`, and for plans, roadmap items and decisions `bad_status`, `bad_lane`, `bad_rank`, `over_cap`, `empty_words`, `step_no_check` and `bad_ref`. An anchor path that is absolute, climbs out with `..` or holds a backslash is `bad_anchor`. A YAML syntax error is reported at the line YAML names, which can be near the real fault.
 
 ## Commands
 

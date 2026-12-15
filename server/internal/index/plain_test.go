@@ -60,7 +60,7 @@ func TestOnlyMarkdownOutsideDotAndVendorFoldersIsRead(t *testing.T) {
 	}
 }
 
-func TestBadSettingsAreProblemsAndOtherKeysAreIgnored(t *testing.T) {
+func TestBadSettingsAndUnknownKeysAreProblems(t *testing.T) {
 	cases := map[string]string{
 		"docs: [../outside]\n":      "bad_setting",
 		"docs: [/etc]\n":            "bad_setting",
@@ -71,6 +71,10 @@ func TestBadSettingsAreProblemsAndOtherKeysAreIgnored(t *testing.T) {
 		"docs: [a: b: c]\n":         "settings_yaml",
 		"docs: [nowhere]\n":         "docs_missing",
 		"store: files\nfan_out_cap: 8\ndocs: [docs/context]\n": "",
+		"format: 1\ncolour: blue\n":                            "unknown_setting",
+		"format: one\n":                                        "bad_setting",
+		"format: 0\n":                                          "bad_setting",
+		"store: sqlite\n":                                      "bad_setting",
 	}
 	for text, rule := range cases {
 		root := plainRepo(t)
