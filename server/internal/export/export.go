@@ -390,8 +390,15 @@ func replaceFile(path string, b []byte) error {
 	return os.Rename(tmp, path)
 }
 
-// backup writes a consistent copy of the database beside it. It is never deleted by anything in this program.
+// backupHook runs after the copy is written and before it is checked and renamed; tests use it to look at the partial file.
+var backupHook func(partial string)
+
+// backup writes a consistent copy of the database beside it. It is never deleted by anything in this program. The copy is written in a private folder under a name that is not a backup's, and renamed only when it is complete and has the entries it should, so a run killed half way leaves nothing that looks like a backup.
 func backup(ctx context.Context, dbPath, dir string, now time.Time, entries int) (string, error) {
+	stale, _ := filepath.Glob(filepath.Join(dir, ".backup-*"))
+	for _, s := range stale {
+		os.RemoveAll(s)
+	}
 	base := "trail.db.pre-files-" + now.UTC().Format("20060102T150405Z")
 	dst := filepath.Join(dir, base)
 	for n := 2; ; n++ {
@@ -400,26 +407,41 @@ func backup(ctx context.Context, dbPath, dir string, now time.Time, entries int)
 		}
 		dst = filepath.Join(dir, fmt.Sprintf("%s-%d", base, n))
 	}
+	work, err := os.MkdirTemp(dir, ".backup-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(work)
+	if err := os.Chmod(work, 0o700); err != nil {
+		return "", err
+	}
+	part := filepath.Join(work, "trail.db")
 	db, err := openReadOnly(dbPath)
 	if err != nil {
 		return "", err
 	}
 	defer db.Close()
-	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", dst); err != nil {
-		os.Remove(dst)
+	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", part); err != nil {
 		return "", err
 	}
-	if err := os.Chmod(dst, 0o600); err != nil {
+	if err := os.Chmod(part, 0o600); err != nil {
 		return "", err
 	}
-	cp, err := openReadOnly(dst)
+	if backupHook != nil {
+		backupHook(part)
+	}
+	cp, err := openReadOnly(part)
 	if err != nil {
 		return "", err
 	}
-	defer cp.Close()
 	var n int
-	if err := cp.QueryRowContext(ctx, `SELECT COUNT(*) FROM entries`).Scan(&n); err != nil || n != entries {
+	err = cp.QueryRowContext(ctx, `SELECT COUNT(*) FROM entries`).Scan(&n)
+	cp.Close()
+	if err != nil || n != entries {
 		return "", fmt.Errorf("the backup holds %d entries, the database %d", n, entries)
+	}
+	if err := os.Rename(part, dst); err != nil {
+		return "", err
 	}
 	return dst, nil
 }

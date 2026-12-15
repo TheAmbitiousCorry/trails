@@ -47,3 +47,49 @@ func TestADatabaseNewerThanTheBinaryIsRefused(t *testing.T) {
 		t.Fatal("wrote files")
 	}
 }
+
+// A run killed while the backup is written must not leave a file that looks like a backup, and the copy is never readable by others while it is written.
+func TestBackupIsNotUnderItsFinalNameUntilComplete(t *testing.T) {
+	f := newFixture(t)
+	f.add(ent{id: "one", kind: "summary", tier: "provisional"})
+	var seen int
+	backupHook = func(partial string) {
+		seen++
+		if g, _ := filepath.Glob(filepath.Join(f.home, f.id, "trail.db.pre-files-*")); len(g) != 0 {
+			t.Errorf("a file with the backup's name exists while it is being written: %v", g)
+		}
+		fi, err := os.Stat(partial)
+		if err != nil {
+			t.Errorf("partial copy: %v", err)
+		} else if fi.Mode().Perm()&0o077 != 0 {
+			t.Errorf("the partial copy is %v: readable by others", fi.Mode().Perm())
+		}
+		if di, err := os.Stat(filepath.Dir(partial)); err != nil || di.Mode().Perm()&0o077 != 0 {
+			t.Errorf("the folder holding the partial copy is open to others: %v %v", di, err)
+		}
+	}
+	t.Cleanup(func() { backupHook = nil })
+	rep := run(t, f, true)
+	if seen != 1 || rep.Backup == "" {
+		t.Fatalf("hook ran %d times, backup %q", seen, rep.Backup)
+	}
+	if fi, err := os.Stat(rep.Backup); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("backup %v %v", fi, err)
+	}
+	if g, _ := filepath.Glob(filepath.Join(f.home, f.id, ".backup-*")); len(g) != 0 {
+		t.Fatalf("left %v", g)
+	}
+}
+
+// A folder a killed run left behind is cleared by the next run.
+func TestAStaleBackupFolderIsCleared(t *testing.T) {
+	f := newFixture(t)
+	f.add(ent{id: "one", kind: "summary", tier: "provisional"})
+	stale := filepath.Join(f.home, f.id, ".backup-dead")
+	os.MkdirAll(stale, 0o700)
+	os.WriteFile(filepath.Join(stale, "trail.db"), []byte("partial"), 0o600)
+	run(t, f, true)
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatal("stale folder kept")
+	}
+}
