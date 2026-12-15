@@ -16,7 +16,9 @@ Four kinds of text are read as files and need no server: entries, plans, roadmap
 .trail/decisions/<id>.md  one decision
 ```
 
-The id is the file stem, 1 to 80 characters of `a-z`, `0-9` and `-`. Files starting with `.` or not ending in `.md` are skipped, and so is anything under `.trail/spec/`. A plan and a roadmap item may share a stem (`plan:credit-notes`, `roadmap:credit-notes`): a reference names its kind, and a bare id is an entry.
+The id is the file stem, 1 to 80 characters of `a-z`, `0-9` and `-`. A temporary `.<name>.tmp` file is skipped anywhere under `.trail/`.
+
+Everything else under `.trail/` that this version does not know is the warning `unknown_file`, one per file or folder, so a document in a misspelt folder is never skipped without a word. Known at the top are the files `id`, `map.md`, `settings.yml`, `index.md`, `README.md`, `.gitattributes`, `.gitignore`, `.journal` and `exports.jsonl`, and the folders `entries`, `plans`, `roadmap`, `decisions`, `confirm`, `comments` and `history`; inside a document folder only `<id>.md` files. The warning names the known one a name resembles (the same name in another case, a singular or plural, another extension, or at most two letters apart): `.trail/plan/` says `did you mean plans/?`, `settings.yaml` says `did you mean settings.yml?`, and `.trail/spec/` says the spec kind was removed and specs are plain files in a `docs:` folder. A plan and a roadmap item may share a stem (`plan:credit-notes`, `roadmap:credit-notes`): a reference names its kind, and a bare id is an entry.
 
 ## Front matter
 

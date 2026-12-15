@@ -34,6 +34,7 @@ type Index struct {
 	Settings Settings
 	files    map[string]*file
 	settings []doc.Problem // problems of .trail/settings.yml, from the last Refresh
+	layout   []doc.Problem // unknown files and folders under .trail/, from the last Refresh
 	cache    *view         // links and states across files, dropped when a refresh changes anything
 	only     bool          // see Only
 	needles  [][]byte      // Only: a file holding one of these may name the path
@@ -162,6 +163,9 @@ func (ix *Index) Refresh() (int, error) {
 	}
 	st, sp := LoadSettings(ix.Root)
 	ix.Settings, ix.settings = st, sp
+	if !ix.only {
+		ix.layout = layoutProblems(ix.Root)
+	}
 	for _, dir := range st.Docs {
 		n, err := ix.refreshDocs(dir, realRoot, seen)
 		changed += n
@@ -321,7 +325,7 @@ func (ix *Index) Docs() []*doc.Doc {
 
 // Problems returns every problem in every file, plus the references that point at no entry, sorted by path and line.
 func (ix *Index) Problems() []doc.Problem {
-	out := append([]doc.Problem(nil), ix.settings...)
+	out := append(append([]doc.Problem(nil), ix.settings...), ix.layout...)
 	entries := map[string]bool{}
 	for _, f := range ix.files {
 		out = append(out, f.problems...)
