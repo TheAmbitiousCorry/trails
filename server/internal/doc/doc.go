@@ -81,12 +81,24 @@ type Doc struct {
 	Anchors  []Anchor
 	Links    map[string][]string
 	Dormant  bool
-	LinkLine int    // file line of the links: key, 0 when absent
-	Body     string // entry text after the front matter
-	Sections []Section
-	Broken   bool
-	Raw      string
-	Hash     string // sha256 of the file bytes
+	LinkLine int            // file line of the links: key, 0 when absent
+	KeyLine  map[string]int // file line of each front matter key
+
+	Status    string // plan: live, waiting, finished or replaced
+	Lane      string // roadmap: now, next or later
+	Rank      int    // roadmap: order inside the lane
+	Outcome   string // roadmap
+	Why       string // roadmap
+	DecidedBy string // decision, and an exported entry
+	DecidedAt string // as DecidedBy
+	Words     string // decision: the owner's exact text
+	Refs      []Ref  // every typed link the file writes
+	Steps     []Step // plan: its task lines
+	Body      string // entry text after the front matter
+	Sections  []Section
+	Broken    bool
+	Raw       string
+	Hash      string // sha256 of the file bytes
 }
 
 var (
@@ -94,7 +106,7 @@ var (
 	headingRe  = regexp.MustCompile(`^ {0,3}(#{1,3})[ \t]+(\S.*?)(?:[ \t]+#+)?[ \t]*$`)
 	slugStrip  = regexp.MustCompile(`[^\p{L}\p{N}\p{M}]+`)
 	rangeRe    = regexp.MustCompile(`^(.+):(\d+)-(\d+)$`)
-	computed   = map[string]bool{"tier": true, "tier_before_stale": true, "updated_at": true, "superseded_by": true, "promoted_by": true}
+	computed   = map[string]bool{"tier": true, "tier_before_stale": true, "updated_at": true, "superseded_by": true, "promoted_by": true, "replaced_by": true}
 	linkRels   = map[string]bool{"requires": true, "see_also": true, "supersedes": true, "conflicts_with": true}
 	anchorType = map[string]bool{"file": true, "range": true, "dir": true, "commit": true, "url": true, "transcript": true}
 	anchorAux  = map[string]bool{"hash": true, "fetched": true, "produced_by": true}
@@ -170,6 +182,15 @@ func Parse(path_ string, src []byte) (*Doc, []Problem) {
 		return d, p.ps
 	}
 	d.Body = strings.TrimSpace(strings.Join(lines[end+1:], "\n"))
+	if _, typed := kindKeys[d.Dir]; typed {
+		if d.Dir == "plan" {
+			p.steps(lines[end+1:], end+2)
+		}
+		if sp, ps := Split(path_, src); sp != nil {
+			d.Sections = sp.Sections
+			p.ps = append(p.ps, ps...)
+		}
+	}
 	return d, p.ps
 }
 
@@ -241,11 +262,15 @@ func (p *parser) strList(n *yaml.Node, key string) []string {
 func (p *parser) frontMatter(m *yaml.Node) {
 	d := p.d
 	seen := map[string]bool{}
-	allowed := map[string]bool{"kind": true, "sign": true, "title": true, "read_when": true, "created": true}
+	allowed := map[string]bool{"kind": true, "title": true, "read_when": true, "created": true}
+	d.KeyLine = map[string]int{}
 	if d.Dir == "entries" {
-		for _, k := range []string{"tags", "aliases", "anchors", "links", "dormant", "decided_by", "decided_at", "distinct_reason"} {
+		for _, k := range []string{"sign", "tags", "aliases", "anchors", "links", "dormant", "decided_by", "decided_at", "distinct_reason"} {
 			allowed[k] = true
 		}
+	}
+	for _, k := range kindKeys[d.Dir] {
+		allowed[k] = true
 	}
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		k, v := m.Content[i], m.Content[i+1]
@@ -254,12 +279,16 @@ func (p *parser) frontMatter(m *yaml.Node) {
 			continue
 		}
 		seen[k.Value] = true
+		d.KeyLine[k.Value] = ln(k)
 		switch {
 		case computed[k.Value]:
 			p.add(ln(k), "computed_key", Error, "%q is computed by Trails and cannot be written in a file: delete the line", k.Value)
 			continue
 		case !allowed[k.Value]:
 			p.add(ln(k), "unknown_key", Error, "unknown front matter key %q for a file in %s/", k.Value, d.Dir)
+			continue
+		}
+		if _, typed := kindKeys[d.Dir]; typed && (p.kindKey(k, v) || p.refKey(k, v)) {
 			continue
 		}
 		switch k.Value {
@@ -280,6 +309,10 @@ func (p *parser) frontMatter(m *yaml.Node) {
 			d.Tags = p.strList(v, "tags")
 		case "aliases":
 			d.Aliases = p.strList(v, "aliases")
+		case "decided_by":
+			d.DecidedBy = p.str(v, "decided_by")
+		case "decided_at":
+			d.DecidedAt = p.str(v, "decided_at")
 		case "dormant":
 			switch b := p.str(v, "dormant"); b {
 			case "true", "false":
@@ -293,7 +326,11 @@ func (p *parser) frontMatter(m *yaml.Node) {
 			p.links(v)
 		}
 	}
-	for _, k := range []string{"kind", "sign", "title", "read_when"} {
+	required := []string{"kind", "sign", "title", "read_when"}
+	if r, ok := kindRequired[d.Dir]; ok {
+		required = r
+	}
+	for _, k := range required {
 		if !seen[k] {
 			p.add(1, "missing_key", Error, "front matter lacks %q", k)
 		}
@@ -318,8 +355,13 @@ func (p *parser) checkKind(m *yaml.Node) {
 			line = ln(m.Content[i])
 		}
 	}
-	switch d.Dir {
-	case "entries":
+	if want, ok := dirKinds[d.Dir]; ok {
+		if d.Kind != want {
+			p.add(line, "bad_kind", Error, "kind %q does not belong in %s/: files there are kind %s", d.Kind, d.Dir, want)
+		}
+		return
+	}
+	if d.Dir == "entries" {
 		for _, k := range EntryKinds {
 			if d.Kind == k {
 				return

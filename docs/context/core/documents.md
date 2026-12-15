@@ -5,19 +5,22 @@ last-verified: 2026-12-15
 
 # Documents
 
-Two kinds of text are read as files and need no server: entries, Markdown with front matter under `.trail/entries/`, and plain Markdown in the folders `.trail/settings.yml` lists (`docs: [docs/context]`), which is how specs are read. The read-only commands `trails check`, `outline`, `read`, `search` and `look` cover both. The server does not read either yet; see [storage](./storage.md) for the database that still holds entries. A spec has no format of its own and nothing is ever written to it: the section trial failed its bar, so specs stay plain files. Plans, roadmap items and decisions have no format yet.
+Four kinds of text are read as files and need no server: entries, plans, roadmap items and decisions, Markdown with front matter under `.trail/entries/`, `plan/`, `roadmap/` and `decisions/`, and plain Markdown in the folders `.trail/settings.yml` lists (`docs: [docs/context]`), which is how specs are read. The read-only commands `trails check`, `outline`, `read`, `search` and `look` cover both. The server does not read either yet; see [storage](./storage.md) for the database that still holds entries. A spec has no format of its own and nothing is ever written to it: the section trial failed its bar, so specs stay plain files. Plans, roadmap items and decisions are read by the same commands; their format is under Plans, roadmap items and decisions below. The server does not read them yet.
 
 ## Layout
 
 ```
 .trail/entries/<id>.md    one entry: summary, procedure, example, render or reference
+.trail/plan/<id>.md       one plan
+.trail/roadmap/<id>.md    one roadmap item
+.trail/decisions/<id>.md  one decision
 ```
 
-The id is the file stem, 1 to 80 characters of `a-z`, `0-9` and `-`. Files starting with `.` or not ending in `.md` are skipped, and so is anything under `.trail/spec/`. Files in `.trail/plan/`, `.trail/roadmap/` and `.trail/decisions/` get one warning (`deferred_kind`) and are not parsed.
+The id is the file stem, 1 to 80 characters of `a-z`, `0-9` and `-`. Files starting with `.` or not ending in `.md` are skipped, and so is anything under `.trail/spec/`. A plan and a roadmap item may share a stem (`plan:credit-notes`, `roadmap:credit-notes`): a reference names its kind, and a bare id is an entry.
 
 ## Front matter
 
-Every file starts with a `---` block of YAML. A key the parser does not know is an error (`unknown_key`), never ignored text. `tier`, `tier_before_stale`, `updated_at`, `superseded_by` and `promoted_by` are computed and an error to write (`computed_key`).
+Every file starts with a `---` block of YAML. A key the parser does not know is an error (`unknown_key`), never ignored text. `tier`, `tier_before_stale`, `updated_at`, `superseded_by`, `replaced_by` and `promoted_by` are computed and an error to write (`computed_key`).
 
 | Key | Where | Rule |
 |---|---|---|
@@ -28,6 +31,23 @@ Every file starts with a `---` block of YAML. A key the parser does not know is 
 | `anchors` | entries | a list of one-type mappings: `file`, `range` (`path:first-last`), `dir`, `commit`, `url`, `transcript`; with `hash`, `fetched`, and on render entries `produced_by`. Paths under `.env*` and `.secrets/` are refused |
 | `links` | entries | `requires`, `see_also`, `supersedes`, `conflicts_with`, each a list of entry ids; an id naming no entry is `dangling_ref` |
 | `dormant`, `decided_by`, `decided_at`, `distinct_reason` | entries | carried over from the database |
+
+## Plans, roadmap items and decisions
+
+Each is front matter and a plain Markdown body. The body is cut at its `##` and `###` headings like a plain file, so `trails read plan:credit-notes#steps` works. `kind` must match the folder (`bad_kind` otherwise). `created` is allowed on all three.
+
+| Folder | Required keys | Other keys |
+|---|---|---|
+| `plan/` | `kind: plan`, `title`, `read_when`, `status` | `created`, `replaces`, `roadmap`, `changes` |
+| `roadmap/` | `kind: roadmap`, `title`, `lane`, `rank`, `outcome`, `why` | `created`, `read_when`, `plan` |
+| `decisions/` | `kind: decision`, `title`, `read_when`, `decided_by`, `decided_at`, `words` | `created`, `sign`, `changes`, `supersedes` |
+
+- `status` is `live`, `waiting`, `finished` or `replaced` (`bad_status`). A plan has no `sign`.
+- `lane` is `now`, `next` or `later` (`bad_lane`); `rank` is a whole number above 0, lower first, gaps of 10 by convention (`bad_rank`). `outcome` is one line of at most 200 characters and `why` one line of at most 300 (`over_cap`; two lines are `bad_value`). The body is optional notes.
+- `decided_at` is `YYYY-MM-DD`. `words` is the owner's exact text, usually a YAML block scalar, and blank text is `empty_words`; `decided_by` is one line.
+- A plan's steps are its task lines, `- [ ] text` or `- [x] text` at the start of a line outside a code fence, each followed by an indented `check:` line saying how to tell it is done. A step with no `check:` text is `step_no_check`, at the task line. Parsed steps keep their line, tick and check.
+
+A link is `plan:id`, `roadmap:id`, `decision:id`, `entry:id` (or a bare id), `spec:<path of a file in a docs folder>`, or `code:<repo path>`; the first four and `spec:` take `#section`. A directory is written with its slash, `code:server/billing/`, and a YAML item with a colon in it needs no quotes unless it starts a flow mapping. Keys that hold links: `replaces` (a list of plans), `roadmap` (one roadmap item, on a plan), `plan` (one plan, on a roadmap item), `changes` (a list of any kind), `supersedes` (a list of decisions). A link of the wrong kind for its key, a malformed id, an absolute or climbing `code:` path, or one under `.env*` or `.secrets/` is `bad_ref`; a key that wants a list and gets one value, or the reverse, is `bad_value`. `replaced_by` and `superseded_by` are never typed: a plan names the plans it replaces and the replaced plan's `replaced_by` is derived from that. A typed `replaced_by` is `computed_key`.
 
 ## Plain Markdown in place
 
@@ -50,7 +70,7 @@ A section has no `read_when` and no `covers`: nothing is added to the text. `tra
 
 Every problem has a path, a line, a rule and a severity. A broken file never stops the others loading. A file with a bad key still loads; a file with no readable front matter (`front_matter`, `yaml`) is `Broken`: the index keeps its last good parse when it has one, and its raw text otherwise.
 
-Other rules: `unclosed_fence` (plain files, warning), `settings_yaml`, `bad_setting`, `docs_missing`, `too_large`, `conflict` (git conflict markers), `secret` (private-key block, `AKIA`, `ghp_`, `xox`, `sk-` tokens, and `password|secret|token|key` set to a 16-character value with a letter, a digit and 8 distinct characters; a net, not a guarantee), `unreadable`, `outside_repo` (a symlink out of the checkout is never read) and `not_regular` (a pipe or socket is never opened), `bad_id`, `bad_kind`, `missing_key`, `bad_value`, `bad_anchor`, `bad_link`. An anchor path that is absolute, climbs out with `..` or holds a backslash is `bad_anchor`. A YAML syntax error is reported at the line YAML names, which can be near the real fault.
+Other rules: `unclosed_fence` (plain files, warning), `settings_yaml`, `bad_setting`, `docs_missing`, `too_large`, `conflict` (git conflict markers), `secret` (private-key block, `AKIA`, `ghp_`, `xox`, `sk-` tokens, and `password|secret|token|key` set to a 16-character value with a letter, a digit and 8 distinct characters; a net, not a guarantee), `unreadable`, `outside_repo` (a symlink out of the checkout is never read) and `not_regular` (a pipe or socket is never opened), `bad_id`, `bad_kind`, `missing_key`, `bad_value`, `bad_anchor`, `bad_link`, and for plans, roadmap items and decisions `bad_status`, `bad_lane`, `bad_rank`, `over_cap`, `empty_words`, `step_no_check` and `bad_ref`. An anchor path that is absolute, climbs out with `..` or holds a backslash is `bad_anchor`. A YAML syntax error is reported at the line YAML names, which can be near the real fault.
 
 ## Commands
 
