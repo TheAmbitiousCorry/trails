@@ -94,7 +94,7 @@ func Split(path_ string, src []byte) (*Doc, []Problem) {
 			line = first + 1
 		}
 		t := trim(first, end)
-		s := Section{Level: 1, Heading: heading, Line: line, Body: b, Text: t, Full: t, Words: len(strings.Fields(b))}
+		s := Section{Level: 1, Heading: heading, Line: line, Body: b, Text: t, Full: t, Words: countWords(b)}
 		s.ID = id(heading, "intro")
 		d.Sections = append(d.Sections, s)
 	}
@@ -105,7 +105,7 @@ func Split(path_ string, src []byte) (*Doc, []Problem) {
 		}
 		b := body(h.at+1, next)
 		t := trim(h.at, next)
-		s := Section{Level: h.level, Heading: h.text, Line: h.at + 1, Body: b, Text: t, Full: t, Words: len(strings.Fields(b))}
+		s := Section{Level: h.level, Heading: h.text, Line: h.at + 1, Body: b, Text: t, Full: t, Words: countWords(b)}
 		s.ID = id(h.text, "section")
 		if h.level == 2 {
 			// the subsections under it, up to the next `##`
@@ -119,7 +119,7 @@ func Split(path_ string, src []byte) (*Doc, []Problem) {
 			}
 			if kids > 0 {
 				whole := trim(h.at, stop)
-				if len(strings.Fields(whole)) <= SectionWordCap {
+				if countWords(whole) <= SectionWordCap {
 					s.Full = whole
 				} else {
 					s.Cut = kids
@@ -129,4 +129,17 @@ func Split(path_ string, src []byte) (*Doc, []Problem) {
 		d.Sections = append(d.Sections, s)
 	}
 	return d, ps
+}
+
+// countWords counts the whitespace-separated words of s without building them.
+func countWords(s string) int {
+	n, in := 0, false
+	for i := 0; i < len(s); i++ {
+		sp := s[i] == ' ' || s[i] == '\n' || s[i] == '\t' || s[i] == '\r' || s[i] == '\v' || s[i] == '\f'
+		if !sp && !in {
+			n++
+		}
+		in = !sp
+	}
+	return n
 }

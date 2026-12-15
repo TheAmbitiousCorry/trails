@@ -511,6 +511,9 @@ func ScanHeadings(lines []string) (heads []Heading, fenceAt, commentAt int) {
 		if open != 0 {
 			continue
 		}
+		if !strings.HasPrefix(strings.TrimLeft(l, " "), "#") {
+			continue
+		}
 		if m := headingRe.FindStringSubmatch(l); m != nil {
 			heads = append(heads, Heading{i, len(m[1]), m[2]})
 		}

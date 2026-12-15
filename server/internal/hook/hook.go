@@ -1,0 +1,298 @@
+// Package hook is what `trails hook <event>` does for Claude Code: a notice for a subagent, and a refusal, once, that carries the text of the written rules naming the file an agent is about to read. It reads the checkout's files and needs no server. Nothing here prints on failure: a hook that cannot decide lets the call through.
+package hook
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/TheAmbitiousCorry/trails/internal/index"
+)
+
+// Env is what a hook reads from its surroundings.
+type Env struct {
+	Home       string // TRAILS_HOME, else $HOME/.trail: where per-agent gate state is kept
+	ProjectDir string // CLAUDE_PROJECT_DIR
+	Cwd        string // the process's working directory
+	GateOff    bool   // TRAILS_GATE=off
+}
+
+// NoticeMax is the most characters of the subagent notice.
+const NoticeMax = 600
+
+// ReasonWords is the most words of rule text a refusal carries.
+const ReasonWords = 1200
+
+type input struct {
+	SessionID string         `json:"session_id"`
+	AgentID   string         `json:"agent_id"`
+	Cwd       string         `json:"cwd"`
+	ToolName  string         `json:"tool_name"`
+	ToolInput map[string]any `json:"tool_input"`
+}
+
+func (in input) str(key string) string {
+	s, _ := in.ToolInput[key].(string)
+	return s
+}
+
+// Run handles one hook event (subagent-start, pre-read or bash-read) with the JSON Claude Code sent on stdin. It returns the JSON to print, empty to print nothing. An error means the hook could not read its input or does not know the event; the caller prints nothing and lets the call through.
+func Run(event string, stdin []byte, env Env) (string, error) {
+	switch event {
+	case "subagent-start", "pre-read", "bash-read":
+	default:
+		return "", fmt.Errorf("unknown hook event %q: want subagent-start, pre-read or bash-read", event)
+	}
+	var in input
+	if err := json.Unmarshal(stdin, &in); err != nil {
+		return "", fmt.Errorf("hook input is not JSON: %w", err)
+	}
+	root, project := findRoot(in, env)
+	if root == "" {
+		return "", nil
+	}
+	st, _ := index.LoadSettings(root)
+	if event == "subagent-start" {
+		if len(st.Docs) == 0 && !hasEntries(root) {
+			return "", nil
+		}
+		return encode(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "SubagentStart", "additionalContext": Notice(st.Docs)}}), nil
+	}
+	if env.GateOff || (event == "bash-read" && !st.BashGate) {
+		return "", nil
+	}
+	cwd := in.Cwd
+	if cwd == "" {
+		cwd = env.Cwd
+	}
+	if cwd == "" {
+		cwd = root
+	}
+	var paths []string
+	if event == "pre-read" {
+		p := in.str("file_path")
+		if p == "" {
+			p = in.str("path")
+		}
+		if p != "" {
+			paths = []string{p}
+		}
+	} else {
+		if ops, ok := ReadOperands(in.str("command")); ok {
+			paths = ops
+		}
+	}
+	if len(paths) > 3 {
+		paths = paths[:3]
+	}
+	var rels []string
+	for _, p := range paths {
+		if rel := coveredCandidate(root, cwd, p, st.Docs); rel != "" {
+			rels = append(rels, rel)
+		}
+	}
+	if len(rels) == 0 {
+		return "", nil
+	}
+	ix := index.New(root)
+	if _, err := ix.Refresh(); err != nil {
+		return "", nil
+	}
+	cands := candidates(ix, rels)
+	if len(cands) == 0 {
+		return "", nil
+	}
+	agent := in.AgentID
+	if agent == "" {
+		agent = "session-" + in.SessionID
+	}
+	g, err := newGate(env.Home, project, agent)
+	if err != nil {
+		return "", nil
+	}
+	var docs []string
+	seen := map[string]bool{}
+	for _, c := range cands {
+		if !seen[c.doc] {
+			seen[c.doc] = true
+			docs = append(docs, c.doc)
+		}
+	}
+	mine := g.take(docs)
+	if len(mine) == 0 {
+		return "", nil
+	}
+	keep := map[string]bool{}
+	for _, d := range mine {
+		keep[d] = true
+	}
+	var use []candidate
+	for _, c := range cands {
+		if keep[c.doc] {
+			use = append(use, c)
+		}
+	}
+	return encode(map[string]any{"hookSpecificOutput": map[string]any{
+		"hookEventName":            "PreToolUse",
+		"permissionDecision":       "deny",
+		"permissionDecisionReason": reason(use),
+	}}), nil
+}
+
+func encode(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// findRoot returns the nearest directory at or above the project directory (else the payload's cwd, else the process's) that holds .trail/id, and the id in it.
+func findRoot(in input, env Env) (string, string) {
+	start := env.ProjectDir
+	if start == "" {
+		start = in.Cwd
+	}
+	if start == "" {
+		start = env.Cwd
+	}
+	if start == "" {
+		return "", ""
+	}
+	dir, err := filepath.Abs(start)
+	if err != nil {
+		return "", ""
+	}
+	for {
+		if b, err := os.ReadFile(filepath.Join(dir, ".trail", "id")); err == nil {
+			return dir, strings.TrimSpace(string(b))
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", ""
+		}
+		dir = parent
+	}
+}
+
+func hasEntries(root string) bool {
+	ents, err := os.ReadDir(filepath.Join(root, ".trail", "entries"))
+	if err != nil {
+		return false
+	}
+	for _, e := range ents {
+		if strings.HasSuffix(e.Name(), ".md") && !strings.HasPrefix(e.Name(), ".") {
+			return true
+		}
+	}
+	return false
+}
+
+// Notice is what a subagent is told when it starts: that the repo has written rules, and the three commands. It is at most NoticeMax characters; folders are named while they fit.
+func Notice(folders []string) string {
+	const tail = ". Before you answer from memory or open files at random: `trails search <words>` finds the section, and says so in one line when nothing matches, so stop there; `trails read <path>#<heading>` prints it; `trails look --path <code file>` lists the sections and notes that name that file. They need no server, and the files stay readable with Read and grep."
+	for n := min(len(folders), 3); n >= 0; n-- {
+		where := "written rules"
+		if n > 0 {
+			where += " (" + strings.Join(folders[:n], ", ") + ")"
+		}
+		if t := "This repo keeps " + where + tail; len(t) <= NoticeMax {
+			return t
+		}
+	}
+	return "This repo keeps written rules" + tail
+}
+
+// coveredCandidate returns the checkout-relative path of an operand worth looking up: an existing regular file inside the checkout that is not under .trail/ or a docs folder, so a plain read of a spec is never turned back. It returns "" for anything else.
+func coveredCandidate(root, cwd, p string, docs []string) string {
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(cwd, p)
+	}
+	rel, err := filepath.Rel(root, filepath.Clean(p))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	rel = filepath.ToSlash(rel)
+	if rel == ".trail" || strings.HasPrefix(rel, ".trail/") {
+		return ""
+	}
+	for _, d := range docs {
+		if rel == d || strings.HasPrefix(rel, d+"/") {
+			return ""
+		}
+	}
+	if fi, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	return rel
+}
+
+type candidate struct {
+	doc  string // the document: a plain file's path, or an entry id
+	ref  string
+	text string
+}
+
+// candidates are the entries anchored on the files and the sections that name them by their whole path, in file order. A section that only names the folder is for `trails look`, not for a refusal.
+func candidates(ix *index.Index, rels []string) []candidate {
+	var out []candidate
+	seen := map[string]bool{}
+	for _, rel := range rels {
+		h := ix.LookPath(rel)
+		for _, d := range h.Entries {
+			if !seen[d.ID] {
+				seen[d.ID] = true
+				out = append(out, candidate{d.ID, d.ID, d.Title + "\n\n" + d.Body})
+			}
+		}
+		for _, sh := range h.Sections {
+			ref := sh.Doc.ID + "#" + sh.Section.ID
+			if sh.Via != rel || seen[ref] {
+				continue
+			}
+			seen[ref] = true
+			out = append(out, candidate{sh.Doc.ID, ref, sh.Section.Full})
+		}
+	}
+	return out
+}
+
+// reason is the refusal: the text of each rule that names the file, 1,200 words in all, then the command that prints each in full.
+func reason(cs []candidate) string {
+	var b strings.Builder
+	b.WriteString("Trails: this repo's written rules name this file. Their text is below; read it, then run your command again if you still need the file.\n")
+	left := ReasonWords
+	var cut []string
+	for _, c := range cs {
+		fmt.Fprintf(&b, "\n[%s]\n", c.ref)
+		words := strings.Fields(c.text)
+		if left <= 0 {
+			cut = append(cut, c.ref)
+			b.WriteString("(not shown: over the limit)\n")
+			continue
+		}
+		if len(words) <= left {
+			b.WriteString(c.text + "\n")
+			left -= len(words)
+			continue
+		}
+		// cut at a word, keeping the line breaks of what is shown
+		shown, n := 0, 0
+		for shown < len(c.text) && n < left {
+			for shown < len(c.text) && strings.ContainsRune(" \t\r\n", rune(c.text[shown])) {
+				shown++
+			}
+			for shown < len(c.text) && !strings.ContainsRune(" \t\r\n", rune(c.text[shown])) {
+				shown++
+			}
+			n++
+		}
+		b.WriteString(c.text[:shown] + "\n... (cut at 1,200 words)\n")
+		cut = append(cut, c.ref)
+		left = 0
+	}
+	b.WriteString("\n")
+	for _, c := range cs {
+		fmt.Fprintf(&b, "Run: trails read %s\n", c.ref)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}

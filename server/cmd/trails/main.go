@@ -55,8 +55,10 @@ func main() {
 			os.Exit(runSearch(args, os.Stdout, os.Stderr))
 		case "look":
 			os.Exit(runLook(args, os.Stdout, os.Stderr))
+		case "hook":
+			os.Exit(runHook(args, os.Stdin, os.Stdout, os.Stderr))
 		default:
-			fmt.Fprintf(os.Stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read, search or look\n", cmd)
+			fmt.Fprintf(os.Stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read, search, look or hook\n", cmd)
 			os.Exit(2)
 		}
 	}
@@ -75,6 +77,7 @@ const usage = `usage: trails <command> [flags]
   read      print one section (id#section) or one document
   search    the best matching sections for some words (--in <spec>)
   look      list the documents, or --path <file> to see what names that file
+  hook      a Claude Code hook (subagent-start, pre-read, bash-read), payload on stdin; no server needed
 
 Flags go after the command; each command takes --help.
 `
