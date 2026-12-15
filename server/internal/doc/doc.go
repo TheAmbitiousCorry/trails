@@ -93,7 +93,7 @@ type Doc struct {
 var (
 	idRe       = regexp.MustCompile(`^[a-z0-9-]{1,80}$`)
 	keyLineRe  = regexp.MustCompile(`^([a-z][a-z_]*):(?:\s+(.*))?$`)
-	headingRe  = regexp.MustCompile(`^##\s+(\S.*?)\s*#*\s*$`)
+	headingRe  = regexp.MustCompile(`^##\s+(\S.*?)(?:\s+#+)?\s*$`)
 	slugStrip  = regexp.MustCompile(`[^a-z0-9]+`)
 	rangeRe    = regexp.MustCompile(`^(.+):(\d+)-(\d+)$`)
 	computed   = map[string]bool{"tier": true, "tier_before_stale": true, "updated_at": true, "superseded_by": true, "promoted_by": true}
