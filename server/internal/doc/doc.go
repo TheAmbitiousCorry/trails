@@ -121,7 +121,7 @@ func (p *parser) add(line int, rule string, sev Severity, format string, a ...an
 	p.ps = append(p.ps, Problem{Path: p.d.Path, Line: line, Rule: rule, Severity: sev, Msg: fmt.Sprintf(format, a...)})
 }
 
-// Parse reads one file. path is the repo-relative path, such as .trail/spec/invoicing.md; its parent directory names the kind directory and its stem the id.
+// Parse reads one file. path is the repo-relative path, such as .trail/entries/invoicing.md; its parent directory names the kind directory and its stem the id.
 // It never fails: whatever cannot be read becomes a Problem, and a file with no usable front matter comes back Broken.
 func Parse(path_ string, src []byte) (*Doc, []Problem) {
 	stem := strings.TrimSuffix(path.Base(path_), ".md")
