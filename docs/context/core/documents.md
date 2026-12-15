@@ -32,7 +32,7 @@ Every file starts with a `---` block of YAML. A key the parser does not know is 
 
 ## Spec sections
 
-A section starts at a `##` heading outside a code fence (CommonMark fences: a closing fence is at least as long as the opening one, uses the same character and has no text after it). Right under it come `key: value` lines up to the first blank line, then the body. Body headings are `###` and `####`.
+A section starts at a `##` heading outside a code fence and outside a multi-line HTML comment (CommonMark fences: a closing fence is at least as long as the opening one, uses the same character and has no text after it). Right under it come `key: value` lines up to the first blank line, then the body. Body headings are `###` and `####`.
 
 - `read_when`: required and not empty (`section_read_when`).
 - `covers`: required, a comma-separated list of files, or directories written with a trailing `/`; present but empty is allowed, a missing line is `section_covers`.
@@ -46,7 +46,7 @@ A section over 1,200 words is a warning (`over_cap`). The section hash is the sh
 
 Every problem has a path, a line, a rule and a severity. A broken file never stops the others loading. A file with a bad key still loads; a file with no readable front matter (`front_matter`, `yaml`) is `Broken`: the index keeps its last good parse when it has one, and its raw text otherwise.
 
-Other rules: `conflict` (git conflict markers), `secret` (private-key block, `AKIA`, `ghp_`, `xox`, `sk-` tokens, and `password|secret|token|key` set to a 16-character value with a letter, a digit and 8 distinct characters; a net, not a guarantee), `unclosed_fence` (a code fence never closed hides every later heading), `unreadable`, `outside_repo` (a symlink out of the checkout is never read) and `not_regular` (a pipe or socket is never opened), `dup_field` (a section field written twice), `bad_id`, `bad_kind`, `missing_key`, `bad_value`, `bad_anchor`, `bad_link`, `bad_covers`. An anchor or covers path that is absolute, climbs out with `..` or holds a backslash is `bad_anchor` or `bad_covers`. A YAML syntax error is reported at the line YAML names, which can be near the real fault.
+Other rules: `conflict` (git conflict markers), `secret` (private-key block, `AKIA`, `ghp_`, `xox`, `sk-` tokens, and `password|secret|token|key` set to a 16-character value with a letter, a digit and 8 distinct characters; a net, not a guarantee), `unclosed_fence` (a code fence or HTML comment never closed hides every later heading), `unreadable`, `outside_repo` (a symlink out of the checkout is never read) and `not_regular` (a pipe or socket is never opened), `dup_field` (a section field written twice), `bad_id`, `bad_kind`, `missing_key`, `bad_value`, `bad_anchor`, `bad_link`, `bad_covers`. An anchor or covers path that is absolute, climbs out with `..` or holds a backslash is `bad_anchor` or `bad_covers`. A YAML syntax error is reported at the line YAML names, which can be near the real fault.
 
 ## Commands
 

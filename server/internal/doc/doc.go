@@ -500,7 +500,16 @@ func (p *parser) sections(front, lines []string, first int) {
 	var heads []raw
 	var open byte // the character of the fence we are inside, 0 outside
 	openLen, openLine := 0, 0
+	inComment, commentLine := false, 0
 	for i, l := range lines {
+		if inComment {
+			inComment = !strings.Contains(l, "-->")
+			continue
+		}
+		if open == 0 && strings.HasPrefix(strings.TrimLeft(l, " "), "<!--") && len(l)-len(strings.TrimLeft(l, " ")) <= 3 {
+			inComment, commentLine = !strings.Contains(l[strings.Index(l, "<!--")+4:], "-->"), i
+			continue
+		}
 		if ch, n, rest, ok := fence(l); ok {
 			switch {
 			case open == 0 && !(ch == '`' && strings.Contains(rest, "`")):
@@ -520,6 +529,9 @@ func (p *parser) sections(front, lines []string, first int) {
 	}
 	if open != 0 {
 		p.add(first+openLine, "unclosed_fence", Error, "code fence opened here is never closed, so every heading after it is read as code")
+	}
+	if inComment {
+		p.add(first+commentLine, "unclosed_fence", Error, "HTML comment opened here is never closed, so every heading after it is read as comment text")
 	}
 	pre := lines
 	if len(heads) > 0 {

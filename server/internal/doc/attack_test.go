@@ -193,3 +193,19 @@ func TestRoundTripTree(t *testing.T) {
 	})
 	t.Logf("round-tripped %d files, %d sections", files, secs)
 }
+
+func TestHeadingInsideAnHTMLCommentIsNotASection(t *testing.T) {
+	body := "<!--\n## Draft heading\nnot a section\n-->\n<!-- one line -->\n"
+	d, ps := Parse(".trail/spec/t.md", []byte(specHead+"## A"+secFields+body+"## B"+secFields))
+	if len(d.Sections) != 2 || len(ps) != 0 {
+		t.Fatalf("sections %d problems %v", len(d.Sections), ps)
+	}
+	if !strings.Contains(d.Sections[0].Body, "## Draft heading") {
+		t.Fatalf("the comment left section A: %q", d.Sections[0].Body)
+	}
+	// an unclosed comment runs to the end of the file, like an unclosed fence
+	d, ps = Parse(".trail/spec/t.md", []byte(specHead+"## A"+secFields+"<!--\n## B"+secFields))
+	if len(d.Sections) != 1 || rules(ps) != "unclosed_fence" {
+		t.Fatalf("sections %d problems %v", len(d.Sections), ps)
+	}
+}
