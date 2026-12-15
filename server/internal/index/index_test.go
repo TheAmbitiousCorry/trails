@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -199,3 +200,68 @@ func TestTwoThousandFiles(t *testing.T) {
 }
 
 func itoa(i int) string { return strconv.Itoa(i) }
+
+const okEntry = "---\nkind: summary\nsign: x\ntitle: T\nread_when: r\n---\nbody\n"
+
+func problemRules(ix *Index) map[string]string {
+	out := map[string]string{}
+	for _, p := range ix.Problems() {
+		out[p.Path] += p.Rule + " "
+	}
+	return out
+}
+
+func TestOneUnreadableFileDoesNotStopTheRest(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, ".trail/entries/good.md", okEntry)
+	os.Symlink("/nonexistent/gone.md", filepath.Join(root, ".trail/entries/dangling.md"))
+	write(t, root, ".trail/entries/locked.md", okEntry)
+	os.Chmod(filepath.Join(root, ".trail/entries/locked.md"), 0)
+	ix := New(root)
+	if _, err := ix.Refresh(); err != nil {
+		t.Fatalf("one bad file stopped the refresh: %v", err)
+	}
+	if len(ix.Docs()) != 1 || ix.Docs()[0].ID != "good" {
+		t.Fatalf("docs: %d", len(ix.Docs()))
+	}
+	if r := problemRules(ix); r[".trail/entries/dangling.md"] == "" && r[".trail/entries/locked.md"] == "" {
+		t.Fatalf("no problem named the unreadable files: %v", r)
+	}
+	os.Chmod(filepath.Join(root, ".trail/entries/locked.md"), 0o644)
+	if _, err := ix.Refresh(); err != nil || len(ix.Docs()) != 2 {
+		t.Fatalf("a file made readable again was not picked up: %v %d", err, len(ix.Docs()))
+	}
+}
+
+func TestOnlyRegularFilesInsideTheRepoAreRead(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, ".trail/entries/good.md", okEntry)
+	write(t, root, "src/inside.md", okEntry)
+	os.Symlink(filepath.Join(root, "src/inside.md"), filepath.Join(root, ".trail/entries/inside.md"))
+	outside := filepath.Join(t.TempDir(), "outside.md")
+	os.WriteFile(outside, []byte(okEntry), 0o644)
+	os.Symlink(outside, filepath.Join(root, ".trail/entries/escape.md"))
+	os.MkdirAll(filepath.Join(root, ".trail/entries/dir.md"), 0o755)
+	if err := syscall.Mkfifo(filepath.Join(root, ".trail/entries/pipe.md"), 0o644); err != nil {
+		t.Skip(err)
+	}
+	done := make(chan *Index, 1)
+	go func() { done <- load(t, root) }()
+	var ix *Index
+	select {
+	case ix = <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Refresh blocked on a named pipe")
+	}
+	ids := ""
+	for _, d := range ix.Docs() {
+		ids += d.ID + " "
+	}
+	if ids != "good inside " {
+		t.Fatalf("loaded %q: a symlink out of the repo, a directory or a pipe was read", ids)
+	}
+	r := problemRules(ix)
+	if r[".trail/entries/escape.md"] != "outside_repo " || r[".trail/entries/pipe.md"] != "not_regular " {
+		t.Fatalf("problems: %v", r)
+	}
+}

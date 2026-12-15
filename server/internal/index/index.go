@@ -45,6 +45,10 @@ func New(root string) *Index {
 func (ix *Index) Refresh() (int, error) {
 	seen := map[string]bool{}
 	changed := 0
+	realRoot, err := filepath.EvalSymlinks(ix.Root)
+	if err != nil {
+		realRoot = ix.Root
+	}
 	scan := func(dir string, deferred bool) error {
 		base := filepath.Join(ix.Root, ".trail", dir)
 		ents, err := os.ReadDir(base)
@@ -65,6 +69,10 @@ func (ix *Index) Refresh() (int, error) {
 				continue
 			}
 			seen[rel] = true
+			if bad := unreadable(realRoot, rel, fi); bad != nil {
+				ix.files[rel] = &file{problems: []doc.Problem{*bad}}
+				continue
+			}
 			st := stat{fi.ModTime(), fi.Size()}
 			if old := ix.files[rel]; old != nil && old.stat == st {
 				continue
@@ -77,7 +85,19 @@ func (ix *Index) Refresh() (int, error) {
 			}
 			src, err := os.ReadFile(filepath.Join(ix.Root, filepath.FromSlash(rel)))
 			if err != nil {
-				return err
+				if os.IsNotExist(err) { // deleted between the directory listing and the read
+					delete(ix.files, rel)
+					seen[rel] = false
+					continue
+				}
+				// keep what was parsed before and report; no stat is stored, so the next refresh tries again
+				old := ix.files[rel]
+				f := &file{problems: []doc.Problem{{Path: rel, Line: 1, Rule: "unreadable", Severity: doc.Error, Msg: "cannot read the file: " + err.Error()}}}
+				if old != nil {
+					f.doc = old.doc
+				}
+				ix.files[rel] = f
+				continue
 			}
 			d, ps := doc.Parse(rel, src)
 			if d.Broken {
@@ -108,6 +128,30 @@ func (ix *Index) Refresh() (int, error) {
 		}
 	}
 	return changed, nil
+}
+
+// unreadable returns the problem for a directory entry that must not be opened: not a regular file (a pipe or socket would block the read), or a symlink that leads outside the checkout. A symlink to a regular file inside the checkout is read.
+func unreadable(realRoot, rel string, fi os.FileInfo) *doc.Problem {
+	full := filepath.Join(realRoot, filepath.FromSlash(rel))
+	mode := fi.Mode()
+	if mode&os.ModeSymlink != 0 {
+		target, err := filepath.EvalSymlinks(full)
+		if err != nil {
+			return &doc.Problem{Path: rel, Line: 1, Rule: "unreadable", Severity: doc.Error, Msg: "symbolic link that leads nowhere: " + err.Error()}
+		}
+		if r, err := filepath.Rel(realRoot, target); err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+			return &doc.Problem{Path: rel, Line: 1, Rule: "outside_repo", Severity: doc.Error, Msg: "symbolic link leads outside the repo: a map file must live in the repo"}
+		}
+		ti, err := os.Stat(target)
+		if err != nil {
+			return &doc.Problem{Path: rel, Line: 1, Rule: "unreadable", Severity: doc.Error, Msg: err.Error()}
+		}
+		mode = ti.Mode()
+	}
+	if !mode.IsRegular() {
+		return &doc.Problem{Path: rel, Line: 1, Rule: "not_regular", Severity: doc.Warning, Msg: "not a regular file, so it is not read"}
+	}
+	return nil
 }
 
 // Docs returns every loaded document, entries before specs, each by id.
