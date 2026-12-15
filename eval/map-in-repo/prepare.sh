@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Build the two arms of the section trial from a read-only MyDot checkout.
 #   prepare.sh [--scratch DIR] [--mydot DIR] [--trails BIN]
-# arm-plain:    a shallow clone at MyDot HEAD, the three specs left as they are.
-# arm-sections: the same clone, with the three specs moved to .trail/spec/ by `trails import` (stubs at the old paths).
-# Both lose project instructions and hooks. The trails binary is copied to <scratch>/bin-sections, which only the sections arm gets on its PATH.
+# arm-plain:    MyDot HEAD, the three specs left as they are.
+# arm-sections: the same tree, with the three specs moved to .trail/spec/ by `trails import` (stubs at the old paths).
+# Both lose project instructions and hooks, and both end as a new repository of one commit: no MyDot history, no remote, so the original
+# files cannot be read back from git in either arm (in the sections arm a plain `git show` would otherwise print the unsplit spec). The trails binary is copied to <scratch>/bin-sections, which only the sections arm gets on its PATH.
 # It never reads the answer key and never touches MyDot, ~/.trail or port 7777.
 set -euo pipefail
 
@@ -46,7 +47,9 @@ clone() { # arm
   )
 }
 
-commit() { # arm message
+commit() { # arm message: throw the clone's history away and start one commit
+  rm -rf "$scratch/arm-$1/.git"
+  git -C "$scratch/arm-$1" init -q -b main
   git -C "$scratch/arm-$1" add -A
   git -C "$scratch/arm-$1" -c user.name=trial -c user.email=trial@example.test -c core.hooksPath=/dev/null commit -q -m "$2"
 }

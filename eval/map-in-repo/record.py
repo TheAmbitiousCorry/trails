@@ -4,7 +4,9 @@
 usage: record.py RUN.jsonl QID ARM REP WALL_SECONDS EXIT_CODE
 
 answer        the final result text
-chars_read    the size of every tool result, in characters (all tools, Read, Grep, Glob and Bash alike)
+chars_read    the characters the agent was really given: the text of every tool result as it reached the model, all tools alike. A result the CLI cut to a preview
+              (it saves the rest to a file) counts as the preview, not as the full output
+previews      how many results were cut to a preview, and preview_declared_kb the full size each said it had
 chars_by_tool the same, per tool name
 files_searched files that Grep or Glob results name
 files_read    distinct paths: every Read file_path, plus path-like tokens (`*.md` or holding a `/`) in Bash commands; a heuristic
@@ -37,6 +39,7 @@ def main():
     uses, chars, by_tool = {}, 0, {}
     files, refs, cmds, grepped = [], [], [], []
     init, result = {}, {}
+    previews = []
     n_events = 0
     try:
         fh = open(path, encoding="utf-8", errors="replace")
@@ -86,12 +89,17 @@ def main():
             if isinstance(c, list):
                 for b in c:
                     if isinstance(b, dict) and b.get("type") == "tool_result":
-                        n = len(text_of(b.get("content")))
+                        shown = text_of(b.get("content"))
+                        n = len(shown)
+                        if shown.startswith("<persisted-output>"):
+                            m = re.search(r"Output too large \(([\d.]+)\s*(KB|MB|B)\)", shown)
+                            kb = float(m.group(1)) * {"B": 1 / 1024, "KB": 1, "MB": 1024}[m.group(2)] if m else None
+                            previews.append(kb)
                         chars += n
                         name = uses.get(b.get("tool_use_id"), ("?", {}))[0]
                         by_tool[name] = by_tool.get(name, 0) + n
                         if name in ("Grep", "Glob"):
-                            for ln in text_of(b.get("content")).splitlines():
+                            for ln in shown.splitlines():
                                 m = re.match(r"^([^\s:]+\.[A-Za-z0-9]+)(?::|$)", ln)
                                 if m and m.group(1) not in grepped:
                                     grepped.append(m.group(1))
@@ -121,6 +129,8 @@ def main():
         "turns": result.get("num_turns"),
         "chars_read": chars,
         "chars_by_tool": by_tool,
+        "previews": len(previews),
+        "preview_declared_kb": previews,
         "tool_calls": len(uses),
         "files_read": uniq,
         "files_searched": grepped,

@@ -3,25 +3,27 @@
 #
 #   run.sh trial QUESTIONS [--repeats N] [--jobs N] [--out DIR] [--arms "plain sections"] [--only QID]
 #
-# QUESTIONS is a text file, one question per line: `ID<TAB>question text`. Blank lines and lines starting with # are skipped.
+# QUESTIONS is questions.json as it is (see questions.py for the shapes it takes) or a text file, one question per line: `ID<TAB>question text`.
+# Blank lines and lines starting with # are skipped.
 # For each question, each arm and each repeat it starts one fresh headless agent (claude -p, model sonnet, project settings only,
 # strict MCP config, no session persistence, stream-json saved) in that arm's folder, with Read, Grep, Glob and Bash and no
 # write tool, inside a bubblewrap sandbox: the arm is mounted read-only, the home directory is empty except for the login
 # credentials, and the answer key, ~/.trail and the other arm are not there. At most --jobs (default 3) run at once.
-# The prompt is the question and one line per arm saying where the specs are and how to read them. It never names a file or section.
+# Both arms have the same four tools. The prompt is the question and one line per arm saying where the specs are and the commands to read them:
+# the sections arm gets search, outline and read, the plain arm grep and reading by line range. It never names a file or section.
 #
 # Output, under --out (default <scratch>/runs/<UTC time>):
-#   <q>-<arm>-r<k>.jsonl   the stream-json transcript     <q>-<arm>-r<k>.json   the record (answer, chars, files, tokens, seconds)
+#   <q>-<arm>-r<k>.jsonl   the stream-json transcript     <q>-<arm>-r<k>.json   the record (answer, characters delivered, files, tokens, seconds)
 #   records.jsonl          every record                    summary.tsv           one row per run
-# The runner records; it does not score. Exit 0 when every run finished and produced an answer, 1 otherwise.
+# The runner records; it does not score: `blind.py RUN_DIR` makes the files for the graders and `score.py` tallies their grades. Exit 0 when every run finished and produced an answer, 1 otherwise.
 # Arms are built by prepare.sh. Scratch folder: $TRIAL_SCRATCH, default ~/.cache/claude-scratch/trails-trial.
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 scratch=${TRIAL_SCRATCH:-$HOME/.cache/claude-scratch/trails-trial}
 # one equal line per arm: where the specs are and how to read them
-line_plain='The specs are in docs/context/core/. Use any file tool to read them.'
-line_sections='The specs are in .trail/spec/. Read them with `trails outline <spec>`, which lists a spec'"'"'s sections, and `trails read <spec>#<section>`, which prints one section.'
+line_plain='The specs are in docs/context/core/. Find lines with grep, and read a file by line range (Read with offset and limit, or sed -n).'
+line_sections='The specs are in .trail/spec/. Find sections with `trails search <words> [--in <spec>]`, list a spec'"'"'s sections with `trails outline <spec>`, and print one with `trails read <spec>#<section>` (a long one comes in parts).'
 
 # sandbox_args ARM fills SB (bwrap arguments) and SB_PATH. The arm folder is read-only; the home directory is empty but for the login credentials.
 sandbox_args() {
@@ -77,6 +79,7 @@ if [ "${1:-}" = selftest ]; then
       chk "no answer key or other arm" "[ ! -e \"$2/key\" ] && [ ! -e \"$2/arm-$([ $1 = plain ] && echo sections || echo plain)\" ]"
       chk "no CLAUDE.md or .claude in the arm" "[ ! -e CLAUDE.md ] && [ ! -e .claude ] && [ ! -e .mcp.json ] && [ ! -e lefthook.yml ]"
       chk "arm is read-only" "! touch probe 2>/dev/null"
+      chk "one commit and no remote, so no history of the original files" "[ \$(git rev-list --all | wc -l) = 1 ] && [ -z \"\$(git remote)\" ] && [ -z \"\$(git stash list)\" ]"
       chk "no user CLAUDE.md or settings" "[ ! -e \"$HOME/.claude/CLAUDE.md\" ] && [ ! -e \"$HOME/.claude/settings.json\" ]"
       exit $fail' _ "$arm" "$scratch" || rc=1
   done
@@ -105,7 +108,11 @@ for a in $arms; do [ -d "$scratch/arm-$a" ] || { echo "run.sh: $scratch/arm-$a i
 command -v bwrap >/dev/null || { echo "run.sh: bwrap is needed for the sandbox" >&2; exit 2; }
 [ -n "$out" ] || out=$scratch/runs/$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$out"
-cp "$qf" "$out/questions.tsv"
+case $qf in
+  *.json) python3 -I "$here/questions.py" "$qf" "$out/questions.tsv" || exit 2 ;;
+  *) cp "$qf" "$out/questions.tsv" ;;
+esac
+qf=$out/questions.tsv
 
 # canary: the real server must not be touched; a 7777 answer is only reported, the sandbox has no route to ~/.trail
 jobsfile=$out/jobs.txt
