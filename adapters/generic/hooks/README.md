@@ -16,7 +16,7 @@ Environment, set in the hook command:
 |---|---|---|
 | `TRAILS_URL` | `http://` plus `TRAILS_ADDR`, else `http://127.0.0.1:7777` | Server address. The repo is `CLAUDE_PROJECT_DIR` when set, else the payload `cwd`, else the working directory; its project id is read from the nearest `.trail/id` at or above it and sent as `project`. |
 | `TRAILS_ADDR` | `127.0.0.1:7777` | Host and port of the server, the same variable the `trails` commands read. |
-| `TRAILS_BIN` | `trails` | Binary the session-start hook runs as `serve --addr <addr>` when it autostarts. |
+| `TRAILS_BIN` | `trails` | Binary the session-start hook runs as `trails serve --addr <addr>` when it autostarts; a second `trails serve` on the same home exits 1. |
 | `TRAILS_SESSION_FIELD` | `session_id` | Dotted stdin JSON path holding the runtime session id. |
 | `TRAILS_SESSION_ENV` | unset | Name of an environment variable that holds the id; wins over the stdin field when set. |
 | `TRAILS_PATH_FIELD` | `tool_input.file_path` | Dotted stdin JSON path holding the read or edited path. |

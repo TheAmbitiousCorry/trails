@@ -338,4 +338,25 @@ printf '%s' "$projects" | grep -q idskip && fail "parent directory: node_modules
 out=$(printf '{"session_id":"rt-bare","cwd":"%s"}' "$tmp/bare" | TRAILS_CONTEXT_FORMAT=hook-json "$hooks/trails-session-start.sh")
 expect "directory with no ids" '.hookSpecificOutput.additionalContext == "Trails: this repo has no .trail/id; run trails register to put it on the trail"' "$out"
 
+# Two starts at the same moment on one home: the home lock lets one serve, and the other exits 1 before it opens anything.
+racehome=$tmp/racehome
+mkdir -p "$racehome"
+rp1=$(( port + 2 )); rp2=$(( port + 3 ))
+"$tmp/trails" serve --repo "$tmp/repo" --home "$racehome" --addr "127.0.0.1:$rp1" >"$tmp/race1.log" 2>&1 &
+ra=$!
+"$tmp/trails" serve --repo "$tmp/repo" --home "$racehome" --addr "127.0.0.1:$rp2" >"$tmp/race2.log" 2>&1 &
+rb=$!
+i=0
+while kill -0 "$ra" 2>/dev/null && kill -0 "$rb" 2>/dev/null; do
+  i=$((i + 1)); [ "$i" -lt 50 ] || { kill "$ra" "$rb" 2>/dev/null || true; fail "two starts on one home: neither exited"; }
+  sleep 0.1
+done
+if kill -0 "$ra" 2>/dev/null; then live=$ra; dead=$rb; liveport=$rp1; deadlog=$tmp/race2.log; else live=$rb; dead=$ra; liveport=$rp2; deadlog=$tmp/race1.log; fi
+rc=0; wait "$dead" || rc=$?
+[ "$rc" -eq 1 ] || { kill "$live" 2>/dev/null || true; fail "second start on one home exited $rc, want 1"; }
+grep -q "a server is starting or running" "$deadlog" || { kill "$live" 2>/dev/null || true; fail "second start on one home did not say a server runs there"; }
+curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$liveport/api/projects" || { kill "$live" 2>/dev/null || true; fail "the start that got the home is not answering"; }
+kill "$live" 2>/dev/null || true
+wait "$live" 2>/dev/null || true
+
 echo "hooks ok"
