@@ -10,6 +10,7 @@ test:
 	cd server && go test ./...
 	./scripts/check-adapters.sh
 	./scripts/test-hooks.sh
+	./scripts/test-hooks-files.sh
 	PYTHONDONTWRITEBYTECODE=1 python3 -I -m unittest discover -s eval/map-in-repo
 
 # Writes the Vue build into server/internal/web/dist, which the binary embeds; it overwrites the committed placeholder index.html.

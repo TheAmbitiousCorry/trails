@@ -19,6 +19,26 @@
             "command": "\"$CLAUDE_PROJECT_DIR/.trail/hooks/trails-pre-read.sh\""
           }
         ]
+      },
+      {
+        "matcher": "Read|Grep|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/.trail/hooks/trails-hook-pre-read.sh\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/.trail/hooks/trails-hook-bash-read.sh\"",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -58,6 +78,15 @@
           {
             "type": "command",
             "command": "TRAILS_CONTEXT_FORMAT=hook-json \"$CLAUDE_PROJECT_DIR/.trail/hooks/trails-subagent-start.sh\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/.trail/hooks/trails-hook-subagent-start.sh\"",
             "timeout": 5
           }
         ]

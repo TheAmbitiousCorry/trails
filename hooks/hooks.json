@@ -1,11 +1,13 @@
 {
-  "description": "Trails: register the session and start the server if needed, turn a native read of a mapped file back to its entry until the agent has read it, record the files a shell command reads as off-trail without denying them, signpost entries anchored to files the agent edits, and hold the turn open while gaps or those entries are unresolved, with subagents addressed by their own runtime id and held the same way",
+  "description": "Trails: answer from the files alone for a subagent (a notice at its start) and for a read of a file the written rules name (a refusal that carries their text, once), register the session and start the server if needed, turn a native read of a mapped file back to its entry until the agent has read it, record the files a shell command reads as off-trail without denying them, signpost entries anchored to files the agent edits, and hold the turn open while gaps or those entries are unresolved, with subagents addressed by their own runtime id and held the same way",
   "hooks": {
     "SessionStart": [
       { "hooks": [ { "type": "command", "command": "TRAILS_CONTEXT_FORMAT=hook-json \"${CLAUDE_PLUGIN_ROOT}/adapters/generic/hooks/trails-session-start.sh\"", "timeout": 10 } ] }
     ],
     "PreToolUse": [
-      { "matcher": "Read|Grep|Glob", "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/generic/hooks/trails-pre-read.sh\"", "timeout": 5 } ] }
+      { "matcher": "Read|Grep|Glob", "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/generic/hooks/trails-pre-read.sh\"", "timeout": 5 } ] },
+      { "matcher": "Read|Grep|Glob", "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/generic/hooks/trails-hook-pre-read.sh\"", "timeout": 5 } ] },
+      { "matcher": "Bash", "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/generic/hooks/trails-hook-bash-read.sh\"", "timeout": 5 } ] }
     ],
     "PostToolUse": [
       { "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [ { "type": "command", "command": "TRAILS_CONTEXT_FORMAT=hook-json \"${CLAUDE_PLUGIN_ROOT}/adapters/generic/hooks/trails-edited.sh\"", "timeout": 5 } ] },
@@ -15,7 +17,8 @@
       { "hooks": [ { "type": "command", "command": "TRAILS_BLOCK_FORMAT=block \"${CLAUDE_PLUGIN_ROOT}/adapters/generic/hooks/trails-stop.sh\"", "timeout": 10 } ] }
     ],
     "SubagentStart": [
-      { "hooks": [ { "type": "command", "command": "TRAILS_CONTEXT_FORMAT=hook-json \"${CLAUDE_PLUGIN_ROOT}/adapters/generic/hooks/trails-subagent-start.sh\"", "timeout": 5 } ] }
+      { "hooks": [ { "type": "command", "command": "TRAILS_CONTEXT_FORMAT=hook-json \"${CLAUDE_PLUGIN_ROOT}/adapters/generic/hooks/trails-subagent-start.sh\"", "timeout": 5 } ] },
+      { "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/generic/hooks/trails-hook-subagent-start.sh\"", "timeout": 5 } ] }
     ],
     "SubagentStop": [
       { "hooks": [ { "type": "command", "command": "TRAILS_BLOCK_FORMAT=block \"${CLAUDE_PLUGIN_ROOT}/adapters/generic/hooks/trails-stop.sh\"", "timeout": 10 } ] }
