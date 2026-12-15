@@ -12,7 +12,7 @@ import (
 	"github.com/TheAmbitiousCorry/trails/internal/index"
 )
 
-// openIndex finds the checkout (--repo, else the nearest parent of the working directory holding .trail/) and loads its files. It never contacts a server.
+// openIndex finds the checkout (--repo, else the nearest parent of the working directory holding .trail/id) and loads its files. It never contacts a server.
 func openIndex(repo string, stderr io.Writer) (*index.Index, error) {
 	if repo == "" {
 		wd, err := os.Getwd()
@@ -21,12 +21,13 @@ func openIndex(repo string, stderr io.Writer) (*index.Index, error) {
 		}
 		repo = wd
 		for {
-			if fi, err := os.Stat(filepath.Join(repo, ".trail")); err == nil && fi.IsDir() {
+			// a directory with .trail/ but no id is not a repo: the user's home holds one of its own
+			if fi, err := os.Stat(filepath.Join(repo, ".trail", "id")); err == nil && fi.Mode().IsRegular() {
 				break
 			}
 			parent := filepath.Dir(repo)
 			if parent == repo {
-				return nil, fmt.Errorf("no .trail/ directory in %s or any parent: run from inside a Trails repo or pass --repo", wd)
+				return nil, fmt.Errorf("no .trail/id in %s or any parent: run from inside a Trails repo or pass --repo", wd)
 			}
 			repo = parent
 		}

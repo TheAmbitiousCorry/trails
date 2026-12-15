@@ -50,7 +50,7 @@ Other rules: `conflict` (git conflict markers), `secret` (private-key block, `AK
 
 ## Commands
 
-All take `--repo <dir>`, else use the nearest parent of the working directory that holds `.trail/`.
+All take `--repo <dir>`, else use the nearest parent of the working directory that holds `.trail/id` (a `.trail/` with no id, such as the one in a home directory, is not a repo).
 
 - `trails check`: print every problem and a count; exit 1 on an error, 0 on warnings only, 2 when there is no `.trail/`.
 - `trails outline <ref>`: a document's sections with `read_when`, `covers` and word count, no body.

@@ -105,3 +105,40 @@ func TestSubcommandFindsRepoFromSubdirectory(t *testing.T) {
 		t.Fatalf("code %d err %q", code, errs)
 	}
 }
+
+// A home directory holds a .trail/ of its own (the server's data), with no id file. Running from inside it, or below it, is not running in a repo.
+func TestDirectoryWithoutAnIDIsNotARepo(t *testing.T) {
+	home := t.TempDir()
+	os.MkdirAll(filepath.Join(home, ".trail", "abc123"), 0o755)
+	os.MkdirAll(filepath.Join(home, "notes", "deep"), 0o755)
+	wd, _ := os.Getwd()
+	defer os.Chdir(wd)
+	for _, dir := range []string{home, filepath.Join(home, "notes", "deep")} {
+		os.Chdir(dir)
+		code, out, errs := runCmd(t, check)
+		if code != 2 || out != "" || !strings.Contains(errs, "no .trail/id") {
+			t.Errorf("from %s: code %d out %q err %q", dir, code, out, errs)
+		}
+	}
+}
+
+func TestRepoPathWithSpacesAndFromAWorktree(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "my repo (v2)")
+	src, _ := filepath.Abs(fixtureRepo)
+	if err := os.CopyFS(repo, os.DirFS(src)); err != nil {
+		t.Fatal(err)
+	}
+	// a worktree has a .git file, not a directory
+	os.WriteFile(filepath.Join(repo, ".git"), []byte("gitdir: /elsewhere/.git/worktrees/x\n"), 0o644)
+	os.MkdirAll(filepath.Join(repo, "a b", "c d"), 0o755)
+	wd, _ := os.Getwd()
+	defer os.Chdir(wd)
+	os.Chdir(filepath.Join(repo, "a b", "c d"))
+	if code, _, errs := runCmd(t, check); code != 0 {
+		t.Fatalf("code %d err %q", code, errs)
+	}
+	if code, out, _ := runCmd(t, look, "--path", "a b/c d/x.go"); code != 0 || !strings.Contains(out, "nothing names") {
+		t.Fatalf("look: %d %q", code, out)
+	}
+}
