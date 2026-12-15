@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
 """Summarise one claude -p stream-json run into a JSON record.
 
-usage: record.py RUN.jsonl QID ARM REP WALL_SECONDS EXIT_CODE
+usage: record.py RUN.jsonl QID ARM REP WALL_SECONDS EXIT_CODE [worker QUESTION]
+
+With `worker QUESTION` (the probe) the run is a main agent that hands the question to one worker agent, and every count below is the worker's
+only: its events carry parent_tool_use_id. The main agent's own results are main_chars_read. Added then:
+read_spec      the worker read a file under docs/context other than the index (a Read, a path in a Bash command, `trails read`)
+ran_trails     the worker ran a `trails` command
+refusals       worker tool results that were errors raised by a hook (PreToolUse)
+handed_exact   the prompt of the first Agent call is QUESTION word for word; returned_exact: the final answer is the worker's answer word for word
+hook_events    the hook_started and hook_response events of the stream, trimmed, so a transcript shows the SubagentStart notice
+worker_models  the models the worker's messages name
 
 answer        the final result text
 chars_read    the characters the agent was really given: the text of every tool result as it reached the model, all tools alike. A result the CLI cut to a preview
@@ -36,6 +45,10 @@ def text_of(content):
 
 def main():
     path, qid, arm, rep, wall, code = sys.argv[1:7]
+    worker = len(sys.argv) > 8 and sys.argv[7] == "worker"
+    question = sys.argv[8] if worker else ""
+    main_chars, agent_calls, agent_results, worker_models = 0, [], [], []
+    refusals, hook_events = 0, []
     uses, chars, by_tool = {}, 0, {}
     files, refs, cmds, grepped = [], [], [], []
     init, result = {}, {}
@@ -55,6 +68,10 @@ def main():
             continue
         n_events += 1
         t = ev.get("type")
+        in_worker = bool(ev.get("parent_tool_use_id"))
+        if t == "system" and ev.get("subtype", "").startswith("hook_"):
+            hook_events.append({k: (str(v)[:700]) for k, v in ev.items() if k in ("subtype", "hook_name", "hook_event", "output", "stdout", "exit_code", "outcome")})
+            continue
         if t == "system" and ev.get("subtype") == "init":
             init = {
                 "model": ev.get("model"),
@@ -68,10 +85,16 @@ def main():
                 "memory_paths": ev.get("memory_paths"),
             }
         elif t == "assistant":
+            if worker and in_worker and ev.get("message", {}).get("model"):
+                worker_models.append(ev["message"]["model"])
             for b in ev.get("message", {}).get("content", []) or []:
                 if isinstance(b, dict) and b.get("type") == "tool_use":
                     uses[b.get("id")] = (b.get("name"), b.get("input") or {})
                     name, inp = b.get("name"), b.get("input") or {}
+                    if worker and not in_worker:
+                        if name in ("Agent", "Task"):
+                            agent_calls.append((b.get("id"), inp))
+                        continue
                     if name == "Read" and inp.get("file_path"):
                         files.append(inp["file_path"])
                     if name == "Bash":
@@ -91,6 +114,13 @@ def main():
                     if isinstance(b, dict) and b.get("type") == "tool_result":
                         shown = text_of(b.get("content"))
                         n = len(shown)
+                        if worker and not in_worker:
+                            main_chars += n
+                            if any(b.get("tool_use_id") == cid for cid, _ in agent_calls):
+                                agent_results.append(shown)
+                            continue
+                        if worker and b.get("is_error") and "PreToolUse" in shown:
+                            refusals += 1
                         if shown.startswith("<persisted-output>"):
                             m = re.search(r"Output too large \(([\d.]+)\s*(KB|MB|B)\)", shown)
                             kb = float(m.group(1)) * {"B": 1 / 1024, "KB": 1, "MB": 1024}[m.group(2)] if m else None
@@ -118,6 +148,28 @@ def main():
         if f not in seen:
             seen.add(f)
             uniq.append(f)
+    extra = {}
+    if worker:
+        def is_spec(p):
+            p = p.strip("'\"`#").split("#")[0]
+            return "docs/context/" in p and not p.endswith(("specs-index.md", "context/index.md")) and p.endswith(".md")
+        spec = [f for f in uniq if is_spec(f)] + [r for r in refs if is_spec(r)]
+        ran = any(re.search(r"(?:^|[\s;|&(`])trails(?:\s|$)", c) for c in cmds)
+        first = agent_calls[0][1].get("prompt", "") if agent_calls else ""
+        extra = {
+            "read_spec": bool(spec),
+            "spec_files": sorted(set(spec)),
+            "ran_trails": ran,
+            "refusals": refusals,
+            "handed_exact": bool(agent_calls) and first.strip() == question.strip(),
+            "handed_prompt": first,
+            "agent_calls": len(agent_calls),
+            "returned_exact": bool(agent_results) and result.get("result", "").strip() == agent_results[-1].strip(),
+            "main_chars_read": main_chars,
+            "worker_tool_calls": len(uses) - len(agent_calls),
+            "worker_models": sorted(set(worker_models)),
+            "hook_events": hook_events,
+        }
     rec = {
         "q": qid,
         "arm": arm,
@@ -144,6 +196,7 @@ def main():
         "permission_denials": result.get("permission_denials"),
         "init": init,
         "events": n_events,
+        **extra,
     }
     print(json.dumps(rec, ensure_ascii=False))
 

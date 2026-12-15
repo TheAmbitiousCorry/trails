@@ -73,6 +73,63 @@ class QuestionsTest(unittest.TestCase):
             self.assertNotEqual(script("questions.py", src, os.path.join(d, "o")).returncode, 0)
 
 
+def worker_stream(path, question, worker_events, final="the worker answer", handed=None):
+    """A probe run: the main agent calls Agent once; the worker's events carry parent_tool_use_id."""
+    lines = [ev(type="system", subtype="init", model="sonnet", tools=["Agent"])]
+    lines.append(ev(type="assistant", message={"model": "sonnet", "content": [{"type": "tool_use", "id": "ag1", "name": "Agent",
+                    "input": {"subagent_type": "general-purpose", "description": "d", "prompt": question if handed is None else handed}}]}))
+    for i, (name, inp, text, err) in enumerate(worker_events):
+        lines.append(ev(type="assistant", parent_tool_use_id="ag1", message={"model": "sonnet", "content": [{"type": "tool_use", "id": f"w{i}", "name": name, "input": inp}]}))
+        lines.append(ev(type="user", parent_tool_use_id="ag1", message={"content": [{"type": "tool_result", "tool_use_id": f"w{i}", "content": text, "is_error": err}]}))
+    lines.append(ev(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "ag1", "content": [{"type": "text", "text": "the worker answer"}]}]}))
+    lines.append(ev(type="result", subtype="success", is_error=False, result=final, num_turns=2, duration_ms=10,
+                    usage={"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}))
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+class WorkerRecordTest(unittest.TestCase):
+    def rec(self, events, **kw):
+        with tempfile.TemporaryDirectory() as d:
+            run = os.path.join(d, "q1-c-r1.jsonl")
+            worker_stream(run, "What is x?", events, **kw)
+            r = script("record.py", run, "q1", "c", "1", "1.0", "0", "worker", "What is x?")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)
+
+    def test_counts_the_worker_only(self):
+        r = self.rec([("Read", {"file_path": "/a/arm/docs/context/core/drive.md"}, "x" * 100, False)])
+        self.assertEqual(r["chars_read"], 100)
+        self.assertEqual(r["main_chars_read"], len("the worker answer"))
+        self.assertTrue(r["read_spec"])
+        self.assertFalse(r["ran_trails"])
+        self.assertEqual(r["refusals"], 0)
+        self.assertTrue(r["handed_exact"])
+        self.assertTrue(r["returned_exact"])
+        self.assertEqual(r["worker_tool_calls"], 1)
+
+    def test_the_index_is_not_a_spec_and_a_trails_command_is(self):
+        r = self.rec([("Read", {"file_path": "docs/context/specs-index.md"}, "idx", False),
+                      ("Bash", {"command": "trails search drive quota"}, "hits", False)])
+        self.assertFalse(r["read_spec"])
+        self.assertTrue(r["ran_trails"])
+        r = self.rec([("Bash", {"command": "cat docs/context/index.md | head"}, "t", False),
+                      ("Bash", {"command": "grep -n zip docs/context/core/drive.md"}, "t", False)])
+        self.assertTrue(r["read_spec"])
+        self.assertFalse(r["ran_trails"])
+
+    def test_refusals_are_hook_errors_in_the_worker(self):
+        deny = "PreToolUse:Bash hook error: Trails has an entry for this file"
+        r = self.rec([("Bash", {"command": "cat server/a.go"}, deny, True), ("Bash", {"command": "cat server/a.go"}, "code", False),
+                      ("Bash", {"command": "false"}, "exit 1", True)])
+        self.assertEqual(r["refusals"], 1)
+
+    def test_a_changed_question_or_answer_is_not_exact(self):
+        r = self.rec([], handed="What is x? Use the specs.", final="my own words")
+        self.assertFalse(r["handed_exact"])
+        self.assertFalse(r["returned_exact"])
+
+
 class SpecIndexTest(unittest.TestCase):
     def test_one_line_per_spec_without_the_index_itself(self):
         with tempfile.TemporaryDirectory() as d:
