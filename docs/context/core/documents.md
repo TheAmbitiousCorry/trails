@@ -42,6 +42,14 @@ A section starts at a `##` heading outside a code fence and outside a multi-line
 
 A section over 1,200 words is a warning (`over_cap`). The section hash is the sha256 of the heading, `read_when`, covers and body, with trailing space removed and runs of blank lines collapsed: a whitespace change keeps it, a reworded sentence does not. A reference is `spec:<id>#<section>`, or `<id>#<section>`; a bare id is an entry first, then a spec.
 
+## Import
+
+`doc.Import` turns a plain Markdown file into spec text and `doc.Unimport` gives the original back byte for byte. The id is the file stem cleaned to `a-z0-9-` (`email_signatures.md` becomes `email-signatures`). Front matter goes on top: `kind: spec`, the given `sign`, `title` from the first `# ` heading (else the id), `read_when` drafted from the text under it, `created`. Everything else is the original text, with three lines written under each section heading: `read_when: <draft>`, an empty `covers:` and a blank line (a fourth line, `id:`, when the heading's slug is already taken, so no `dup_slug` warning is left behind). Text is never reflowed and no heading is rewritten.
+
+Sections are the `##` headings. A `##` section over the cap that holds `###` headings is split at them, each becoming a level 3 section. A `###` section that is still over the cap, or a `##` with no `###`, stays over the cap and gets the `over_cap` warning. An unclosed code fence or HTML comment is refused, because the headings after it cannot be told from code.
+
+The draft `read_when` is the first sentence of the first plain paragraph under the heading (code, tables, headings and HTML skipped, markup stripped, at most 160 bytes). It is a description of the section, not a trigger such as "you assign an invoice number": a person or an agent has to reword it, and that pass is not built. A section with no plain paragraph (a table or a list of code first) gets its heading as `read_when` and is reported as weak. `covers:` is left empty: nothing in the text says which files a section governs.
+
 ## Problems
 
 Every problem has a path, a line, a rule and a severity. A broken file never stops the others loading. A file with a bad key still loads; a file with no readable front matter (`front_matter`, `yaml`) is `Broken`: the index keeps its last good parse when it has one, and its raw text otherwise.
