@@ -197,11 +197,21 @@ func yamlLine(err error) int {
 	return 1
 }
 
+// conflicts reports git conflict markers. Only a whole set counts, in git's order: a line `<<<<<<< x`, then `=======`, then `>>>>>>> y`, all at the start of a line. A lone `=======` is a Markdown heading underline.
 func (p *parser) conflicts(lines []string) {
+	var set []int
 	for i, l := range lines {
 		l = strings.TrimRight(l, " \t\r")
-		if strings.HasPrefix(l, "<<<<<<< ") || l == "=======" || strings.HasPrefix(l, ">>>>>>> ") {
-			p.add(i+1, "conflict", Error, "git conflict marker: resolve the merge before committing")
+		switch {
+		case strings.HasPrefix(l, "<<<<<<< ") || l == "<<<<<<<":
+			set = []int{i + 1}
+		case l == "=======" && len(set) == 1:
+			set = append(set, i+1)
+		case (strings.HasPrefix(l, ">>>>>>> ") || l == ">>>>>>>") && len(set) == 2:
+			for _, n := range append(set, i+1) {
+				p.add(n, "conflict", Error, "git conflict marker: resolve the merge before committing")
+			}
+			set = nil
 		}
 	}
 }

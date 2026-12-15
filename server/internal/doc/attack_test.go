@@ -60,3 +60,25 @@ func TestFencesFollowCommonMark(t *testing.T) {
 		}
 	}
 }
+
+func TestConflictNeedsAWholeMarkerSet(t *testing.T) {
+	cases := map[string]struct {
+		body string
+		want string
+	}{
+		"setext underline":         {"Title\n=======\n", ""},
+		"a lone equals rule":       {"a\n\n=======\n\nb\n", ""},
+		"half a set":               {"<<<<<<< HEAD\nx\n", ""},
+		"markers out of order":     {">>>>>>> b\n=======\n<<<<<<< HEAD\n", ""},
+		"indented example":         {"```\n    <<<<<<< HEAD\n    =======\n    >>>>>>> b\n```\n", ""},
+		"a real conflict":          {"<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> topic\n", "conflict,conflict,conflict"},
+		"two conflicts":            {"<<<<<<< a\n=======\n>>>>>>> a\n<<<<<<< b\n=======\n>>>>>>> b\n", "conflict,conflict,conflict,conflict,conflict,conflict"},
+		"real conflict with CRLF":  {"<<<<<<< HEAD\r\nx\r\n=======\r\ny\r\n>>>>>>> topic\r\n", "conflict,conflict,conflict"},
+	}
+	for name, c := range cases {
+		_, ps := Parse(".trail/entries/t.md", []byte(entryHead+"---\n"+c.body))
+		if got := rules(ps); got != c.want {
+			t.Errorf("%s: got %q want %q", name, got, c.want)
+		}
+	}
+}
