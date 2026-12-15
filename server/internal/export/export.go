@@ -463,6 +463,9 @@ func dropped(src *Source, written map[string]bool, history bool) []Count {
 		if e.StagesOver != "" || e.StagedBase != "" {
 			c["entries with staged provenance columns (stages_over, staged_base_name)"]++
 		}
+		if baseTier(e) != "verified" && (len(e.AgentConfirms) > 0 || e.UserConfirmAt != "") {
+			c["entries with a confirmation that did not verify them (one agent session so far; the line is not kept)"]++
+		}
 		if e.PromotedBy != "" && baseTier(e) != "verified" {
 			c["entries with promoted_by but no verified tier"]++
 		}

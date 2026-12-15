@@ -66,7 +66,7 @@ An entry the format cannot hold is held back and listed with the rule that refus
 
 `--history` also writes `.trail/history/<id>.jsonl`, one line per earlier version (time, actor, title, `read_when`, anchors, body as Markdown); without it the versions stay in the backup.
 
-Dropped on purpose, printed as counts so the owner can sign it off: version history (unless `--history`), events, sessions, gaps, the freed-id list, the `settings` rows (they stay local overrides), `updated_at` (computed), `last_checked_at` and a non-url `fetched_at` on anchors, stray range numbers on non-range anchors, the staged provenance columns, undefined tags, `promoted_by` of a verified entry whose confirming sessions are gone, and the root sign's title. To revert, delete `.trail/entries`, `.trail/confirm` and the `store:` line; the backup and the untouched tables answer as before, and what was written after the flip is only in the files.
+Dropped on purpose, printed as counts so the owner can sign it off: version history (unless `--history`), events, sessions, gaps, the freed-id list, the `settings` rows (they stay local overrides), `updated_at` (computed), `last_checked_at` and a non-url `fetched_at` on anchors, stray range numbers on non-range anchors, the staged provenance columns, undefined tags, `promoted_by` of a verified entry whose confirming sessions are gone, the confirmation of an entry that has one agent session's so far and is not verified, and the root sign's title. To revert, delete `.trail/entries`, `.trail/confirm` and the `store:` line; the backup and the untouched tables answer as before, and what was written after the flip is only in the files.
 
 ## Content schema
 

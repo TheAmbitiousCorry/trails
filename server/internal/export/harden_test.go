@@ -124,3 +124,21 @@ func TestStoreStaysOffWhileAnExistingFileDiffersFromTheDatabase(t *testing.T) {
 		t.Fatalf("later edit: differs %v incomplete %v", rep.Differs, rep.Incomplete())
 	}
 }
+
+// One agent session's confirmation that did not promote an entry has no line to live in, so it is counted among what is dropped.
+func TestAPartialConfirmationIsCountedAsDropped(t *testing.T) {
+	f := newFixture(t)
+	f.add(ent{id: "half", kind: "summary", tier: "provisional"})
+	f.confirm("half", "s-1", "2026-11-03T10:00:00Z")
+	f.add(ent{id: "none", kind: "summary", tier: "provisional"})
+	rep := run(t, f, false)
+	n := 0
+	for _, d := range rep.Dropped {
+		if strings.HasPrefix(d.Name, "entries with a confirmation that did not verify them") {
+			n = d.N
+		}
+	}
+	if n != 1 {
+		t.Fatalf("dropped %v", rep.Dropped)
+	}
+}
