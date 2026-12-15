@@ -4,7 +4,8 @@
 usage: record.py RUN.jsonl QID ARM REP WALL_SECONDS EXIT_CODE [worker QUESTION]
 
 With `worker QUESTION` (the probe) the run is a main agent that hands the question to one worker agent, and every count below is the worker's
-only: its events carry parent_tool_use_id. The main agent's own results are main_chars_read. Added then:
+only: its events carry parent_tool_use_id. The main agent's own results are main_chars_read, and the tools it called main_tools (the main agent is told to call Agent only; the tools it has are the worker's too, because
+the CLI gives a worker only the tools the session has). Added then:
 read_spec      the worker read a file under docs/context other than the index (a Read, a path in a Bash command, `trails read`)
 ran_trails     the worker ran a `trails` command
 refusals       worker tool results that were errors raised by a hook (PreToolUse)
@@ -43,11 +44,19 @@ def text_of(content):
     return ""
 
 
+def unframe(text):
+    """The report inside the harness's hand-back frame: the text after `The report follows:`, up to the agentId line, one indent level removed. Whitespace is collapsed so only words count."""
+    if "The report follows:" in text:
+        text = text.split("The report follows:", 1)[1]
+        text = re.split(r"\nagentId: ", text, 1)[0]
+    return " ".join(text.split())
+
+
 def main():
     path, qid, arm, rep, wall, code = sys.argv[1:7]
     worker = len(sys.argv) > 8 and sys.argv[7] == "worker"
     question = sys.argv[8] if worker else ""
-    main_chars, agent_calls, agent_results, worker_models = 0, [], [], []
+    main_tools, main_chars, agent_calls, agent_results, worker_models = {}, 0, [], [], []
     refusals, hook_events = 0, []
     uses, chars, by_tool = {}, 0, {}
     files, refs, cmds, grepped = [], [], [], []
@@ -92,6 +101,7 @@ def main():
                     uses[b.get("id")] = (b.get("name"), b.get("input") or {})
                     name, inp = b.get("name"), b.get("input") or {}
                     if worker and not in_worker:
+                        main_tools[name] = main_tools.get(name, 0) + 1
                         if name in ("Agent", "Task"):
                             agent_calls.append((b.get("id"), inp))
                         continue
@@ -164,8 +174,9 @@ def main():
             "handed_exact": bool(agent_calls) and first.strip() == question.strip(),
             "handed_prompt": first,
             "agent_calls": len(agent_calls),
-            "returned_exact": bool(agent_results) and result.get("result", "").strip() == agent_results[-1].strip(),
+            "returned_exact": bool(agent_results) and unframe(result.get("result", "")) == unframe(agent_results[-1]),
             "main_chars_read": main_chars,
+            "main_tools": main_tools,
             "worker_tool_calls": len(uses) - len(agent_calls),
             "worker_models": sorted(set(worker_models)),
             "hook_events": hook_events,

@@ -73,7 +73,7 @@ class QuestionsTest(unittest.TestCase):
             self.assertNotEqual(script("questions.py", src, os.path.join(d, "o")).returncode, 0)
 
 
-def worker_stream(path, question, worker_events, final="the worker answer", handed=None):
+def worker_stream(path, question, worker_events, final="the worker answer", handed=None, framed=False):
     """A probe run: the main agent calls Agent once; the worker's events carry parent_tool_use_id."""
     lines = [ev(type="system", subtype="init", model="sonnet", tools=["Agent"])]
     lines.append(ev(type="assistant", message={"model": "sonnet", "content": [{"type": "tool_use", "id": "ag1", "name": "Agent",
@@ -81,7 +81,11 @@ def worker_stream(path, question, worker_events, final="the worker answer", hand
     for i, (name, inp, text, err) in enumerate(worker_events):
         lines.append(ev(type="assistant", parent_tool_use_id="ag1", message={"model": "sonnet", "content": [{"type": "tool_use", "id": f"w{i}", "name": name, "input": inp}]}))
         lines.append(ev(type="user", parent_tool_use_id="ag1", message={"content": [{"type": "tool_result", "tool_use_id": f"w{i}", "content": text, "is_error": err}]}))
-    lines.append(ev(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "ag1", "content": [{"type": "text", "text": "the worker answer"}]}]}))
+    text = "the worker answer"
+    if framed:
+        text = ("  <tools-used-before-summary>Bash</tools-used-before-summary>\n  \n[Subagent hand-back] The text below is the final report. The report follows:\n"
+                "  the worker answer\n  \n  second paragraph\nagentId: a1\n<usage>subagent_tokens: 5\ntool_uses: 1\nduration_ms: 3</usage>")
+    lines.append(ev(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "ag1", "content": [{"type": "text", "text": text}]}]}))
     lines.append(ev(type="result", subtype="success", is_error=False, result=final, num_turns=2, duration_ms=10,
                     usage={"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}))
     with open(path, "w") as f:
@@ -107,6 +111,7 @@ class WorkerRecordTest(unittest.TestCase):
         self.assertTrue(r["handed_exact"])
         self.assertTrue(r["returned_exact"])
         self.assertEqual(r["worker_tool_calls"], 1)
+        self.assertEqual(r["main_tools"], {"Agent": 1})
 
     def test_the_index_is_not_a_spec_and_a_trails_command_is(self):
         r = self.rec([("Read", {"file_path": "docs/context/specs-index.md"}, "idx", False),
@@ -123,6 +128,12 @@ class WorkerRecordTest(unittest.TestCase):
         r = self.rec([("Bash", {"command": "cat server/a.go"}, deny, True), ("Bash", {"command": "cat server/a.go"}, "code", False),
                       ("Bash", {"command": "false"}, "exit 1", True)])
         self.assertEqual(r["refusals"], 1)
+
+    def test_the_harness_frame_around_a_hand_back_is_not_part_of_the_answer(self):
+        r = self.rec([], final="the worker answer\n\nsecond paragraph", framed=True)
+        self.assertTrue(r["returned_exact"])
+        r = self.rec([], final="the worker answer, reworded\n\nsecond paragraph", framed=True)
+        self.assertFalse(r["returned_exact"])
 
     def test_a_changed_question_or_answer_is_not_exact(self):
         r = self.rec([], handed="What is x? Use the specs.", final="my own words")
