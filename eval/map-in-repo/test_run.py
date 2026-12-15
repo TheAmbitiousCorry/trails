@@ -166,5 +166,24 @@ class SpecIndexTest(unittest.TestCase):
         self.assertLessEqual(len(line), 200)
 
 
+class ProbeModeTest(unittest.TestCase):
+    def run_probe(self, questions, *args):
+        with tempfile.TemporaryDirectory() as d:
+            qf = os.path.join(d, "q.json")
+            json.dump(questions, open(qf, "w"))
+            env = dict(os.environ, PROBE_SCRATCH=os.path.join(d, "none"))
+            return subprocess.run([os.path.join(HERE, "run.sh"), "probe", qf, "--out", os.path.join(d, "out"), *args], capture_output=True, text=True, env=env)
+
+    def test_probe_wants_five_questions(self):
+        r = self.run_probe([{"id": "a", "question": "x?"}, {"id": "b", "question": "y?"}])
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("5 questions", r.stderr)
+
+    def test_probe_wants_two_repeats_unless_proof(self):
+        r = self.run_probe([{"id": str(i), "question": "x?"} for i in range(5)], "--repeats", "1")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("2 repeats", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
