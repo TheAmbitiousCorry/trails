@@ -1,6 +1,8 @@
 package doc
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -137,4 +139,57 @@ func TestRepeatedSectionFieldIsAProblem(t *testing.T) {
 			t.Errorf("%s: the later line replaced the first: %+v", f, d.Sections[0])
 		}
 	}
+}
+
+// rebuild joins a spec back from its parts.
+func rebuild(d *Doc) string {
+	var b strings.Builder
+	b.WriteString(d.Head)
+	for _, s := range d.Sections {
+		b.WriteString(s.Raw)
+	}
+	return b.String()
+}
+
+func TestSpecRebuildsByteForByte(t *testing.T) {
+	inputs := map[string]string{
+		"plain":           specHead + "## A" + secFields + "## B" + secFields,
+		"no final eol":    specHead + "## A" + secFields + "## B\nread_when: r\ncovers:\n\nend",
+		"crlf":            strings.ReplaceAll(specHead+"## A"+secFields+"## B"+secFields, "\n", "\r\n"),
+		"bom":             "\xef\xbb\xbf" + specHead + "## A" + secFields,
+		"trailing blanks": specHead + "## A" + secFields + "\n\n\n## B" + secFields + "  \n\n",
+		"fenced heading":  specHead + "preamble\n\n## A" + secFields + "```\n## no\n```\n",
+		"no sections":     specHead + "only a preamble\n",
+		"fence unclosed":  specHead + "## A" + secFields + "```\n## B" + secFields,
+	}
+	for name, src := range inputs {
+		d, _ := Parse(".trail/spec/t.md", []byte(src))
+		if got := rebuild(d); got != src {
+			t.Errorf("%s: rebuilt text differs\n got %q\nwant %q", name, got, src)
+		}
+	}
+}
+
+// TestRoundTripTree parses every Markdown file under $TRAILS_ROUNDTRIP_DIR as the body of a spec and checks that Head plus the sections give the file back. It is skipped when the variable is unset and reads nothing it does not own the right to read: the tree is only read.
+func TestRoundTripTree(t *testing.T) {
+	root := os.Getenv("TRAILS_ROUNDTRIP_DIR")
+	if root == "" {
+		t.Skip("TRAILS_ROUNDTRIP_DIR not set")
+	}
+	files, secs := 0, 0
+	filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
+		if err != nil || fi.IsDir() || !strings.HasSuffix(p, ".md") {
+			return nil
+		}
+		b, _ := os.ReadFile(p)
+		src := specHead + string(b)
+		d, _ := Parse(".trail/spec/t.md", []byte(src))
+		files++
+		secs += len(d.Sections)
+		if got := rebuild(d); got != src {
+			t.Errorf("%s: rebuilt text differs", p)
+		}
+		return nil
+	})
+	t.Logf("round-tripped %d files, %d sections", files, secs)
 }

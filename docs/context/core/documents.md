@@ -38,6 +38,8 @@ A section starts at a `##` heading outside a code fence (CommonMark fences: a cl
 - `covers`: required, a comma-separated list of files, or directories written with a trailing `/`; present but empty is allowed, a missing line is `section_covers`.
 - `id`: optional explicit id. Otherwise the id is the heading slug, and a repeat gets `-2`, `-3` with a warning (`dup_slug`); an explicit id that is already used is an error (`dup_id`).
 
+`Doc.Head` and every `Section.Raw` hold the file's bytes exactly (a BOM, CRLF and blank lines included), so joining them gives the file back; `TRAILS_ROUNDTRIP_DIR` points a test at a tree of Markdown to prove it.
+
 A section over 1,200 words is a warning (`over_cap`). The section hash is the sha256 of the heading, `read_when`, covers and body, with trailing space removed and runs of blank lines collapsed: a whitespace change keeps it, a reworded sentence does not. A reference is `spec:<id>#<section>`, or `<id>#<section>`; a bare id is an entry first, then a spec.
 
 ## Problems

@@ -62,7 +62,8 @@ type Section struct {
 	Covers    []string
 	HasCovers bool
 	Body      string // text after the field block, blank lines around it trimmed
-	Text      string // the section as written, heading through last line
+	Text      string // the section as written, heading through last line, trailing blank lines trimmed
+	Raw       string // the section's bytes exactly, heading through the line before the next heading
 	Words     int
 	Hash      string
 }
@@ -83,6 +84,7 @@ type Doc struct {
 	Links    map[string][]string
 	Dormant  bool
 	LinkLine int    // file line of the links: key, 0 when absent
+	Head     string // spec only: the file's bytes exactly, up to the first section; Head and every Section.Raw in order give the file back
 	Preamble string // spec text before the first section
 	Body     string // entry text after the front matter
 	Sections []Section
@@ -178,7 +180,7 @@ func Parse(path_ string, src []byte) (*Doc, []Problem) {
 	case "entries":
 		d.Body = strings.TrimSpace(strings.Join(rest, "\n"))
 	case "spec":
-		p.sections(rest, first)
+		p.sections(lines[:end+1], rest, first)
 	}
 	return d, p.ps
 }
@@ -480,8 +482,17 @@ func fence(line string) (ch byte, n int, rest string, ok bool) {
 	return t[0], n, strings.TrimRight(t[n:], " \t\r"), true
 }
 
-// sections splits spec text at `##` headings outside code fences. first is the file line of lines[0].
-func (p *parser) sections(lines []string, first int) {
+// rawJoin joins lines back into text. Every chunk but the last ends in the newline the split removed.
+func rawJoin(lines []string, last bool) string {
+	s := strings.Join(lines, "\n")
+	if !last {
+		s += "\n"
+	}
+	return s
+}
+
+// sections splits spec text at `##` headings outside code fences. front holds the lines of the front matter block and first is the file line of lines[0]. It also keeps each part's exact bytes, so the file can be rebuilt.
+func (p *parser) sections(front, lines []string, first int) {
 	type raw struct {
 		heading string
 		line    int // index in lines
@@ -514,6 +525,10 @@ func (p *parser) sections(lines []string, first int) {
 	if len(heads) > 0 {
 		pre = lines[:heads[0].line]
 	}
+	p.d.Head = rawJoin(append(append([]string{}, front...), pre...), len(heads) == 0)
+	if bom := strings.HasPrefix(p.d.Raw, "\xef\xbb\xbf"); bom {
+		p.d.Head = "\xef\xbb\xbf" + p.d.Head
+	}
 	p.d.Preamble = strings.TrimSpace(strings.Join(pre, "\n"))
 	used := map[string]bool{}
 	for hi, h := range heads {
@@ -523,6 +538,7 @@ func (p *parser) sections(lines []string, first int) {
 		}
 		block := lines[h.line+1 : endIdx]
 		s := Section{Heading: h.heading, Line: first + h.line}
+		s.Raw = rawJoin(lines[h.line:endIdx], endIdx == len(lines))
 		s.Text = strings.TrimRight(strings.Join(lines[h.line:endIdx], "\n"), " \t\n")
 		// field block: key: value lines up to the first blank line
 		nf := 0
