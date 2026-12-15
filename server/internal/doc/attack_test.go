@@ -106,3 +106,22 @@ func TestFrontMatterValuesAreChecked(t *testing.T) {
 		}
 	}
 }
+
+func TestPathsThatLeaveTheRepoAreRefused(t *testing.T) {
+	for _, p := range []string{"../../etc/passwd", "/etc/passwd", "a/../../b", "..", "C:\\Windows\\x", "C:/x", "a\\..\\..\\b"} {
+		_, ps := Parse(".trail/entries/t.md", []byte(entryHead+"anchors:\n  - file: "+p+"\n---\n"))
+		if rules(ps) != "bad_anchor" {
+			t.Errorf("anchor %q: %v", p, rules(ps))
+		}
+		_, ps = Parse(".trail/spec/t.md", []byte(specHead+"## A\nread_when: r\ncovers: ok.go, "+p+"\n\nbody\n"))
+		if rules(ps) != "bad_covers" {
+			t.Errorf("covers %q: %v", p, rules(ps))
+		}
+	}
+	for _, p := range []string{"src/a.go", "./src/a.go", "a/../b.go", "dir/", "."} {
+		_, ps := Parse(".trail/entries/t.md", []byte(entryHead+"anchors:\n  - file: "+p+"\n---\n"))
+		if len(ps) != 0 {
+			t.Errorf("anchor %q refused: %v", p, ps)
+		}
+	}
+}

@@ -44,7 +44,7 @@ A section over 1,200 words is a warning (`over_cap`). The section hash is the sh
 
 Every problem has a path, a line, a rule and a severity. A broken file never stops the others loading. A file with a bad key still loads; a file with no readable front matter (`front_matter`, `yaml`) is `Broken`: the index keeps its last good parse when it has one, and its raw text otherwise.
 
-Other rules: `conflict` (git conflict markers), `secret` (private-key block, `AKIA`, `ghp_`, `xox`, `sk-` tokens, and `password|secret|token|key` set to a 16-character value with a letter, a digit and 8 distinct characters; a net, not a guarantee), `unclosed_fence` (a code fence never closed hides every later heading), `bad_id`, `bad_kind`, `missing_key`, `bad_value`, `bad_anchor`, `bad_link`, `bad_covers`. A YAML syntax error is reported at the line YAML names, which can be near the real fault.
+Other rules: `conflict` (git conflict markers), `secret` (private-key block, `AKIA`, `ghp_`, `xox`, `sk-` tokens, and `password|secret|token|key` set to a 16-character value with a letter, a digit and 8 distinct characters; a net, not a guarantee), `unclosed_fence` (a code fence never closed hides every later heading), `bad_id`, `bad_kind`, `missing_key`, `bad_value`, `bad_anchor`, `bad_link`, `bad_covers`. An anchor or covers path that is absolute, climbs out with `..` or holds a backslash is `bad_anchor` or `bad_covers`. A YAML syntax error is reported at the line YAML names, which can be near the real fault.
 
 ## Commands
 

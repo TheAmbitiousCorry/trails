@@ -411,12 +411,25 @@ func (p *parser) anchors(n *yaml.Node) {
 				continue
 			}
 		}
+		if a.Path != "" && leavesRepo(a.Path) {
+			p.add(ln(it), "bad_anchor", Error, "anchor path %q is outside the repo: use a path relative to the repo root", a.Path)
+			continue
+		}
 		if a.Path != "" && refusedPath(a.Path) {
 			p.add(ln(it), "bad_anchor", Error, "anchor path %q is a secrets or environment file: do not anchor it", a.Path)
 			continue
 		}
 		p.d.Anchors = append(p.d.Anchors, a)
 	}
+}
+
+// leavesRepo reports a path that is absolute or climbs out of the checkout once cleaned. A backslash or a drive letter is refused too, so the same file cannot mean two things on two systems.
+func leavesRepo(p string) bool {
+	if strings.ContainsAny(p, "\\") || (len(p) > 2 && p[1] == ':' && p[2] == '/') {
+		return true
+	}
+	c := path.Clean(p)
+	return strings.HasPrefix(c, "/") || c == ".." || strings.HasPrefix(c, "../")
 }
 
 // refusedPath reports a path the plan keeps out of anchors and covers: .env files and .secrets/.
@@ -529,6 +542,10 @@ func (p *parser) sections(lines []string, first int) {
 				s.HasCovers = true
 				for _, c := range strings.Split(val, ",") {
 					if c = strings.TrimSpace(c); c != "" {
+						if leavesRepo(c) {
+							p.add(fl, "bad_covers", Error, "covers path %q is outside the repo: use a path relative to the repo root", c)
+							continue
+						}
 						if refusedPath(c) {
 							p.add(fl, "bad_covers", Error, "covers path %q is a secrets or environment file", c)
 							continue
