@@ -131,7 +131,7 @@ func TestADocsFolderSymlinkOutOfTheRepoIsNotRead(t *testing.T) {
 
 func TestResolveAPathAndAHeading(t *testing.T) {
 	ix := load(t, plainRepo(t))
-	for _, ref := range []string{"docs/context/cranes.md#seals", "./docs/context/cranes.md#seals", "docs/context/cranes#seals", "docs/context/cranes.md#Seals", filepath.Join(ix.Root, "docs/context/cranes.md") + "#seals"} {
+	for _, ref := range []string{"docs/context/cranes.md#seals", "./docs/context/cranes.md#seals", "docs/context/cranes#seals", "docs/context/cranes.md#Seals", "docs/context/../context/cranes.md#seals", "docs//context/cranes.md#seals", filepath.Join(ix.Root, "docs/context/cranes.md") + "#seals"} {
 		d, s, err := ix.Resolve(ref)
 		if err != nil || d.ID != "docs/context/cranes.md" || s == nil || s.ID != "seals" {
 			t.Errorf("%q: %v %v %v", ref, d, s, err)

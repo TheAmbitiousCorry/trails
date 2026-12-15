@@ -348,7 +348,7 @@ func (ix *Index) Resolve(ref string) (*doc.Doc, *doc.Section, error) {
 			name = filepath.ToSlash(rel)
 		}
 	}
-	name = strings.TrimPrefix(name, "./")
+	name = path.Clean(strings.TrimPrefix(name, "./"))
 	var found *doc.Doc
 	for _, d := range ix.Docs() {
 		if d.ID == name || (d.Dir == "docs" && d.ID == name+".md") {
