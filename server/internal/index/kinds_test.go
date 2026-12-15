@@ -295,3 +295,36 @@ func TestSearchFindsADecisionByItsWordsAndARoadmapItemByItsOutcome(t *testing.T)
 		t.Errorf("roadmap why: %+v", hits)
 	}
 }
+
+func TestReplacesAndSupersedesCyclesAreErrors(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, ".trail/id", "x\n")
+	plan := "---\nkind: plan\ntitle: P\nread_when: r\nstatus: live\nreplaces: [plan:%s]\n---\n"
+	// a replaces b replaces c replaces a: every one reads as replaced, so no plan is live
+	write(t, root, ".trail/plan/a.md", fmt.Sprintf(plan, "b"))
+	write(t, root, ".trail/plan/b.md", fmt.Sprintf(plan, "c"))
+	write(t, root, ".trail/plan/c.md", fmt.Sprintf(plan, "a"))
+	// a chain that ends is fine
+	write(t, root, ".trail/plan/d.md", fmt.Sprintf(plan, "e"))
+	write(t, root, ".trail/plan/e.md", "---\nkind: plan\ntitle: E\nread_when: r\nstatus: replaced\n---\n")
+	dec := "---\nkind: decision\ntitle: D\nread_when: r\ndecided_by: o\ndecided_at: 2026-12-01\nwords: w\nsupersedes: [decision:%s]\n---\n"
+	write(t, root, ".trail/decisions/x.md", fmt.Sprintf(dec, "y"))
+	write(t, root, ".trail/decisions/y.md", fmt.Sprintf(dec, "x"))
+	got := problemsBy(load(t, root))
+	for _, p := range []string{".trail/plan/a.md", ".trail/plan/b.md", ".trail/plan/c.md", ".trail/decisions/x.md", ".trail/decisions/y.md"} {
+		found := false
+		for _, r := range got[p] {
+			found = found || r == "link_cycle:6" || r == "link_cycle:8"
+		}
+		if !found {
+			t.Errorf("%s: want link_cycle at the replaces or supersedes line, got %v", p, got[p])
+		}
+	}
+	for _, p := range []string{".trail/plan/d.md", ".trail/plan/e.md"} {
+		for _, r := range got[p] {
+			if strings.HasPrefix(r, "link_cycle") {
+				t.Errorf("%s: a chain that ends is not a cycle: %v", p, got[p])
+			}
+		}
+	}
+}

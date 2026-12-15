@@ -252,6 +252,17 @@ func (ix *Index) crossProblems() []doc.Problem {
 			}
 		}
 	}
+	// a chain of replaces or supersedes that comes back to where it began leaves nothing live
+	for _, d := range ix.Docs() {
+		if !typed(d) || v.clash[d] {
+			continue
+		}
+		for _, r := range v.out[d] {
+			if (r.Key == "replaces" || r.Key == "supersedes") && r.Doc != nil && ix.leadsTo(v, r.Doc, d, map[*doc.Doc]bool{}) {
+				add(d, ix.refLine(d, r), "link_cycle", doc.Error, "%s names %s, which leads back to this %s: a chain of %s must end, or every document in it reads as %s", r.Key, r.Target, strings.TrimSuffix(d.Dir, "s"), r.Key, map[string]string{"replaces": "replaced", "supersedes": "superseded"}[r.Key])
+			}
+		}
+	}
 	// plan status against the plans that replace it
 	for _, d := range ix.Typed("plan") {
 		by := ""
@@ -314,6 +325,33 @@ func (ix *Index) crossProblems() []doc.Problem {
 		}
 	}
 	return out
+}
+
+// leadsTo reports whether following replaces and supersedes links from `from` reaches `to`.
+func (ix *Index) leadsTo(v *view, from, to *doc.Doc, seen map[*doc.Doc]bool) bool {
+	if from == to {
+		return true
+	}
+	if seen[from] {
+		return false
+	}
+	seen[from] = true
+	for _, r := range v.out[from] {
+		if (r.Key == "replaces" || r.Key == "supersedes") && r.Doc != nil && ix.leadsTo(v, r.Doc, to, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// refLine is the file line of the key that wrote r.
+func (ix *Index) refLine(d *doc.Doc, r Rel) int {
+	for _, x := range d.Refs {
+		if x.Key == r.Key && x.String() == r.Target {
+			return x.Line
+		}
+	}
+	return 1
 }
 
 func article(kind string) string {
