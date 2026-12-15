@@ -498,15 +498,26 @@ func leavesRepo(p string) bool {
 	return strings.HasPrefix(c, "/") || c == ".." || strings.HasPrefix(c, "../")
 }
 
-// refusedPath reports a path the plan keeps out of anchors and covers: .env files and .secrets/.
+// refusedPath reports a path the plan keeps out of anchors and covers: .env files and .secrets/, except the three env templates as file names.
 func refusedPath(p string) bool {
-	for _, seg := range strings.Split(p, "/") {
-		if seg == ".secrets" || seg == ".env" || strings.HasPrefix(seg, ".env.") {
+	segs := strings.Split(p, "/")
+	for i, seg := range segs {
+		if seg == ".secrets" {
 			return true
 		}
+		low := strings.ToLower(seg)
+		if low != ".env" && !strings.HasPrefix(low, ".env.") {
+			continue
+		}
+		if i == len(segs)-1 && envTemplates[seg] {
+			continue
+		}
+		return true
 	}
 	return false
 }
+
+var envTemplates = map[string]bool{".env.example": true, ".env.sample": true, ".env.template": true}
 
 func (p *parser) links(n *yaml.Node) {
 	if n.Kind != yaml.MappingNode {
