@@ -102,3 +102,41 @@ func TestReadOperands(t *testing.T) {
 		}
 	}
 }
+
+// A command that writes a file or runs another program is never a read, whatever it reads: a refusal would hold back an effect.
+func TestReadOperandsRefuseEveryWayAReaderCanWrite(t *testing.T) {
+	for _, cmd := range []string{
+		"sed -n '/x/w out.txt' src/a.go",
+		"sed -n '/x/,/y/w out.txt' src/a.go",
+		"sed -n '/x/{p;w out.txt}' src/a.go",
+		"sed -n '1{w out.txt}' src/a.go",
+		"sed -n 'p\nw out.txt' src/a.go",
+		"sed '/x/e touch z' src/a.go",
+		"sed -n '\\,x,w out.txt' src/a.go",
+		"cat src/a.go | sort -o out.txt",
+		"cat src/a.go | sort --output=out.txt",
+		"cat src/a.go | sort -uo out.txt",
+		"cat src/a.go | uniq - out.txt",
+		"less -o out.txt src/a.go",
+		"less --log-file=out.txt src/a.go",
+		"awk -i inplace '{print}' src/a.go",
+		"rg --pre ./run.sh foo src/a.go",
+		"rg --pre=./run.sh foo src/a.go",
+	} {
+		if ops, ok := ReadOperands(cmd); ok {
+			t.Errorf("%q is read as a plain read of %v", cmd, ops)
+		}
+	}
+	for _, cmd := range []string{
+		"sed -n '/w/p' src/a.go",
+		"sed -n '/x/,/y/p' src/a.go",
+		"sed -n '/error/p;$p' src/a.go",
+		"cat src/a.go | sort -u",
+		"cat src/a.go | uniq -c",
+		"cat src/a.go | sort | uniq",
+	} {
+		if _, ok := ReadOperands(cmd); !ok {
+			t.Errorf("%q is a read and was left alone", cmd)
+		}
+	}
+}

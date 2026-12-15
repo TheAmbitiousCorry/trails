@@ -181,6 +181,9 @@ func stageOperands(name string, args []word) ([]string, bool) {
 			dashdash = true
 			continue
 		}
+		if writesFile(name, t) {
+			return nil, false
+		}
 		switch name {
 		case "sed":
 			if t == "-i" || strings.HasPrefix(t, "--in-place") || (!strings.HasPrefix(t, "--") && strings.Contains(t[1:], "i")) {
@@ -215,6 +218,9 @@ func stageOperands(name string, args []word) ([]string, bool) {
 			i++
 		}
 	}
+	if name == "uniq" && len(pos) > 1 {
+		return nil, false // the second operand is the file it writes
+	}
 	switch name {
 	case "sed", "awk":
 		if !hasScript {
@@ -247,19 +253,75 @@ func awkWrites(prog string) bool {
 	return strings.Contains(prog, "system") || strings.Contains(prog, "getline") || strings.ContainsAny(prog, ">|")
 }
 
-// sedWrites reports a script with a write or execute command (`w file`, `e cmd`, the `w` and `e` flags of s).
+// sedWrites reports a script with a write or execute command (`w`, `W`, `e`, and the `w` and `e` flags of `s`), whatever addresses or braces stand in front of it.
 func sedWrites(script string) bool {
-	for _, part := range strings.Split(script, ";") {
-		p := strings.TrimLeft(part, " \t0123456789,$!")
-		if strings.HasPrefix(p, "w") || strings.HasPrefix(p, "e") {
-			return true
-		}
-		if strings.HasPrefix(p, "s") && len(p) > 2 {
-			d := p[1]
-			if f := strings.LastIndexByte(p, d); f > 0 && strings.ContainsAny(p[f+1:], "we") {
-				return true
+	i, n := 0, len(script)
+	// skipDelimited moves past text up to the next unescaped d, from just after the opening d.
+	skipDelimited := func(d byte) {
+		for i < n && script[i] != d {
+			if script[i] == '\\' {
+				i++
 			}
+			i++
 		}
+		i++
+	}
+	skipLine := func() {
+		for i < n && script[i] != '\n' {
+			i++
+		}
+	}
+	for i < n {
+		c := script[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\n' || c == ';' || c == '{' || c == '}' || c == '!' || c == ',' || c == '$' || c == '~' || c == '+' || (c >= '0' && c <= '9'):
+			i++
+		case c == '/':
+			i++
+			skipDelimited('/')
+		case c == '\\' && i+1 < n:
+			d := script[i+1]
+			i += 2
+			skipDelimited(d)
+		case c == 'w' || c == 'W' || c == 'e':
+			return true
+		case c == 's' && i+1 < n:
+			d := script[i+1]
+			i += 2
+			skipDelimited(d)
+			skipDelimited(d)
+			for i < n && script[i] != ';' && script[i] != '\n' && script[i] != '}' {
+				if script[i] == 'w' || script[i] == 'e' {
+					return true
+				}
+				i++
+			}
+		case c == 'y' && i+1 < n:
+			d := script[i+1]
+			i += 2
+			skipDelimited(d)
+			skipDelimited(d)
+		case c == 'a' || c == 'i' || c == 'c' || c == 'r' || c == 'R' || c == 'b' || c == 't' || c == 'T' || c == 'l' || c == 'L' || c == 'q' || c == 'Q' || c == ':' || c == '#':
+			skipLine()
+		default:
+			i++
+		}
+	}
+	return false
+}
+
+// writesFile reports an option that makes a reader write a file or run another program: `sort -o`, `less -o` and `--log-file`, gawk's `-i inplace`, `rg --pre`.
+func writesFile(name, opt string) bool {
+	long := strings.HasPrefix(opt, "--")
+	switch name {
+	case "sort":
+		return opt == "--output" || strings.HasPrefix(opt, "--output=") || (!long && strings.Contains(opt[1:], "o"))
+	case "less", "more":
+		return opt == "-o" || opt == "-O" || strings.HasPrefix(opt, "--log-file") || strings.HasPrefix(opt, "--LOG-FILE")
+	case "awk":
+		return opt == "-i" || strings.HasPrefix(opt, "--include") || opt == "-E"
+	case "rg":
+		return opt == "--pre" || strings.HasPrefix(opt, "--pre=")
 	}
 	return false
 }
