@@ -28,6 +28,7 @@ type Anchor struct {
 	LastChecked string
 	OK          bool
 	Extra       string
+	FileHash    string // the hash as a file carries it, with its kind (sha256:, tracked:, walk:); set by fileHashes before anything is built
 }
 
 // Link is one links row.

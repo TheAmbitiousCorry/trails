@@ -107,6 +107,9 @@ type Doc struct {
 	Hash      string // sha256 of the file bytes
 }
 
+// HashKinds are the prefixes a committed anchor hash may carry, by anchor type; what each one hashes is in the anchor package, which checks them.
+var HashKinds = map[string][]string{"file": {"sha256"}, "range": {"sha256"}, "url": {"sha256"}, "dir": {"tracked", "walk"}}
+
 var (
 	idRe       = regexp.MustCompile(`^[a-z0-9-]{1,80}$`)
 	headingRe  = regexp.MustCompile(`^ {0,3}(#{1,3})[ \t]+(\S.*?)(?:[ \t]+#+)?[ \t]*$`)
@@ -502,6 +505,19 @@ func (p *parser) anchors(n *yaml.Node) {
 		if a.Path != "" && refusedPath(a.Path) {
 			p.add(ln(it), "bad_anchor", Error, "anchor path %q is a secrets or environment file: do not anchor it", a.Path)
 			continue
+		}
+		if kinds, hashed := HashKinds[a.Type]; hashed && a.Hash != "" {
+			kind, _, typed := strings.Cut(a.Hash, ":")
+			if !typed || !oneOf(kind, kinds) {
+				if p.newer > 0 && typed {
+					a.Unchecked = true
+					p.add(ln(it), "unchecked_anchor", Warning, "hash kind %q is from format %d, newer than this Trails: the anchor is shown and never checked", kind, p.newer)
+					p.d.Anchors = append(p.d.Anchors, a)
+					continue
+				}
+				p.add(ln(it), "bad_anchor", Error, "hash %q does not say what it is: a %s anchor's hash starts with %s:", a.Hash, a.Type, strings.Join(kinds, ": or "))
+				continue
+			}
 		}
 		p.d.Anchors = append(p.d.Anchors, a)
 	}

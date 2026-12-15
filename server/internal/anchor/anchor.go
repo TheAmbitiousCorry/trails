@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/TheAmbitiousCorry/trails/internal/doc"
 	"github.com/TheAmbitiousCorry/trails/internal/gitx"
 	"github.com/TheAmbitiousCorry/trails/internal/store"
 )
@@ -92,11 +93,15 @@ var shaRe = regexp.MustCompile(`^[0-9a-fA-F]{4,64}$`)
 func (c Checker) Check(ctx context.Context, a Anchor) (bool, error) {
 	switch a.Type {
 	case "file", "range", "dir", "url":
-		h, err := c.hash(ctx, a)
+		kind, want := SplitHash(a.Hash)
+		h, err := c.hashOf(ctx, a, kind)
+		if errors.Is(err, ErrHashKind) {
+			return false, err
+		}
 		if err != nil {
 			return false, ctx.Err()
 		}
-		return h == a.Hash, nil
+		return h == want, nil
 	case "commit":
 		// Reachable from any ref, not only HEAD: a staging branch must still anchor a sha that shipped from main.
 		if !shaRe.MatchString(a.Hash) {
@@ -152,6 +157,88 @@ func (c Checker) Resolve(ctx context.Context, a Anchor) (Anchor, error) {
 	now := store.Now()
 	a.FetchedAt, a.LastCheckedAt, a.OK = now, now, true
 	return a, nil
+}
+
+// ErrHashKind is a hash whose kind this version does not know, or that does not fit the anchor's type.
+var ErrHashKind = errors.New("unknown hash kind")
+
+// HashKinds are the prefixes a committed hash carries, by anchor type: what was hashed, so a reader on another machine computes the same thing. A database hash has no prefix and keeps its old meaning.
+//
+//	sha256:  sha256 of a file's bytes, of a range's lines joined by \n, or of a url's body
+//	tracked: sha256 of the sorted paths, relative to the folder, of the regular files git tracks under it
+//	walk:    sha256 of the sorted paths of every regular file found walking the folder, untracked and ignored ones included: the database's folder hash, kept as recorded when it no longer held at export
+var HashKinds = doc.HashKinds
+
+// SplitHash splits `kind:hex`; a hash with no kind (a database hash) comes back with kind "".
+func SplitHash(h string) (kind, value string) {
+	if k, v, ok := strings.Cut(h, ":"); ok {
+		return k, v
+	}
+	return "", h
+}
+
+// FileHash is the hash an anchor gets in a committed file, with its kind: sha256: for a file, range or url, tracked: for a folder.
+func (c Checker) FileHash(ctx context.Context, a Anchor) (string, error) {
+	kind := "sha256"
+	if a.Type == "dir" {
+		kind = "tracked"
+	}
+	h, err := c.hashOf(ctx, a, kind)
+	if err != nil {
+		return "", err
+	}
+	return kind + ":" + h, nil
+}
+
+// hashOf computes the hash of the given kind; "" is the database's unprefixed hash, which for a folder is the walk.
+func (c Checker) hashOf(ctx context.Context, a Anchor, kind string) (string, error) {
+	switch {
+	case kind == "":
+		return c.hash(ctx, a)
+	case a.Type == "dir" && kind == "walk":
+		return c.hash(ctx, a)
+	case a.Type == "dir" && kind == "tracked":
+		return c.tracked(ctx, a.PathOrURL)
+	case a.Type != "dir" && kind == "sha256":
+		return c.hash(ctx, a)
+	}
+	return "", fmt.Errorf("%w %q for a %s anchor", ErrHashKind, kind, a.Type)
+}
+
+// tracked hashes the paths git tracks under dir that are regular files here (or, with Ref, in that commit's tree), so an untracked or ignored file never moves it and two clones at one commit agree.
+func (c Checker) tracked(ctx context.Context, dir string) (string, error) {
+	if !filepath.IsLocal(dir) {
+		return "", fmt.Errorf("path %q is not inside the repository", dir)
+	}
+	dir = filepath.ToSlash(filepath.Clean(dir))
+	args := []string{"-C", c.Repo, "ls-files", "-z", "--", dir + "/"}
+	if c.Ref != "" {
+		args = []string{"-C", c.Repo, "ls-tree", "-r", "-z", "--name-only", c.Ref, "--", dir + "/"}
+	}
+	out, err := exec.CommandContext(ctx, "git", args...).Output()
+	if err != nil {
+		return "", err
+	}
+	var files []string
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p == "" {
+			continue
+		}
+		if c.Ref == "" {
+			fi, err := os.Lstat(filepath.Join(c.Repo, filepath.FromSlash(p)))
+			if err != nil || !fi.Mode().IsRegular() {
+				continue
+			}
+		}
+		files = append(files, strings.TrimPrefix(p, dir+"/"))
+	}
+	if len(files) == 0 {
+		if fi, err := os.Stat(filepath.Join(c.Repo, filepath.FromSlash(dir))); c.Ref == "" && (err != nil || !fi.IsDir()) {
+			return "", fmt.Errorf("folder %q is gone", dir)
+		}
+	}
+	sort.Strings(files)
+	return sum([]byte(strings.Join(files, "\n"))), nil
 }
 
 // gitMiss turns a git run that exited non-zero, which means the object is absent, into a failed check; any other error stays an error.

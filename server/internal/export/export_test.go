@@ -277,7 +277,7 @@ func TestMapMdIsCreatedWithSignsAndDefinedTags(t *testing.T) {
 func TestHistoryIsKeptOnlyWhenAsked(t *testing.T) {
 	f := newFixture(t)
 	f.standard()
-	f.exec(`INSERT INTO versions (entry_id, body_json, title, read_when, anchors_json, actor, created_at) VALUES ('sum-ok', '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"older words"}]}]}', 'Old title', 'old rw', '[]', 's-0', '2026-10-28T00:00:00Z')`)
+	f.exec(`INSERT INTO versions (entry_id, body_json, title, read_when, anchors_json, actor, created_at) VALUES ('sum-ok', '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"older words"}]}]}', 'Old title', 'old rw', '[{"type":"file","path_or_url":"src/a.go","hash":"abc","ok":true},{"type":"dir","path_or_url":"src/sub","hash":"def","ok":true},{"type":"commit","hash":"0123abc","ok":true}]', 's-0', '2026-10-28T00:00:00Z')`)
 	run(t, f, true)
 	if _, err := os.Stat(filepath.Join(f.repo, ".trail", "history")); !os.IsNotExist(err) {
 		t.Fatal("history written without --history")
@@ -289,6 +289,10 @@ func TestHistoryIsKeptOnlyWhenAsked(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(f.repo, ".trail", "history", "sum-ok.jsonl"))
 	if err != nil || !strings.Contains(string(b), "older words") || !strings.Contains(string(b), `"actor":"s-0"`) {
 		t.Fatalf("history: %v %s", err, b)
+	}
+	// an earlier version's anchors are written in the file form, each hash saying what it is
+	if !strings.Contains(string(b), `{"file":"src/a.go","hash":"sha256:abc"}`) || !strings.Contains(string(b), `{"dir":"src/sub","hash":"walk:def"}`) || !strings.Contains(string(b), `{"commit":"0123abc"}`) {
+		t.Fatalf("history anchors: %s", b)
 	}
 	for _, d := range rep.Dropped {
 		if strings.HasPrefix(d.Name, "versions") {

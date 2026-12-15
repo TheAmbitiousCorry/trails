@@ -23,6 +23,9 @@ type anc struct {
 
 func ancOfDB(a Anchor) anc {
 	r := anc{Type: a.Type, Value: anchorValue(a), Hash: a.Hash}
+	if _, hashed := doc.HashKinds[a.Type]; hashed {
+		r.Hash = a.FileHash
+	}
 	switch a.Type {
 	case "commit", "transcript":
 		r.Hash = ""

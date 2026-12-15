@@ -110,6 +110,8 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	}
 	ck := &Checks{Checker: anchor.Checker{Repo: repo}}
 
+	walked := fileHashes(ctx, ck, src)
+
 	planned, err := planMapFile(repo, src)
 	if err != nil {
 		return nil, err
@@ -141,6 +143,9 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	}
 
 	rep.Dropped = dropped(src, written, o.History)
+	if walked > 0 {
+		rep.Dropped = append(rep.Dropped, Count{"folder anchors that no longer held, kept with their old hash as walk: (not recomputed)", walked})
+	}
 
 	trail := filepath.Join(repo, ".trail")
 	sf, _ := os.ReadFile(filepath.Join(trail, "settings.yml"))
@@ -278,6 +283,33 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	return rep, nil
 }
 
+// fileHashes gives every hashed anchor the hash a file carries, saying what it is. A file, range or url hash is the same sha256 the database holds, now written sha256:. A folder hash is recomputed as tracked: (the files git tracks, so an untracked or ignored file never moves it) only when the database's hash still holds against the checkout; one that no longer holds keeps its value as walk:, the old meaning, and is reported like any anchor the repo has moved past. It returns how many folder hashes were kept as walk:.
+func fileHashes(ctx context.Context, ck *Checks, src *Source) int {
+	walked := 0
+	for i := range src.Entries {
+		for j := range src.Entries[i].Anchors {
+			a := &src.Entries[i].Anchors[j]
+			if _, hashed := doc.HashKinds[a.Type]; !hashed || a.Hash == "" {
+				continue
+			}
+			if a.Type != "dir" {
+				a.FileHash = "sha256:" + a.Hash
+				continue
+			}
+			legacy := anchor.Anchor{Type: "dir", PathOrURL: a.Path, Hash: a.Hash}
+			if ok, err := ck.Checker.Check(ctx, legacy); ok && err == nil {
+				if h, err := ck.Checker.FileHash(ctx, legacy); err == nil {
+					a.FileHash = h
+					continue
+				}
+			}
+			a.FileHash = "walk:" + a.Hash
+			walked++
+		}
+	}
+	return walked
+}
+
 func planMapFile(repo string, src *Source) (*mapPlan, error) {
 	cur, err := os.ReadFile(filepath.Join(repo, ".trail", "map.md"))
 	if err != nil && !os.IsNotExist(err) {
@@ -354,7 +386,7 @@ func stageFiles(stage string, src *Source, files map[string]*built, mp *mapPlan,
 				if err != nil {
 					body = v.Body
 				}
-				line, _ := json.Marshal(map[string]string{"at": v.At, "actor": v.Actor, "title": v.Title, "read_when": v.ReadWhen, "anchors": v.AnchorsJSON, "body": strings.TrimSpace(body)})
+				line, _ := json.Marshal(map[string]any{"at": v.At, "actor": v.Actor, "title": v.Title, "read_when": v.ReadWhen, "anchors": historyAnchors(v.AnchorsJSON), "body": strings.TrimSpace(body)})
 				buf.Write(line)
 				buf.WriteByte('\n')
 			}

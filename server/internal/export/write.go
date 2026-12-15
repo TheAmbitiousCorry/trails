@@ -61,8 +61,8 @@ func anchorNode(a Anchor) *yaml.Node {
 		return mapping(scalar("produced_by"), mapping(scalar("cmd"), scalar(a.Path), scalar("head"), scalar(a.Hash)))
 	}
 	n := mapping(scalar(a.Type), scalar(anchorValue(a)))
-	if a.Type != "commit" && a.Type != "transcript" && a.Hash != "" {
-		n.Content = append(n.Content, scalar("hash"), scalar(a.Hash))
+	if a.FileHash != "" {
+		n.Content = append(n.Content, scalar("hash"), scalar(a.FileHash))
 	}
 	if a.Type == "url" && a.FetchedAt != "" {
 		n.Content = append(n.Content, scalar("fetched"), scalar(a.FetchedAt))
@@ -130,6 +130,65 @@ func frontMatter(e Entry, links []Link) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// historyAnchors turns a versions row's anchors_json (anchor rows) into the anchors as a file writes them, in order, each hash with its kind. These are past states, never re-checked, so a file, range or url hash is sha256: and a folder hash keeps its old meaning as walk:. Text that is not a list of anchors is kept as it is.
+func historyAnchors(raw string) json.RawMessage {
+	var rows []struct {
+		Type       string `json:"type"`
+		Path       string `json:"path_or_url"`
+		RangeStart int    `json:"range_start"`
+		RangeEnd   int    `json:"range_end"`
+		Hash       string `json:"hash"`
+		FetchedAt  string `json:"fetched_at"`
+		Extra      string `json:"extra"`
+	}
+	if strings.TrimSpace(raw) == "" {
+		return json.RawMessage("[]")
+	}
+	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
+		b, _ := json.Marshal(raw)
+		return b
+	}
+	var out bytes.Buffer
+	out.WriteByte('[')
+	for i, r := range rows {
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		a := Anchor{Type: r.Type, Path: r.Path, Start: r.RangeStart, End: r.RangeEnd, Hash: r.Hash, Extra: r.Extra}
+		kv := [][2]string{}
+		switch {
+		case r.Type == "produced_by":
+			kv = append(kv, [2]string{"produced_by", r.Path}, [2]string{"head", r.Hash})
+		default:
+			kv = append(kv, [2]string{r.Type, anchorValue(a)})
+			if _, hashed := doc.HashKinds[r.Type]; hashed && r.Hash != "" {
+				kind := "sha256:"
+				if r.Type == "dir" {
+					kind = "walk:"
+				}
+				kv = append(kv, [2]string{"hash", kind + r.Hash})
+			}
+			if r.Type == "url" && r.FetchedAt != "" {
+				kv = append(kv, [2]string{"fetched", r.FetchedAt})
+			}
+		}
+		out.WriteByte('{')
+		for j, p := range kv {
+			if j > 0 {
+				out.WriteByte(',')
+			}
+			k, _ := json.Marshal(p[0])
+			v, _ := json.Marshal(p[1])
+			out.Write(k)
+			out.WriteByte(':')
+			out.Write(v)
+		}
+		out.WriteByte('}')
+	}
+	out.WriteByte(']')
+	return out.Bytes()
 }
 
 // canonical re-marshals a JSON body with sorted keys so two spellings of one document compare equal.
@@ -217,8 +276,8 @@ func seenMap(e Entry) map[string]string {
 	for _, a := range e.Anchors {
 		switch a.Type {
 		case "file", "dir", "range", "url":
-			if a.Hash != "" {
-				seen[anchorValue(a)] = a.Hash
+			if a.FileHash != "" {
+				seen[anchorValue(a)] = a.FileHash
 			}
 		}
 	}
