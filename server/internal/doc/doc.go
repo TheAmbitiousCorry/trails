@@ -1,4 +1,4 @@
-// Package doc parses the Markdown files under .trail/: front matter, spec sections, section hashes and the problems a file can have. It reads text only and never touches the server or a database.
+// Package doc parses the Markdown files under .trail/: front matter, anchors, links and the problems a file can have. It reads text only and never touches the server or a database.
 package doc
 
 import (
@@ -73,7 +73,7 @@ type Section struct {
 type Doc struct {
 	Path     string
 	ID       string // file stem
-	Dir      string // entries or spec
+	Dir      string // entries
 	Kind     string
 	Sign     string
 	Title    string
@@ -85,8 +85,6 @@ type Doc struct {
 	Links    map[string][]string
 	Dormant  bool
 	LinkLine int    // file line of the links: key, 0 when absent
-	Head     string // spec only: the file's bytes exactly, up to the first section; Head and every Section.Raw in order give the file back
-	Preamble string // spec text before the first section
 	Body     string // entry text after the front matter
 	Sections []Section
 	Broken   bool
@@ -95,17 +93,15 @@ type Doc struct {
 }
 
 var (
-	idRe           = regexp.MustCompile(`^[a-z0-9-]{1,80}$`)
-	keyLineRe      = regexp.MustCompile(`^([a-z][a-z_]*):(?:\s+(.*))?$`)
-	headingRe      = regexp.MustCompile(`^##\s+(\S.*?)(?:\s+#+)?\s*$`)
-	heading3Re     = regexp.MustCompile(`^###\s+(\S.*?)(?:\s+#+)?\s*$`)
-	readWhenLineRe = regexp.MustCompile(`^read_when:(\s|$)`)
-	slugStrip      = regexp.MustCompile(`[^a-z0-9]+`)
-	rangeRe        = regexp.MustCompile(`^(.+):(\d+)-(\d+)$`)
-	computed       = map[string]bool{"tier": true, "tier_before_stale": true, "updated_at": true, "superseded_by": true, "promoted_by": true}
-	linkRels       = map[string]bool{"requires": true, "see_also": true, "supersedes": true, "conflicts_with": true}
-	anchorType     = map[string]bool{"file": true, "range": true, "dir": true, "commit": true, "url": true, "transcript": true}
-	anchorAux      = map[string]bool{"hash": true, "fetched": true, "produced_by": true}
+	idRe       = regexp.MustCompile(`^[a-z0-9-]{1,80}$`)
+	headingRe  = regexp.MustCompile(`^##\s+(\S.*?)(?:\s+#+)?\s*$`)
+	heading3Re = regexp.MustCompile(`^###\s+(\S.*?)(?:\s+#+)?\s*$`)
+	slugStrip  = regexp.MustCompile(`[^a-z0-9]+`)
+	rangeRe    = regexp.MustCompile(`^(.+):(\d+)-(\d+)$`)
+	computed   = map[string]bool{"tier": true, "tier_before_stale": true, "updated_at": true, "superseded_by": true, "promoted_by": true}
+	linkRels   = map[string]bool{"requires": true, "see_also": true, "supersedes": true, "conflicts_with": true}
+	anchorType = map[string]bool{"file": true, "range": true, "dir": true, "commit": true, "url": true, "transcript": true}
+	anchorAux  = map[string]bool{"hash": true, "fetched": true, "produced_by": true}
 )
 
 // Slug is the section id a heading gets: lowercase letters and digits joined by single hyphens.
@@ -177,14 +173,7 @@ func Parse(path_ string, src []byte) (*Doc, []Problem) {
 		d.Broken = true
 		return d, p.ps
 	}
-	rest := lines[end+1:]
-	first := end + 2 // file line of rest[0]
-	switch d.Dir {
-	case "entries":
-		d.Body = strings.TrimSpace(strings.Join(rest, "\n"))
-	case "spec":
-		p.sections(lines[:end+1], rest, first)
-	}
+	d.Body = strings.TrimSpace(strings.Join(lines[end+1:], "\n"))
 	return d, p.ps
 }
 
@@ -341,10 +330,6 @@ func (p *parser) checkKind(m *yaml.Node) {
 			}
 		}
 		p.add(line, "bad_kind", Error, "kind %q is not an entry kind: want one of %s", d.Kind, strings.Join(EntryKinds, ", "))
-	case "spec":
-		if d.Kind != "spec" {
-			p.add(line, "bad_kind", Error, "a file in spec/ must have kind: spec, not %q", d.Kind)
-		}
 	}
 }
 
@@ -485,15 +470,6 @@ func fence(line string) (ch byte, n int, rest string, ok bool) {
 	return t[0], n, strings.TrimRight(t[n:], " \t\r"), true
 }
 
-// rawJoin joins lines back into text. Every chunk but the last ends in the newline the split removed.
-func rawJoin(lines []string, last bool) string {
-	s := strings.Join(lines, "\n")
-	if !last {
-		s += "\n"
-	}
-	return s
-}
-
 // Heading is a `##` or `###` heading outside code fences and HTML comments.
 type Heading struct {
 	Index int // index in the scanned lines
@@ -542,153 +518,6 @@ func ScanHeadings(lines []string) (heads []Heading, fenceAt, commentAt int) {
 		commentAt = commentLine
 	}
 	return heads, fenceAt, commentAt
-}
-
-// sections splits spec text at `##` headings outside code fences, and at a `###` heading whose next line is a read_when field (the import writes those to split a section over the cap). front holds the lines of the front matter block and first is the file line of lines[0]. It also keeps each part's exact bytes, so the file can be rebuilt.
-func (p *parser) sections(front, lines []string, first int) {
-	type raw struct {
-		heading string
-		level   int
-		line    int // index in lines
-	}
-	var heads []raw
-	all, fenceAt, commentAt := ScanHeadings(lines)
-	for _, h := range all {
-		if h.Level == 3 && !(h.Index+1 < len(lines) && readWhenLineRe.MatchString(lines[h.Index+1])) {
-			continue
-		}
-		heads = append(heads, raw{h.Text, h.Level, h.Index})
-	}
-	if fenceAt >= 0 {
-		p.add(first+fenceAt, "unclosed_fence", Error, "code fence opened here is never closed, so every heading after it is read as code")
-	}
-	if commentAt >= 0 {
-		p.add(first+commentAt, "unclosed_fence", Error, "HTML comment opened here is never closed, so every heading after it is read as comment text")
-	}
-	pre := lines
-	if len(heads) > 0 {
-		pre = lines[:heads[0].line]
-	}
-	p.d.Head = rawJoin(append(append([]string{}, front...), pre...), len(heads) == 0)
-	if bom := strings.HasPrefix(p.d.Raw, "\xef\xbb\xbf"); bom {
-		p.d.Head = "\xef\xbb\xbf" + p.d.Head
-	}
-	p.d.Preamble = strings.TrimSpace(strings.Join(pre, "\n"))
-	used := map[string]bool{}
-	for hi, h := range heads {
-		endIdx := len(lines)
-		if hi+1 < len(heads) {
-			endIdx = heads[hi+1].line
-		}
-		block := lines[h.line+1 : endIdx]
-		s := Section{Heading: h.heading, Level: h.level, Line: first + h.line}
-		s.Raw = rawJoin(lines[h.line:endIdx], endIdx == len(lines))
-		s.Text = strings.TrimRight(strings.Join(lines[h.line:endIdx], "\n"), " \t\n")
-		// field block: key: value lines up to the first blank line
-		nf := 0
-		explicit := ""
-		explicitLine := 0
-		fields := map[string]bool{}
-		for nf < len(block) && strings.TrimSpace(block[nf]) != "" {
-			m := keyLineRe.FindStringSubmatch(strings.TrimRight(block[nf], " \t\r"))
-			if m == nil {
-				break
-			}
-			fl := first + h.line + 1 + nf
-			val := strings.TrimSpace(m[2])
-			if fields[m[1]] {
-				p.add(fl, "dup_field", Error, "section field %q appears twice: the first one counts", m[1])
-				nf++
-				continue
-			}
-			fields[m[1]] = true
-			switch m[1] {
-			case "read_when":
-				s.ReadWhen = val
-			case "covers":
-				s.HasCovers = true
-				for _, c := range strings.Split(val, ",") {
-					if c = strings.TrimSpace(c); c != "" {
-						if leavesRepo(c) {
-							p.add(fl, "bad_covers", Error, "covers path %q is outside the repo: use a path relative to the repo root", c)
-							continue
-						}
-						if refusedPath(c) {
-							p.add(fl, "bad_covers", Error, "covers path %q is a secrets or environment file", c)
-							continue
-						}
-						s.Covers = append(s.Covers, c)
-					}
-				}
-			case "id":
-				explicit, explicitLine = val, fl
-			default:
-				p.add(fl, "unknown_key", Error, "unknown section field %q: want read_when, covers or id", m[1])
-			}
-			nf++
-		}
-		s.Body = trimBlank(strings.Join(block[nf:], "\n"))
-		s.Words = len(strings.Fields(s.Body))
-		switch {
-		case explicit != "":
-			s.ID = explicit
-			if !idRe.MatchString(explicit) {
-				p.add(explicitLine, "bad_id", Error, "section id %q is not an id", explicit)
-			}
-			if used[explicit] {
-				p.add(explicitLine, "dup_id", Error, "section id %q is already used in this file", explicit)
-			}
-		default:
-			base := Slug(s.Heading)
-			if base == "" {
-				base = "section"
-			}
-			s.ID = base
-			for n := 2; used[s.ID]; n++ {
-				s.ID = base + "-" + strconv.Itoa(n)
-			}
-			if s.ID != base {
-				p.add(s.Line, "dup_slug", Warning, "heading %q repeats an earlier slug, so its id is %q: rename the heading or add an id: line", s.Heading, s.ID)
-			}
-		}
-		used[s.ID] = true
-		if s.ReadWhen == "" {
-			p.add(s.Line, "section_read_when", Error, "section %q has no read_when line", s.Heading)
-		}
-		if !s.HasCovers {
-			p.add(s.Line, "section_covers", Error, "section %q has no covers line (an empty `covers:` is allowed)", s.Heading)
-		}
-		if s.Words > SectionWordCap {
-			p.add(s.Line, "over_cap", Warning, "section %q has %d words, over the %d cap: split it", s.Heading, s.Words, SectionWordCap)
-		}
-		s.Hash = SectionHash(s)
-		p.d.Sections = append(p.d.Sections, s)
-	}
-}
-
-func trimBlank(s string) string {
-	return strings.Trim(s, "\n \t\r")
-}
-
-// SectionHash is the sha256 of a section's title, read_when, covers and body, with trailing space removed and runs of blank lines collapsed, so a reflow of whitespace keeps it and a reworded sentence does not.
-func SectionHash(s Section) string {
-	var b strings.Builder
-	b.WriteString(s.Heading + "\n" + s.ReadWhen + "\n" + strings.Join(s.Covers, ",") + "\n")
-	blank := true
-	for _, l := range strings.Split(s.Body, "\n") {
-		l = strings.TrimRight(l, " \t\r")
-		if l == "" {
-			if !blank {
-				b.WriteString("\n")
-			}
-			blank = true
-			continue
-		}
-		blank = false
-		b.WriteString(l + "\n")
-	}
-	sum := sha256.Sum256([]byte(strings.TrimRight(b.String(), "\n")))
-	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // Section returns the section with the given id.

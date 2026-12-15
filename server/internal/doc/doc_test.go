@@ -46,55 +46,9 @@ func TestParseGoodEntry(t *testing.T) {
 	}
 }
 
-func TestParseGoodSpec(t *testing.T) {
-	src, _ := os.ReadFile("testdata/ok_spec.md")
-	d, ps := Parse(".trail/spec/invoicing.md", src)
-	if len(ps) != 0 {
-		t.Fatalf("problems: %v", ps)
-	}
-	if len(d.Sections) != 2 {
-		t.Fatalf("sections: %d", len(d.Sections))
-	}
-	n := d.Sections[0]
-	if n.ID != "numbering" || n.Line != 10 || n.ReadWhen != "you assign, change or explain an invoice number" {
-		t.Fatalf("numbering: %+v", n)
-	}
-	if len(n.Covers) != 2 || n.Covers[1] != "src/billing/number_test.go" {
-		t.Fatalf("covers: %v", n.Covers)
-	}
-	if !strings.Contains(n.Body, "## not a heading") || !strings.Contains(n.Body, "### Detail") {
-		t.Fatalf("fence or sub-heading cut the section: %q", n.Body)
-	}
-	v := d.Sections[1]
-	if v.ID != "cancel" || !v.HasCovers || len(v.Covers) != 0 {
-		t.Fatalf("voiding: %+v", v)
-	}
-	if !strings.Contains(d.Preamble, "Preamble sentence") {
-		t.Fatalf("preamble %q", d.Preamble)
-	}
-}
-
-func TestSectionHashIgnoresWhitespaceNotWords(t *testing.T) {
-	mk := func(body string) string {
-		src := "---\nkind: spec\nsign: x\ntitle: T\nread_when: r\n---\n## S\nread_when: r\ncovers: a.go\n\n" + body
-		d, ps := Parse(".trail/spec/t.md", []byte(src))
-		if len(ps) != 0 {
-			t.Fatal(ps)
-		}
-		return d.Sections[0].Hash
-	}
-	base := mk("One.  \n\n\nTwo.\n")
-	if mk("One.\n\nTwo.\n\n\n") != base {
-		t.Fatal("trailing space and blank runs changed the hash")
-	}
-	if mk("One.\n\nTwo!\n") == base {
-		t.Fatal("a reworded body kept the hash")
-	}
-}
-
 func TestBadFilesReportPathAndLine(t *testing.T) {
 	files, _ := filepath.Glob("testdata/bad/*.md")
-	if len(files) < 12 {
+	if len(files) < 10 {
 		t.Fatalf("only %d bad files", len(files))
 	}
 	for _, f := range files {
@@ -106,9 +60,6 @@ func TestBadFilesReportPathAndLine(t *testing.T) {
 				t.Fatal(err)
 			}
 			dir, stem := "entries", strings.ReplaceAll(name, "_", "-")
-			if strings.Contains(string(src), "kind: spec") {
-				dir = "spec"
-			}
 			if name == "bad_id" {
 				stem = "Bad_Id"
 			}

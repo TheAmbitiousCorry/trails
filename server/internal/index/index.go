@@ -15,7 +15,7 @@ import (
 
 // parsedDirs are the .trail subdirectories whose files are parsed in this version; deferredDirs hold kinds that wait for a later step and only get a warning.
 var (
-	parsedDirs   = []string{"entries", "spec"}
+	parsedDirs   = []string{"entries"}
 	deferredDirs = []string{"plan", "roadmap", "decisions"}
 )
 
@@ -154,7 +154,7 @@ func unreadable(realRoot, rel string, fi os.FileInfo) *doc.Problem {
 	return nil
 }
 
-// Docs returns every loaded document, entries before specs, each by id.
+// Docs returns every loaded document, each by id.
 func (ix *Index) Docs() []*doc.Doc {
 	var out []*doc.Doc
 	for _, f := range ix.files {
@@ -204,21 +204,13 @@ func (ix *Index) Problems() []doc.Problem {
 	return out
 }
 
-// Resolve finds a document, and a section of it, by reference: `id` (an entry first, then a spec), `entry:id`, `spec:id`, `spec:id#section` or `id#section` (a spec).
+// Resolve finds a document by reference: `id` or `entry:id`.
 func (ix *Index) Resolve(ref string) (*doc.Doc, *doc.Section, error) {
 	name, sec, hasSec := strings.Cut(ref, "#")
-	dir := ""
-	switch {
-	case strings.HasPrefix(name, "spec:"):
-		dir, name = "spec", strings.TrimPrefix(name, "spec:")
-	case strings.HasPrefix(name, "entry:"):
-		dir, name = "entries", strings.TrimPrefix(name, "entry:")
-	case hasSec:
-		dir = "spec"
-	}
+	name = strings.TrimPrefix(name, "entry:")
 	var found *doc.Doc
 	for _, d := range ix.Docs() {
-		if d.ID == name && (dir == "" || d.Dir == dir) {
+		if d.ID == name {
 			found = d
 			break
 		}

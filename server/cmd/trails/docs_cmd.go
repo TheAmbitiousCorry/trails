@@ -134,12 +134,7 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func ref(d *doc.Doc) string {
-	if d.Dir == "spec" {
-		return "spec:" + d.ID
-	}
-	return d.ID
-}
+func ref(d *doc.Doc) string { return d.ID }
 
 // outlineBudget is the most bytes the default outline of one spec prints.
 const outlineBudget = 4000

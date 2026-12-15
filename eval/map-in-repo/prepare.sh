@@ -5,6 +5,7 @@
 # arm-sections: the same tree, with the three specs moved to .trail/spec/ by `trails import` (stubs at the old paths).
 # Both lose project instructions and hooks, and both end as a new repository of one commit: no MyDot history, no remote, so the original
 # files cannot be read back from git in either arm (in the sections arm a plain `git show` would otherwise print the unsplit spec). The trails binary is copied to <scratch>/bin-sections, which only the sections arm gets on its PATH.
+# The sections arm needs a trails binary built before the commit that removed `trails import` (the trial failed its bar, see docs/plans/map-in-repo.md); this script is kept as the record of how the trial was set up.
 # It never reads the answer key and never touches MyDot, ~/.trail or port 7777.
 set -euo pipefail
 

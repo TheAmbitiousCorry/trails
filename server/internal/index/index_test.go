@@ -53,17 +53,14 @@ func TestFixtureRepoIsClean(t *testing.T) {
 	if ps := ix.Problems(); len(ps) != 0 {
 		t.Fatalf("problems: %v", ps)
 	}
-	if n := len(ix.Docs()); n != 6 {
+	if n := len(ix.Docs()); n != 5 {
 		t.Fatalf("docs: %d", n)
 	}
 }
 
-func TestLookPathFindsSectionsAndEntries(t *testing.T) {
+func TestLookPathFindsEntries(t *testing.T) {
 	ix := load(t, "testdata/repo")
 	h := ix.LookPath("./src/widgets/shapes/round.go")
-	if len(h.Sections) != 1 || h.Sections[0].Doc.ID != "widgets" || h.Sections[0].Section.ID != "building" {
-		t.Fatalf("sections: %+v", h.Sections)
-	}
 	if len(h.Entries) != 1 || h.Entries[0].ID != "widget-summary" {
 		t.Fatalf("entries: %+v", h.Entries)
 	}
@@ -78,17 +75,14 @@ func TestLookPathFindsSectionsAndEntries(t *testing.T) {
 
 func TestResolve(t *testing.T) {
 	ix := load(t, "testdata/repo")
-	d, s, err := ix.Resolve("widgets#showing")
-	if err != nil || d.ID != "widgets" || s == nil || s.ID != "showing" {
+	d, s, err := ix.Resolve("widget-summary")
+	if err != nil || d.Dir != "entries" || s != nil {
 		t.Fatalf("%v %v %v", d, s, err)
 	}
-	if d, s, err = ix.Resolve("widget-summary"); err != nil || d.Dir != "entries" || s != nil {
-		t.Fatalf("%v %v %v", d, s, err)
-	}
-	if d, _, err = ix.Resolve("spec:widgets"); err != nil || d.Dir != "spec" {
+	if d, _, err = ix.Resolve("entry:widget-summary"); err != nil || d.ID != "widget-summary" {
 		t.Fatalf("%v %v", d, err)
 	}
-	for _, bad := range []string{"nope", "widgets#nope", "spec:nope"} {
+	for _, bad := range []string{"nope", "widget-summary#nope", "entry:nope"} {
 		if _, _, err := ix.Resolve(bad); err == nil {
 			t.Errorf("%q resolved", bad)
 		}
@@ -103,7 +97,6 @@ func TestOneBrokenFilePerProblemTypeTheRestStillLoad(t *testing.T) {
 		".trail/entries/bad-secret.md":   "---\nkind: summary\nsign: x\ntitle: T\nread_when: r\n---\nAKIAABCDEFGHIJKLMNOP\n",
 		".trail/entries/bad-conflict.md": "---\nkind: summary\nsign: x\ntitle: T\nread_when: r\n---\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n",
 		".trail/entries/bad-link.md":     "---\nkind: summary\nsign: x\ntitle: T\nread_when: r\nlinks: {requires: [ghost]}\n---\nb\n",
-		".trail/spec/bad-section.md":     "---\nkind: spec\nsign: x\ntitle: T\nread_when: r\n---\n## S\ncovers: a.go\n\nb\n",
 		".trail/plan/credit-notes.md":    "---\nkind: plan\n---\n",
 		".trail/entries/Bad_Id.md":       "---\nkind: summary\nsign: x\ntitle: T\nread_when: r\n---\nb\n",
 		".trail/entries/no-front.md":     "just text\n",
@@ -125,7 +118,6 @@ func TestOneBrokenFilePerProblemTypeTheRestStillLoad(t *testing.T) {
 		".trail/entries/bad-secret.md":   "secret",
 		".trail/entries/bad-conflict.md": "conflict",
 		".trail/entries/bad-link.md":     "dangling_ref",
-		".trail/spec/bad-section.md":     "section_read_when",
 		".trail/plan/credit-notes.md":    "deferred_kind",
 		".trail/entries/Bad_Id.md":       "bad_id",
 		".trail/entries/no-front.md":     "front_matter",
