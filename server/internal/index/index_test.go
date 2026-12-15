@@ -118,7 +118,7 @@ func TestOneBrokenFilePerProblemTypeTheRestStillLoad(t *testing.T) {
 		".trail/entries/bad-secret.md":   "secret",
 		".trail/entries/bad-conflict.md": "conflict",
 		".trail/entries/bad-link.md":     "dangling_ref",
-		".trail/plan/credit-notes.md":    "deferred_kind",
+		".trail/plan/credit-notes.md":    "missing_key",
 		".trail/entries/Bad_Id.md":       "bad_id",
 		".trail/entries/no-front.md":     "front_matter",
 	}

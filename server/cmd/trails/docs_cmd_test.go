@@ -43,8 +43,10 @@ func TestCheckReportsPathAndLineAndExitsOne(t *testing.T) {
 
 func TestCheckWarningsDoNotFail(t *testing.T) {
 	root := t.TempDir()
-	os.MkdirAll(filepath.Join(root, ".trail/plan"), 0o755)
-	os.WriteFile(filepath.Join(root, ".trail/plan/p.md"), []byte("x"), 0o644)
+	os.MkdirAll(filepath.Join(root, ".trail"), 0o755)
+	os.MkdirAll(filepath.Join(root, "docs"), 0o755)
+	os.WriteFile(filepath.Join(root, ".trail/settings.yml"), []byte("docs: [docs]\n"), 0o644)
+	os.WriteFile(filepath.Join(root, "docs/p.md"), []byte("## A\n```\nnever closed\n"), 0o644)
 	code, out, _ := runCmd(t, check, "--repo", root)
 	if code != 0 || !strings.Contains(out, "warning") {
 		t.Fatalf("code %d out %q", code, out)

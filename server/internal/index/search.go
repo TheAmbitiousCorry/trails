@@ -26,15 +26,16 @@ type SearchHit struct {
 	Doc     *doc.Doc
 	Section *doc.Section // nil for an entry
 	Score   float64
-	Good    bool // most of the query's words are in it, or a whole identifier or phrase of the query
-	Parts   int  // how many parts `trails read` prints it in
+	Good    bool   // most of the query's words are in it, or a whole identifier or phrase of the query
+	Status  string // a plan's, roadmap item's or decision's state, "" for entries and sections
+	Parts   int    // how many parts `trails read` prints it in
 	Lines   []SnippetLine
 }
 
 // Ref is the reference `trails read` takes for the hit.
 func (h SearchHit) Ref() string {
 	if h.Section == nil {
-		return h.Doc.ID
+		return h.Doc.Ref()
 	}
 	return h.Doc.ID + "#" + h.Section.ID
 }
@@ -280,6 +281,21 @@ func (ix *Index) units(in string) ([]*unit, error) {
 			units = append(units, newUnit(SearchHit{Doc: d}, d.Title, d.ReadWhen, d.Body, d.Raw, 1, 0))
 			continue
 		}
+		if typed(d) {
+			if ix.view().clash[d] || (d.Broken && d.Kind == "") {
+				continue
+			}
+			hit := SearchHit{Doc: d, Status: ix.Label(d)}
+			when := d.ReadWhen
+			switch d.Dir {
+			case "roadmap":
+				when = strings.TrimSpace(d.Outcome + " " + d.Why + " " + d.ReadWhen)
+			case "decisions":
+				when = strings.TrimSpace(d.ReadWhen + " " + d.Words)
+			}
+			units = append(units, newUnit(hit, d.Title, when, d.Body, d.Raw, 1, 0))
+			continue
+		}
 		stem := strings.TrimSuffix(path.Base(d.ID), ".md")
 		for i := range d.Sections {
 			s := &d.Sections[i]
@@ -352,6 +368,9 @@ func (ix *Index) Search(query, in string) ([]SearchHit, error) {
 		h := u.hit
 		h.Good = strong || cov >= 0.6
 		h.Score = score * cov * cov
+		if h.Status != "" {
+			h.Score *= ix.factor(h.Doc)
+		}
 		pages := doc.Pages(u.text, doc.PageBytes)
 		h.Parts = len(pages)
 		h.Lines = u.snippets(terms, pages)

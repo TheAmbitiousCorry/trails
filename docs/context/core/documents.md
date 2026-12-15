@@ -49,13 +49,28 @@ Each is front matter and a plain Markdown body. The body is cut at its `##` and 
 
 A link is `plan:id`, `roadmap:id`, `decision:id`, `entry:id` (or a bare id), `spec:<path of a file in a docs folder>`, or `code:<repo path>`; the first four and `spec:` take `#section`. A directory is written with its slash, `code:server/billing/`, and a YAML item with a colon in it needs no quotes unless it starts a flow mapping. Keys that hold links: `replaces` (a list of plans), `roadmap` (one roadmap item, on a plan), `plan` (one plan, on a roadmap item), `changes` (a list of any kind), `supersedes` (a list of decisions). A link of the wrong kind for its key, a malformed id, an absolute or climbing `code:` path, or one under `.env*` or `.secrets/` is `bad_ref`; a key that wants a list and gets one value, or the reverse, is `bad_value`. `replaced_by` and `superseded_by` are never typed: a plan names the plans it replaces and the replaced plan's `replaced_by` is derived from that. A typed `replaced_by` is `computed_key`.
 
+### Across files
+
+The index checks what one file cannot. Each problem has the path and line of the file that has to change.
+
+- `id_clash` (error): two files declare the same kind and id. The first by folder order (`decisions`, `entries`, `plan`, `roadmap`) is served and the second is held back, reported at line 1, and not found by `read`, `search` or a link. This is only reachable with a file in the wrong folder (`bad_kind` is reported too): a plan and a roadmap item with one stem are two different documents, not a clash.
+- `dangling_ref` (error): a link names a plan, roadmap item, decision, entry, `spec:` file or `#section` that is not on this checkout, at the line of its key. A `code:` path is not checked for existence, since a plan may change a file it has not created.
+- `self_ref` (error): `replaces` or `supersedes` names the document it is in.
+- `lane_cap` (error): a lane holds more items than its cap. Caps are `roadmap_now_cap` (default 3) and `roadmap_next_cap` (default 8) in `.trail/settings.yml`; the items past the cap by rank, then id, are reported at their `lane:` line, so a merge that brings two branches' items together is caught by `check` as well. `later` has no cap. `dup_rank` (warning): two items of a lane share a rank, so their order falls back to the id.
+- `status_mismatch` (warning): a plan says `live`, `waiting` or `finished` while another plan lists it under `replaces`. `replaced_by_missing` (warning): `status: replaced` and nothing replaces it. `link_mismatch` (warning): a plan's `roadmap` names an item whose `plan` names another plan, or the reverse.
+
+Links are read from both ends. For any document the index lists the links it writes and the links others write to it under the inverse key: `replaces` shows as `replaced_by`, `supersedes` as `superseded_by`, `changes` as `changed_by`, and a plan's `roadmap` and a roadmap item's `plan` show on each other, so only one end has to be typed and a link typed on both ends shows once. A derived link is marked `(derived)`. State is read, not stored: a plan another plan replaces is `replaced` whatever its file says, a decision another supersedes is `superseded`, and a plan with an unreadable status is `unknown`.
+
+A bare id is an entry and never a plan: `trails read credit-notes` does not open `plan:credit-notes`. `plan:`, `roadmap:`, `decision:` and `entry:` prefix a reference, `spec:` is accepted before a plain file's path, and each takes `#section`.
+
 ## Plain Markdown in place
 
-`.trail/settings.yml` is YAML; this version reads two keys and leaves the rest alone.
+`.trail/settings.yml` is YAML; this version reads four keys and leaves the rest alone.
 
 | Key | Rule |
 |---|---|
 | `docs` | a list of repo-relative folders (`docs: [docs/context]`). A folder that is absolute, climbs out with `..`, holds a backslash, is a secrets path, or is `.trail` or `.git` is `bad_setting`; a missing one is `docs_missing` (warning); bad YAML is `settings_yaml`, at the line YAML names |
+| `roadmap_now_cap`, `roadmap_next_cap` | whole numbers above 0, default 3 and 8; anything else is `bad_setting` at its line |
 | `bash_gate` | `false` turns off the shell-read refusal of `trails hook bash-read`; default `true` |
 
 Every `*.md` under a listed folder, at any depth, is a document; dot-folders, `node_modules`, `vendor`, files starting with `.`, and files over 4 MB (`too_large`, warning) are left out. Symlinks follow the entry rules (`outside_repo`, `not_regular`). Nothing is written to a folder: no front matter, no stub, no index. A plain `Read`, `cat` or editor on the file works as before, and a file is re-read only when its mtime or size changed.

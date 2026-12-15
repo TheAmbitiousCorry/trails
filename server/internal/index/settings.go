@@ -16,11 +16,14 @@ const settingsPath = ".trail/settings.yml"
 type Settings struct {
 	Docs     []string // folders of plain Markdown read in place, repo-relative, clean, no trailing slash
 	BashGate bool     // false when `bash_gate: false`: the shell-read hook denies nothing
+
+	RoadmapNowCap  int // most roadmap items in the now lane, default 3
+	RoadmapNextCap int // most in the next lane, default 8
 }
 
 // LoadSettings reads .trail/settings.yml. A missing file is the zero value with the gate on. A bad value is a problem with its line and the rest of the file still counts.
 func LoadSettings(root string) (Settings, []doc.Problem) {
-	st := Settings{BashGate: true}
+	st := Settings{BashGate: true, RoadmapNowCap: 3, RoadmapNextCap: 8}
 	b, err := os.ReadFile(root + "/" + settingsPath)
 	if err != nil {
 		return st, nil
@@ -69,6 +72,24 @@ func LoadSettings(root string) (Settings, []doc.Problem) {
 					continue
 				}
 				st.Docs = append(st.Docs, c)
+			}
+		case "roadmap_now_cap", "roadmap_next_cap":
+			n, ok := 0, v.Kind == yaml.ScalarNode
+			for _, c := range v.Value {
+				if c < '0' || c > '9' || n > 1000 {
+					ok = false
+					break
+				}
+				n = n*10 + int(c-'0')
+			}
+			if !ok || v.Value == "" || n < 1 {
+				bad(v.Line, "bad_setting", k.Value+" must be a whole number above 0")
+				continue
+			}
+			if k.Value == "roadmap_now_cap" {
+				st.RoadmapNowCap = n
+			} else {
+				st.RoadmapNextCap = n
 			}
 		case "bash_gate":
 			switch strings.ToLower(v.Value) {

@@ -14,11 +14,8 @@ import (
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
 )
 
-// parsedDirs are the .trail subdirectories whose files are parsed in this version; deferredDirs hold kinds that wait for a later step and only get a warning.
-var (
-	parsedDirs   = []string{"entries"}
-	deferredDirs = []string{"plan", "roadmap", "decisions"}
-)
+// parsedDirs are the .trail subdirectories whose files are parsed.
+var parsedDirs = []string{"entries", "plan", "roadmap", "decisions"}
 
 type stat struct {
 	mtime time.Time
@@ -37,6 +34,7 @@ type Index struct {
 	Settings Settings
 	files    map[string]*file
 	settings []doc.Problem // problems of .trail/settings.yml, from the last Refresh
+	cache    *view         // links and states across files, dropped when a refresh changes anything
 	only     bool          // see Only
 	needles  [][]byte      // Only: a file holding one of these may name the path
 	dirs     [][]byte      // Only: a file with one of these as a whole `dir:` anchor may name it
@@ -52,7 +50,7 @@ func (ix *Index) Only(p string) *Index {
 	p = path.Clean(filepath.ToSlash(p))
 	ix.needles = [][]byte{[]byte(p)}
 	for dir := path.Dir(p); dir != "." && dir != "/"; dir = path.Dir(dir) {
-		ix.dirs = append(ix.dirs, []byte("dir: "+dir))
+		ix.dirs = append(ix.dirs, []byte("dir: "+dir), []byte("code:"+dir))
 	}
 	ix.only = true
 	return ix
@@ -80,7 +78,7 @@ func (ix *Index) mayName(src []byte) bool {
 			if len(rest) > 0 && rest[0] == '/' {
 				rest = rest[1:]
 			}
-			if len(rest) == 0 || bytes.IndexByte([]byte("\n\r }, "), rest[0]) >= 0 || rest[0] == '"' || rest[0] == '\'' {
+			if len(rest) == 0 || bytes.IndexByte([]byte("\n\r }, ]"), rest[0]) >= 0 || rest[0] == '"' || rest[0] == '\'' {
 				return true
 			}
 		}
@@ -96,7 +94,7 @@ func (ix *Index) Refresh() (int, error) {
 	if err != nil {
 		realRoot = ix.Root
 	}
-	scan := func(dir string, deferred bool) error {
+	scan := func(dir string) error {
 		base := filepath.Join(ix.Root, ".trail", dir)
 		ents, err := os.ReadDir(base)
 		if err != nil {
@@ -125,11 +123,6 @@ func (ix *Index) Refresh() (int, error) {
 				continue
 			}
 			changed++
-			if deferred {
-				ix.files[rel] = &file{stat: st, problems: []doc.Problem{{Path: rel, Line: 1, Rule: "deferred_kind", Severity: doc.Warning,
-					Msg: "files in " + dir + "/ are not read yet: plans, roadmap items and decisions arrive in a later step"}}}
-				continue
-			}
 			src, err := os.ReadFile(filepath.Join(ix.Root, filepath.FromSlash(rel)))
 			if err != nil {
 				if os.IsNotExist(err) { // deleted between the directory listing and the read
@@ -163,12 +156,7 @@ func (ix *Index) Refresh() (int, error) {
 		return nil
 	}
 	for _, d := range parsedDirs {
-		if err := scan(d, false); err != nil {
-			return changed, err
-		}
-	}
-	for _, d := range deferredDirs {
-		if err := scan(d, true); err != nil {
+		if err := scan(d); err != nil {
 			return changed, err
 		}
 	}
@@ -186,6 +174,9 @@ func (ix *Index) Refresh() (int, error) {
 			delete(ix.files, rel)
 			changed++
 		}
+	}
+	if changed > 0 {
+		ix.cache = nil
 	}
 	return changed, nil
 }
@@ -352,6 +343,7 @@ func (ix *Index) Problems() []doc.Problem {
 			}
 		}
 	}
+	out = append(out, ix.crossProblems()...)
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Path != out[j].Path {
 			return out[i].Path < out[j].Path
@@ -361,22 +353,32 @@ func (ix *Index) Problems() []doc.Problem {
 	return out
 }
 
-// Resolve finds a document, and a section of it, by reference: the path of a plain file in a docs folder (`docs/context/core/drive.md`, with or without `./`, `.md` or the checkout's absolute prefix), optionally followed by `#heading-slug`, or an entry id (`id` or `entry:id`).
+// Resolve finds a document, and a section of it, by reference: the path of a plain file in a docs folder (`docs/context/core/drive.md`, with or without `./`, `.md` or the checkout's absolute prefix, and with or without `spec:`), an entry id (`id` or `entry:id`), or `plan:id`, `roadmap:id`, `decision:id`; each optionally followed by `#section`. A bare id is an entry, never a plan.
 func (ix *Index) Resolve(ref string) (*doc.Doc, *doc.Section, error) {
 	name, sec, hasSec := strings.Cut(ref, "#")
-	if strings.HasPrefix(name, "entry:") {
-		name = strings.TrimPrefix(name, "entry:")
+	kind := "entry"
+	if k, rest, ok := strings.Cut(name, ":"); ok && (k == "plan" || k == "roadmap" || k == "decision" || k == "entry" || k == "spec") {
+		kind, name = k, rest
 	} else if filepath.IsAbs(name) {
 		if rel, err := filepath.Rel(ix.Root, name); err == nil && !strings.HasPrefix(rel, "..") {
 			name = filepath.ToSlash(rel)
 		}
 	}
 	name = path.Clean(strings.TrimPrefix(name, "./"))
+	v := ix.view()
 	var found *doc.Doc
-	for _, d := range ix.Docs() {
-		if d.ID == name || (d.Dir == "docs" && d.ID == name+".md") {
+	switch kind {
+	case "plan", "roadmap", "decision":
+		found = v.byKey[kind+":"+name]
+	default:
+		if d := v.byKey["entry:"+name]; d != nil && d.Dir == "entries" && kind == "entry" {
 			found = d
-			break
+		}
+		if found == nil && kind != "entry" || found == nil && strings.Contains(name, "/") {
+			found = v.plain[name]
+			if found == nil {
+				found = v.plain[name+".md"]
+			}
 		}
 	}
 	if found == nil {
@@ -387,7 +389,7 @@ func (ix *Index) Resolve(ref string) (*doc.Doc, *doc.Section, error) {
 	}
 	s := found.Section(sec)
 	if s == nil {
-		return found, nil, fmt.Errorf("%s has no section %q: sections are %s", found.ID, sec, sectionIDs(found))
+		return found, nil, fmt.Errorf("%s has no section %q: sections are %s", found.Ref(), sec, sectionIDs(found))
 	}
 	return found, s, nil
 }
@@ -409,8 +411,10 @@ type SectionHit struct {
 
 // Hits are the sections and entries that name a path.
 type Hits struct {
-	Sections []SectionHit // sections that name the file first, then those that name only its folder
-	Entries  []*doc.Doc
+	Sections  []SectionHit // sections that name the file first, then those that name only its folder
+	Entries   []*doc.Doc
+	Plans     []*doc.Doc // plans whose changes name the file or its folder: live, waiting, finished, replaced, each with State
+	Decisions []*doc.Doc // decisions whose changes name it: live first
 }
 
 // LookPath returns the sections of the plain files that mention p, or the folder it is in, and the entries with a file, range or dir anchor on it. p is relative to the checkout root; a directory is looked up as itself. Only a mention counts, with a path boundary on both sides: `src/a.go` is not named by `src/a.gone`, `lib/src/a.go` or `src/a.go.bak`, and a folder is not named by a path inside it.
@@ -427,8 +431,12 @@ func (ix *Index) LookPath(p string) Hits {
 		}
 	}
 	var h Hits
+	h.Plans, h.Decisions = ix.planHits(p)
 	var folder []SectionHit
 	for _, d := range ix.Docs() {
+		if typed(d) {
+			continue
+		}
 		if d.Dir == "docs" {
 			for i := range d.Sections {
 				s := &d.Sections[i]

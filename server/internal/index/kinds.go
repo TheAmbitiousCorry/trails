@@ -1,0 +1,363 @@
+package index
+
+import (
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/TheAmbitiousCorry/trails/internal/doc"
+)
+
+// typed reports a plan, roadmap item or decision.
+func typed(d *doc.Doc) bool {
+	return d.Dir == "plan" || d.Dir == "roadmap" || d.Dir == "decisions"
+}
+
+// namespace is what a document is called in a link: the declared kind, so a file in the wrong folder still takes its kind's name and clashes with the real one. entry for any of the five entry kinds; "" for a file whose kind could not be read or a plain file.
+func namespace(d *doc.Doc) string {
+	switch d.Kind {
+	case "plan", "roadmap", "decision":
+		return d.Kind
+	case "":
+		return ""
+	}
+	if d.Dir == "entries" {
+		return "entry"
+	}
+	return ""
+}
+
+func key(d *doc.Doc) string { return namespace(d) + ":" + d.ID }
+
+// Rel is one typed link seen from a document: one it writes (Out), or one another document writes to it, named by the inverse key (derived, never typed in this document).
+type Rel struct {
+	Key     string // replaces, roadmap, plan, changes, supersedes, or an inverse: replaced_by, superseded_by, changed_by
+	Out     bool
+	Derived bool
+	Target  string   // the other end as a reference, or a path for code
+	Doc     *doc.Doc // the other document, nil for code or a dangling link
+}
+
+func (r Rel) String() string {
+	s := r.Key + " " + r.Target
+	if r.Derived {
+		s += " (derived)"
+	}
+	return s
+}
+
+var inverse = map[string]string{"replaces": "replaced_by", "supersedes": "superseded_by", "roadmap": "plan", "plan": "roadmap", "changes": "changed_by"}
+
+// view is everything computed across files, rebuilt after a refresh changes something.
+type view struct {
+	byKey map[string]*doc.Doc // namespace:id, the first document by folder order
+	clash map[*doc.Doc]bool   // the documents held back by id_clash
+	out   map[*doc.Doc][]Rel
+	in    map[*doc.Doc][]Rel
+	plain map[string]*doc.Doc
+}
+
+func (ix *Index) view() *view {
+	if ix.cache != nil {
+		return ix.cache
+	}
+	v := &view{byKey: map[string]*doc.Doc{}, clash: map[*doc.Doc]bool{}, out: map[*doc.Doc][]Rel{}, in: map[*doc.Doc][]Rel{}, plain: map[string]*doc.Doc{}}
+	ix.cache = v
+	docs := ix.Docs()
+	for _, d := range docs {
+		switch {
+		case d.Dir == "docs":
+			v.plain[d.ID] = d
+		case namespace(d) == "":
+		case v.byKey[key(d)] == nil:
+			v.byKey[key(d)] = d
+		default:
+			v.clash[d] = true
+		}
+	}
+	for _, d := range docs {
+		if !typed(d) || v.clash[d] {
+			continue
+		}
+		for _, r := range d.Refs {
+			target, tdoc := ix.resolveRef(v, r)
+			if tdoc == d {
+				continue // a link to itself derives nothing
+			}
+			v.out[d] = append(v.out[d], Rel{Key: r.Key, Out: true, Target: target, Doc: tdoc})
+			if tdoc != nil {
+				v.in[tdoc] = append(v.in[tdoc], Rel{Key: inverse[r.Key], Derived: true, Target: d.Ref(), Doc: d})
+			}
+		}
+	}
+	return v
+}
+
+// resolveRef finds what a link points at. It returns the link as a reference string and the document, nil for code, a dangling link or a section that is not there.
+func (ix *Index) resolveRef(v *view, r doc.Ref) (string, *doc.Doc) {
+	switch r.Kind {
+	case "code":
+		return r.String(), nil
+	case "spec":
+		d := v.plain[path.Clean(r.ID)]
+		if d == nil {
+			d = v.plain[path.Clean(r.ID)+".md"]
+		}
+		if d != nil && r.Frag != "" && d.Section(r.Frag) == nil {
+			d = nil
+		}
+		return r.String(), d
+	}
+	d := v.byKey[r.Kind+":"+r.ID]
+	if d != nil && r.Frag != "" && d.Section(r.Frag) == nil {
+		d = nil
+	}
+	return r.String(), d
+}
+
+// Related lists the typed links of a document from both ends: the ones it writes, then the ones other documents write to it under the inverse key (replaced_by, superseded_by, changed_by, and plan or roadmap when only the other end typed it). A link both ends type shows once.
+func (ix *Index) Related(d *doc.Doc) []Rel {
+	v := ix.view()
+	out := append([]Rel(nil), v.out[d]...)
+	for _, r := range v.in[d] {
+		dup := false
+		for _, o := range out {
+			dup = dup || (o.Key == r.Key && o.Doc == r.Doc)
+		}
+		if !dup {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// State is where a document stands: a plan's status (replaced as soon as another plan replaces it, whatever the file says), a decision's live or superseded, a roadmap item's lane. "" for anything else.
+func (ix *Index) State(d *doc.Doc) string {
+	v := ix.view()
+	switch d.Dir {
+	case "plan":
+		for _, r := range v.in[d] {
+			if r.Key == "replaced_by" {
+				return "replaced"
+			}
+		}
+		if d.Status == "" {
+			return "unknown"
+		}
+		return d.Status
+	case "decisions":
+		for _, r := range v.in[d] {
+			if r.Key == "superseded_by" {
+				return "superseded"
+			}
+		}
+		return "live"
+	case "roadmap":
+		return d.Lane
+	}
+	return ""
+}
+
+// Label is State with the rank of a roadmap item, what a list and a search hit print after the kind.
+func (ix *Index) Label(d *doc.Doc) string {
+	if d.Dir == "roadmap" {
+		return fmt.Sprintf("%s #%d", d.Lane, d.Rank)
+	}
+	return ix.State(d)
+}
+
+var stateOrder = map[string]int{"live": 0, "waiting": 1, "finished": 2, "replaced": 3, "superseded": 3}
+
+func (ix *Index) stateRank(d *doc.Doc) int {
+	if n, ok := stateOrder[ix.State(d)]; ok {
+		return n
+	}
+	return 4
+}
+
+// factor scales a search score by how alive the document is: a plan that is live outranks a finished one with the same words.
+func (ix *Index) factor(d *doc.Doc) float64 {
+	switch ix.State(d) {
+	case "waiting":
+		return 0.9
+	case "finished":
+		return 0.6
+	case "replaced", "superseded":
+		return 0.5
+	case "next":
+		return 0.95
+	case "later":
+		return 0.9
+	}
+	return 1
+}
+
+// Typed returns the plans, roadmap items or decisions that are loaded and served (dir is plan, roadmap or decisions). Plans come live first, then waiting, finished, replaced; roadmap items by lane and rank; decisions live first.
+func (ix *Index) Typed(dir string) []*doc.Doc {
+	v := ix.view()
+	var out []*doc.Doc
+	for _, d := range ix.Docs() {
+		if d.Dir == dir && !v.clash[d] && namespace(d) != "" && !(d.Broken && d.Kind == "") {
+			out = append(out, d)
+		}
+	}
+	laneOrder := map[string]int{"now": 0, "next": 1, "later": 2}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if dir == "roadmap" {
+			if laneOrder[a.Lane] != laneOrder[b.Lane] {
+				return laneOrder[a.Lane] < laneOrder[b.Lane]
+			}
+			if a.Rank != b.Rank {
+				return a.Rank < b.Rank
+			}
+			return a.ID < b.ID
+		}
+		if ra, rb := ix.stateRank(a), ix.stateRank(b); ra != rb {
+			return ra < rb
+		}
+		return a.ID < b.ID
+	})
+	return out
+}
+
+// crossProblems are the problems that need more than one file: id_clash, dangling links, the lane caps, ranks, and the two ends of a link disagreeing.
+func (ix *Index) crossProblems() []doc.Problem {
+	v := ix.view()
+	var out []doc.Problem
+	add := func(d *doc.Doc, line int, rule string, sev doc.Severity, format string, a ...any) {
+		if line < 1 {
+			line = 1
+		}
+		out = append(out, doc.Problem{Path: d.Path, Line: line, Rule: rule, Severity: sev, Msg: fmt.Sprintf(format, a...)})
+	}
+	for d := range v.clash {
+		first := v.byKey[key(d)]
+		add(d, 1, "id_clash", doc.Error, "%s is also the id of %s, which is served; this file is held back and searchable by its path: rename one of them", key(d), first.Path)
+	}
+	for _, d := range ix.Docs() {
+		if !typed(d) || v.clash[d] || (d.Broken && d.Kind == "") {
+			continue
+		}
+		for _, r := range d.Refs {
+			if (r.Kind == "plan" || r.Kind == "decision") && r.ID == d.ID && namespace(d) == r.Kind && (r.Key == "replaces" || r.Key == "supersedes") {
+				add(d, r.Line, "self_ref", doc.Error, "%s names %s, the document it is in", r.Key, r.String())
+				continue
+			}
+			if target, tdoc := ix.resolveRef(v, r); tdoc == nil && r.Kind != "code" {
+				add(d, r.Line, "dangling_ref", doc.Error, "%s names %s, which is not %s on this checkout", r.Key, target, article(r.Kind))
+			}
+		}
+	}
+	// plan status against the plans that replace it
+	for _, d := range ix.Typed("plan") {
+		by := ""
+		for _, r := range v.in[d] {
+			if r.Key == "replaced_by" {
+				by = r.Target
+			}
+		}
+		replaced := by != ""
+		switch {
+		case replaced && d.Status != "replaced" && d.Status != "":
+			add(d, d.KeyLine["status"], "status_mismatch", doc.Warning, "status is %s but %s replaces this plan: set status: replaced", d.Status, by)
+		case !replaced && d.Status == "replaced":
+			add(d, d.KeyLine["status"], "replaced_by_missing", doc.Warning, "status is replaced but no plan lists it under replaces")
+		}
+	}
+	// the two ends of plan and roadmap names
+	for _, d := range ix.Typed("plan") {
+		for _, r := range v.out[d] {
+			if r.Key != "roadmap" || r.Doc == nil {
+				continue
+			}
+			for _, back := range v.out[r.Doc] {
+				if back.Key == "plan" && back.Doc != nil && back.Doc != d {
+					add(d, d.KeyLine["roadmap"], "link_mismatch", doc.Warning, "roadmap names %s, which names %s as its plan", r.Target, back.Target)
+				}
+			}
+		}
+	}
+	for _, d := range ix.Typed("roadmap") {
+		for _, r := range v.out[d] {
+			if r.Key != "plan" || r.Doc == nil {
+				continue
+			}
+			for _, back := range v.out[r.Doc] {
+				if back.Key == "roadmap" && back.Doc != nil && back.Doc != d {
+					add(d, d.KeyLine["plan"], "link_mismatch", doc.Warning, "plan names %s, which names %s as its roadmap item", r.Target, back.Target)
+				}
+			}
+		}
+	}
+	// lanes: caps, and ranks that do not order
+	caps := map[string]int{"now": ix.Settings.RoadmapNowCap, "next": ix.Settings.RoadmapNextCap}
+	byLane := map[string][]*doc.Doc{}
+	for _, d := range ix.Typed("roadmap") {
+		if d.Lane != "" {
+			byLane[d.Lane] = append(byLane[d.Lane], d)
+		}
+	}
+	for lane, items := range byLane {
+		if c, ok := caps[lane]; ok && c > 0 && len(items) > c {
+			for _, d := range items[c:] {
+				add(d, d.KeyLine["lane"], "lane_cap", doc.Error, "lane %s holds %d items and the cap is %d: move this one to a later lane or finish another first", lane, len(items), c)
+			}
+		}
+		for i := 1; i < len(items); i++ {
+			if items[i].Rank == items[i-1].Rank && items[i].Rank > 0 {
+				add(items[i], items[i].KeyLine["rank"], "dup_rank", doc.Warning, "rank %d is also the rank of %s in lane %s, so their order is by id", items[i].Rank, items[i-1].Ref(), lane)
+			}
+		}
+	}
+	return out
+}
+
+func article(kind string) string {
+	switch kind {
+	case "entry", "spec":
+		return "an " + kind
+	}
+	return "a " + kind
+}
+
+// codeCovers reports whether a code link names p: the file itself, or a folder that holds it (written with a slash, or an existing directory).
+func (ix *Index) codeCovers(r doc.Ref, p string) bool {
+	if r.Kind != "code" {
+		return false
+	}
+	c := path.Clean(r.ID)
+	if c == p {
+		return true
+	}
+	if !strings.HasPrefix(p, c+"/") {
+		return false
+	}
+	if strings.HasSuffix(r.ID, "/") {
+		return true
+	}
+	fi, err := os.Stat(filepath.Join(ix.Root, filepath.FromSlash(c)))
+	return err == nil && fi.IsDir()
+}
+
+// planHits finds the plans and decisions whose `changes:` name p, live before waiting and a finished or replaced one last.
+func (ix *Index) planHits(p string) (plans, decisions []*doc.Doc) {
+	for _, dir := range []string{"plan", "decisions"} {
+		for _, d := range ix.Typed(dir) {
+			for _, r := range d.Refs {
+				if r.Key == "changes" && ix.codeCovers(r, p) {
+					if dir == "plan" {
+						plans = append(plans, d)
+					} else {
+						decisions = append(decisions, d)
+					}
+					break
+				}
+			}
+		}
+	}
+	return plans, decisions
+}
