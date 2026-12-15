@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -224,7 +225,11 @@ func (p *parser) str(n *yaml.Node, key string) string {
 		p.add(ln(n), "bad_value", Error, "%s must be one line of text", key)
 		return ""
 	}
-	return strings.TrimSpace(n.Value)
+	v := strings.TrimSpace(n.Value)
+	if strings.Contains(v, "\n") {
+		p.add(ln(n), "bad_value", Error, "%s must be one line of text", key)
+	}
+	return v
 }
 
 func (p *parser) strList(n *yaml.Node, key string) []string {
@@ -286,7 +291,12 @@ func (p *parser) frontMatter(m *yaml.Node) {
 		case "aliases":
 			d.Aliases = p.strList(v, "aliases")
 		case "dormant":
-			d.Dormant = p.str(v, "dormant") == "true"
+			switch b := p.str(v, "dormant"); b {
+			case "true", "false":
+				d.Dormant = b == "true"
+			default:
+				p.add(ln(v), "bad_value", Error, "dormant must be true or false")
+			}
 		case "anchors":
 			p.anchors(v)
 		case "links":
@@ -304,13 +314,8 @@ func (p *parser) frontMatter(m *yaml.Node) {
 }
 
 func parseDate(s string) (string, error) {
-	if len(s) != 10 || s[4] != '-' || s[7] != '-' {
-		return "", fmt.Errorf("bad")
-	}
-	for i, c := range s {
-		if i != 4 && i != 7 && (c < '0' || c > '9') {
-			return "", fmt.Errorf("bad")
-		}
+	if _, err := time.Parse("2006-01-02", s); err != nil {
+		return "", err
 	}
 	return s, nil
 }
