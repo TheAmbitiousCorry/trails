@@ -92,7 +92,7 @@ type Doc struct {
 var (
 	idRe       = regexp.MustCompile(`^[a-z0-9-]{1,80}$`)
 	headingRe  = regexp.MustCompile(`^ {0,3}(#{1,3})[ \t]+(\S.*?)(?:[ \t]+#+)?[ \t]*$`)
-	slugStrip  = regexp.MustCompile(`[^a-z0-9]+`)
+	slugStrip  = regexp.MustCompile(`[^\p{L}\p{N}\p{M}]+`)
 	rangeRe    = regexp.MustCompile(`^(.+):(\d+)-(\d+)$`)
 	computed   = map[string]bool{"tier": true, "tier_before_stale": true, "updated_at": true, "superseded_by": true, "promoted_by": true}
 	linkRels   = map[string]bool{"requires": true, "see_also": true, "supersedes": true, "conflicts_with": true}
@@ -100,11 +100,11 @@ var (
 	anchorAux  = map[string]bool{"hash": true, "fetched": true, "produced_by": true}
 )
 
-// Slug is the section id a heading gets: lowercase letters and digits joined by single hyphens.
+// Slug is the section id a heading gets: lowercase letters and digits of any script joined by single hyphens, at most 80 characters.
 func Slug(heading string) string {
 	s := strings.Trim(slugStrip.ReplaceAllString(strings.ToLower(heading), "-"), "-")
-	if len(s) > 80 {
-		s = strings.Trim(s[:80], "-")
+	if r := []rune(s); len(r) > 80 {
+		s = strings.Trim(string(r[:80]), "-")
 	}
 	return s
 }

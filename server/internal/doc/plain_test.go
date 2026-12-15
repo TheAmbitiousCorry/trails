@@ -147,3 +147,15 @@ func TestSectionAcceptsALooseSpelling(t *testing.T) {
 		t.Fatal("section lookup")
 	}
 }
+
+func TestHeadingsInOtherScriptsGetTheirOwnIDs(t *testing.T) {
+	src := "## Только русский\n\nтекст\n\n## 日本語\n\n本文\n\n## Café au lait\n\nx\n\n## ???\n\ny\n\n## " + strings.Repeat("é", 100) + "\n\nz\n"
+	d, _ := Split("docs/x.md", []byte(src))
+	want := "только-русский,日本語,café-au-lait,section," + strings.Repeat("é", 80)
+	if got := ids(d); got != want {
+		t.Fatalf("ids %q, want %q", got, want)
+	}
+	if s := d.Section("Только русский"); s == nil || s.ID != "только-русский" {
+		t.Fatalf("a heading spelled out is not found: %v", s)
+	}
+}
