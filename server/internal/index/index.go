@@ -291,6 +291,17 @@ func (ix *Index) Trust(d *doc.Doc) doc.Trust {
 	return doc.Judge(v.confirms, u.Kind, doc.UnitHash(d), v.exportOK)
 }
 
+// AgentOnly is what every reader says of a decision no owner's line confirms.
+const AgentOnly = "recorded by an agent, not confirmed by the owner"
+
+// Vouch is AgentOnly for a decision file whose current words, decider and date no user's confirmation line holds, and "" otherwise. Agents' lines alone never clear it: a decision is the owner's, so only the owner's line does. It still shows and still guides agents.
+func (ix *Index) Vouch(d *doc.Doc) string {
+	if d.Dir != "decisions" || ix.Trust(d).User {
+		return ""
+	}
+	return AgentOnly
+}
+
 // maxDocBytes is the largest plain Markdown file read in place; a bigger one is a warning and is left out.
 const maxDocBytes = 4 << 20
 

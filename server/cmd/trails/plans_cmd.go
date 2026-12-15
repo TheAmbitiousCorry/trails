@@ -24,12 +24,20 @@ func stateTag(ix *index.Index, d *doc.Doc) string {
 		}
 	case "superseded":
 		if by := relTargets(ix, d, "superseded_by"); by != "" {
-			return "[superseded by " + by + "]"
+			return "[superseded by " + by + vouch(ix, d) + "]"
 		}
 	case "":
 		return ""
 	}
-	return "[" + ix.Label(d) + "]"
+	return "[" + ix.Label(d) + vouch(ix, d) + "]"
+}
+
+// vouch is "; recorded by an agent, not confirmed by the owner" for a decision no owner's line confirms, to put inside a bracket.
+func vouch(ix *index.Index, d *doc.Doc) string {
+	if v := ix.Vouch(d); v != "" {
+		return "; " + v
+	}
+	return ""
 }
 
 // relTargets joins the targets of every link of d under key, so a plan two plans replaced names both.
@@ -66,7 +74,7 @@ func stepsLine(d *doc.Doc) string {
 // typeLabel is what a search hit prints for its size: the kind and where it stands.
 func typeLabel(ix *index.Index, d *doc.Doc) string {
 	kind := map[string]string{"plans": "plan", "roadmap": "roadmap", "decisions": "decision"}[d.Dir]
-	return kind + ", " + ix.Label(d)
+	return kind + ", " + ix.Label(d) + vouch(ix, d)
 }
 
 // relLines prints the typed links of a document, written and derived, one per line.
@@ -91,6 +99,9 @@ func typedHead(ix *index.Index, d *doc.Doc) string {
 		fmt.Fprintf(&b, "  lane: %s, rank %d\n  outcome: %s\n  why: %s\n", d.Lane, d.Rank, d.Outcome, d.Why)
 	case "decisions":
 		fmt.Fprintf(&b, "  status: %s\n  decided by %s on %s\n  words: %s\n", ix.State(d), d.DecidedBy, d.DecidedAt, clip(strings.Join(strings.Fields(d.Words), " "), 300))
+		if v := ix.Vouch(d); v != "" {
+			fmt.Fprintf(&b, "  %s\n", v)
+		}
 	}
 	for _, l := range relLines(ix, d, false) {
 		fmt.Fprintf(&b, "  %s\n", l)

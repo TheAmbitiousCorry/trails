@@ -36,7 +36,7 @@ func TestLookPathNamesLivePlanDecisionAndSpecSectionLiveBeforeWaiting(t *testing
 		t.Fatalf("code %d", code)
 	}
 	order(t, out, "plan:credit-notes", "[live]", "plan:ledger-export", "[waiting]", "plan:void-only", "[replaced by plan:credit-notes]",
-		"decision:credit-notes-are-documents", "[live]", "Never edit an issued invoice", "decision:void-by-edit", "[superseded by decision:credit-notes-are-documents]",
+		"decision:credit-notes-are-documents", "[live; recorded by an agent, not confirmed by the owner]", "Never edit an issued invoice", "decision:void-by-edit", "[superseded by decision:credit-notes-are-documents; recorded by an agent, not confirmed by the owner]",
 		"docs/context/billing.md#voiding")
 	if !strings.Contains(out, "trails read plan:credit-notes") || !strings.Contains(out, "trails read docs/context/billing.md#voiding") {
 		t.Errorf("no read commands:\n%s", out)

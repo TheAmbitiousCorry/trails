@@ -375,8 +375,11 @@ func runRead(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	text := ""
+	if v := ix.Vouch(d); v != "" {
+		text = "--- " + d.Ref() + ": " + v + "\n"
+	}
 	if s != nil {
-		text = s.Full + "\n"
+		text += s.Full + "\n"
 		if s.Cut > 0 {
 			text += fmt.Sprintf("\n--- %s are not included because the section is long: trails outline %s\n", plural(s.Cut, "subsection"), doc.ShellQuote(d.Ref()+"#"+s.ID))
 		}
@@ -386,7 +389,7 @@ func runRead(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "trails read:", err)
 			return 1
 		}
-		text = string(b)
+		text += string(b)
 		if typedDoc(d) {
 			if ls := relLines(ix, d, true); len(ls) > 0 {
 				if !strings.HasSuffix(text, "\n") {
