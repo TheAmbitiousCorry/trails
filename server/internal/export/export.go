@@ -104,11 +104,25 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	}
 	ck := &Checks{Checker: anchor.Checker{Repo: repo}}
 
+	planned, err := planMapFile(repo, src)
+	if err != nil {
+		return nil, err
+	}
+	rep.NewSigns, rep.NewTags, rep.Unholdable = planned.NewSigns, planned.NewTags, planned.Unholdable
+	signs, err := signNames(planned.Text)
+	if err != nil {
+		return nil, err
+	}
+
 	files := map[string]*built{}
 	written := map[string]bool{}
 	for _, e := range src.Entries {
 		if e.StagedBranch != "" && e.StagedBranch != rep.Branch {
 			rep.OtherBranch = append(rep.OtherBranch, Held{e.ID, "staged on branch " + e.StagedBranch + ", export again on that branch"})
+			continue
+		}
+		if e.Sign != "root" && !signs[e.Sign] {
+			rep.Held = append(rep.Held, Held{e.ID, "its sign " + fmt.Sprintf("%q", e.Sign) + " is not one map.md can name (the id must be the slug of the sign's title, and the sign must exist)"})
 			continue
 		}
 		b, why := tryBuild(ctx, ck, e, out[e.ID])
@@ -120,11 +134,6 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		written[e.ID] = true
 	}
 
-	planned, err := planMapFile(repo, src)
-	if err != nil {
-		return nil, err
-	}
-	rep.NewSigns, rep.NewTags, rep.Unholdable = planned.NewSigns, planned.NewTags, planned.Unholdable
 	rep.Dropped = dropped(src, written, o.History)
 
 	trail := filepath.Join(repo, ".trail")

@@ -203,3 +203,21 @@ func compareMap(text []byte, signs []Sign, tags []Tag) ([]Diff, error) {
 	}
 	return ds, nil
 }
+
+// signNames is the set of sign ids a map.md text names: the slug of every sign title in it.
+func signNames(text string) (map[string]bool, error) {
+	m, err := store.ParseMap(strings.NewReader(text))
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	var walk func(list []*store.MapSign)
+	walk = func(list []*store.MapSign) {
+		for _, s := range list {
+			out[store.Slug(s.Title, "sign")] = true
+			walk(s.Children)
+		}
+	}
+	walk(m.Signs)
+	return out, nil
+}
