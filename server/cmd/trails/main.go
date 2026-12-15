@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -23,46 +24,53 @@ import (
 const sweepEvery = 6 * time.Hour
 
 func main() {
-	args := os.Args[1:]
+	code, serveArgs := dispatch(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	if serveArgs == nil {
+		os.Exit(code)
+	}
+	serve(serveArgs)
+}
+
+// dispatch runs the command named by args[0] and returns its exit code. For `serve` it runs nothing and returns the flags that follow, never nil, for the caller to start the server with.
+func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, []string) {
 	if len(args) > 0 && len(args[0]) > 0 && args[0][0] == '-' {
-		fmt.Fprint(os.Stderr, usage)
+		fmt.Fprint(stderr, usage)
 		if args[0] == "-h" || args[0] == "--help" || args[0] == "-help" {
-			os.Exit(0)
+			return 0, nil
 		}
-		fmt.Fprintf(os.Stderr, "trails: %s came before the command; flags follow it, as in: trails status %s\n", args[0], args[0])
-		os.Exit(2)
+		fmt.Fprintf(stderr, "trails: %s came before the command; flags follow it, as in: trails status %s\n", args[0], args[0])
+		return 2, nil
 	}
-	if len(args) > 0 && len(args[0]) > 0 {
-		cmd := args[0]
-		args = args[1:]
-		switch cmd {
-		case "serve":
-		case "register":
-			os.Exit(runRegister(args, os.Stdout, os.Stderr))
-		case "open":
-			os.Exit(runOpen(args, os.Stdout, os.Stderr))
-		case "status":
-			os.Exit(runStatus(args, os.Stdout, os.Stderr))
-		case "mcp":
-			os.Exit(runMCP(args, os.Stdin, os.Stdout, os.Stderr))
-		case "check":
-			os.Exit(runCheck(args, os.Stdout, os.Stderr))
-		case "outline":
-			os.Exit(runOutline(args, os.Stdout, os.Stderr))
-		case "read":
-			os.Exit(runRead(args, os.Stdout, os.Stderr))
-		case "search":
-			os.Exit(runSearch(args, os.Stdout, os.Stderr))
-		case "look":
-			os.Exit(runLook(args, os.Stdout, os.Stderr))
-		case "hook":
-			os.Exit(runHook(args, os.Stdin, os.Stdout, os.Stderr))
-		default:
-			fmt.Fprintf(os.Stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read, search, look or hook\n", cmd)
-			os.Exit(2)
-		}
+	if len(args) == 0 || len(args[0]) == 0 {
+		return 0, []string{}
 	}
-	serve(args)
+	cmd, args := args[0], args[1:]
+	switch cmd {
+	case "serve":
+		return 0, append([]string{}, args...)
+	case "register":
+		return runRegister(args, stdout, stderr), nil
+	case "open":
+		return runOpen(args, stdout, stderr), nil
+	case "status":
+		return runStatus(args, stdout, stderr), nil
+	case "mcp":
+		return runMCP(args, stdin, stdout, stderr), nil
+	case "check":
+		return runCheck(args, stdout, stderr), nil
+	case "outline":
+		return runOutline(args, stdout, stderr), nil
+	case "read":
+		return runRead(args, stdout, stderr), nil
+	case "search":
+		return runSearch(args, stdout, stderr), nil
+	case "look":
+		return runLook(args, stdout, stderr), nil
+	case "hook":
+		return runHook(args, stdin, stdout, stderr), nil
+	}
+	fmt.Fprintf(stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read, search, look or hook\n", cmd)
+	return 2, nil
 }
 
 const usage = `usage: trails <command> [flags]
@@ -98,15 +106,57 @@ func serve(args []string) {
 	addr := flag.String("addr", listenDefault, "listen address (default $TRAILS_ADDR, else 127.0.0.1 on $TRAILS_PORT, else "+fallbackAddr+")")
 	home := flag.String("home", trailsHome(), "Trail home (default $TRAILS_HOME, else ~/.trail)")
 	flag.CommandLine.Parse(args)
-	if err := run(repos, *addr, *home); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	err := run(ctx, repos, *addr, *home)
+	var held *errHeld
+	if errors.As(err, &held) {
+		fmt.Fprintln(os.Stderr, held)
+		stop()
+		os.Exit(1)
+	}
+	if err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(repos []string, addr, home string) error {
+// errHeld is returned by run when another server already holds the home.
+type errHeld struct {
+	home, addr string
+	pid        int
+}
+
+func (e *errHeld) Error() string {
+	if e.addr == "" {
+		return fmt.Sprintf("Trails: a server is starting or running on %s; use it, or stop it first", e.home)
+	}
+	return fmt.Sprintf("Trails: a server already holds %s at %s (pid %d); use it, or stop it first", e.home, e.addr, e.pid)
+}
+
+// run serves until ctx ends. It returns *errHeld, having opened nothing, when another server holds home.
+func run(ctx context.Context, repos []string, addr, home string) error {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
 	}
+	// Check first, open after: nothing below this block runs when another server holds the home.
+	lock, got, err := lockHome(home)
+	if err != nil {
+		return err
+	}
+	if !got {
+		held := &errHeld{home: home}
+		held.addr, held.pid, _ = readServerFile(home)
+		return held
+	}
+	defer lock.Close()
+	if held, pid, ok := readServerFile(home); ok && answers(held) {
+		return &errHeld{home: home, addr: held, pid: pid}
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
 	reg := project.NewRegistry(home, sweepEvery)
 	defer reg.Close()
 	reg.OpenKnown()
@@ -121,15 +171,6 @@ func run(repos []string, addr, home string) error {
 		if _, err := reg.Open(repo); err != nil {
 			return err
 		}
-	}
-
-	if held, pid, ok := readServerFile(home); ok && answers(held) {
-		fmt.Fprintf(os.Stderr, "Trails: a server already holds %s at %s (pid %d); use it, or stop it first\n", home, held, pid)
-		os.Exit(1)
-	}
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return err
 	}
 	serverFile := filepath.Join(home, "server")
 	line := fmt.Sprintf("%s %d\n", ln.Addr(), os.Getpid())
@@ -146,10 +187,8 @@ func run(repos []string, addr, home string) error {
 	}
 	fmt.Printf("trails: listening on http://%s\n", ln.Addr())
 	srv := &http.Server{Handler: mcp.Handler(reg, ln.Addr().String())}
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
-		<-sig
+		<-ctx.Done()
 		srv.Shutdown(context.Background())
 	}()
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
