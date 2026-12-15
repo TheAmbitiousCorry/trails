@@ -326,3 +326,26 @@ func TestAHookThatFailsPrintsNothing(t *testing.T) {
 		t.Fatalf("%q", out)
 	}
 }
+
+// With no home to keep its state in, a hook must not keep it somewhere else: a folder made under the working directory lands in the checkout and is not shared between two directories, so the agent would be refused again. A relative home is the same thing, since the directory changes between two calls.
+func TestWithoutAnAbsoluteHomeNothingIsRefusedAndNothingIsWritten(t *testing.T) {
+	for _, home := range []string{"", "rel-home"} {
+		root, env := repo(t)
+		env.Home = home
+		work := t.TempDir()
+		t.Chdir(work)
+		for _, cwd := range []string{work, root} {
+			t.Chdir(cwd)
+			if out := run(t, "pre-read", env, read(filepath.Join(root, "src/a.go"))); out != "" {
+				t.Fatalf("home %q, cwd %s: refused with nowhere to remember it: %s", home, cwd, out)
+			}
+		}
+		for _, dir := range []string{work, root} {
+			for _, name := range []string{"hooktest001", "rel-home"} {
+				if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+					t.Fatalf("home %q: %s/%s was written", home, dir, name)
+				}
+			}
+		}
+	}
+}

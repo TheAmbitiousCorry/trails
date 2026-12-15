@@ -117,6 +117,9 @@ func Run(event string, stdin []byte, env Env) (string, error) {
 	if agent == "" {
 		agent = "session-" + in.SessionID
 	}
+	if !filepath.IsAbs(env.Home) { // state under a relative path would land in whatever directory the call ran in
+		return "", nil
+	}
 	g, err := newGate(env.Home, project, agent)
 	if err != nil {
 		return "", nil
