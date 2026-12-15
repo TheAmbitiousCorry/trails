@@ -19,4 +19,4 @@ Core
 8. [Adapters](./core/adapters.md)
    > Agent neutrality: what the server offers every runtime, the two hook endpoints, what an adapter contains.
 9. [Documents](./core/documents.md)
-   > Entries as files under `.trail/`: front matter, problems, and the `check`, `outline`, `read`, `search` and `look` commands.
+   > Entries as files under `.trail/` and plain Markdown read in place from the folders in `.trail/settings.yml`: formats, problems, and the `check`, `outline`, `read`, `search` and `look` commands.

@@ -3,6 +3,7 @@ package index
 import (
 	"fmt"
 	"math"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -25,7 +26,8 @@ type SearchHit struct {
 	Doc     *doc.Doc
 	Section *doc.Section // nil for an entry
 	Score   float64
-	Parts   int // how many parts `trails read` prints it in
+	Good    bool // most of the query's words are in it, or a whole identifier or phrase of the query
+	Parts   int  // how many parts `trails read` prints it in
 	Lines   []SnippetLine
 }
 
@@ -245,31 +247,47 @@ func (t term) tf(u *unit) float64 {
 	return u.counts[t.text]
 }
 
-// Search ranks the sections of every spec, and every entry, against a query by word matching: the content words of the query, code-like tokens kept whole, quoted phrases and the whole query as a phrase, scored like BM25 over each section with extra weight for the heading and read_when, times the square of the share of words found. in limits it to one document. It reads only the loaded files.
-func (ix *Index) Search(query, in string) ([]SearchHit, error) {
-	terms := parseQuery(query)
-	if len(terms) == 0 {
-		return nil, fmt.Errorf("no words to search for")
-	}
-	in = strings.TrimPrefix(strings.TrimPrefix(in, "spec:"), "entry:")
+// units are the searchable pieces: every entry whole, and every section of every plain file, limited to the document `in` names when it is not empty.
+func (ix *Index) units(in string) ([]*unit, error) {
 	var units []*unit
 	var ids []string
+	var only *doc.Doc
+	if in != "" {
+		d, s, err := ix.Resolve(in)
+		if err != nil || s != nil {
+			for _, d := range ix.Docs() {
+				ids = append(ids, d.ID)
+			}
+			return nil, fmt.Errorf("no document %q to search in: documents are %s", in, strings.Join(ids, ", "))
+		}
+		only = d
+	}
 	for _, d := range ix.Docs() {
-		ids = append(ids, d.ID)
-		if in != "" && d.ID != in {
+		if only != nil && d != only {
 			continue
 		}
 		if d.Dir == "entries" {
 			units = append(units, newUnit(SearchHit{Doc: d}, d.Title, d.ReadWhen, d.Body, d.Raw, 1, 0))
 			continue
 		}
+		stem := strings.TrimSuffix(path.Base(d.ID), ".md")
 		for i := range d.Sections {
 			s := &d.Sections[i]
-			units = append(units, newUnit(SearchHit{Doc: d, Section: s}, s.Heading, s.ReadWhen, s.Body, s.Text, s.Line, 1))
+			units = append(units, newUnit(SearchHit{Doc: d, Section: s}, s.Heading, d.Title+" "+stem, s.Body, s.Text, s.Line, 1))
 		}
 	}
-	if in != "" && len(units) == 0 {
-		return nil, fmt.Errorf("no document %q to search in: documents are %s", in, strings.Join(ids, ", "))
+	return units, nil
+}
+
+// Search ranks the sections of every plain file, and every entry, against a query by word matching: the content words of the query, code-like tokens kept whole, quoted phrases and the whole query as a phrase, scored like BM25 over each section with extra weight for the heading and for the file's title and name, times the square of the share of words found. A hit is Good when it holds at least 60% of the query's words, or a whole code-like token or phrase of it. in limits it to one document. It reads only the loaded files.
+func (ix *Index) Search(query, in string) ([]SearchHit, error) {
+	terms := parseQuery(query)
+	if len(terms) == 0 {
+		return nil, fmt.Errorf("no words to search for")
+	}
+	units, err := ix.units(in)
+	if err != nil {
+		return nil, err
 	}
 	var nWords float64
 	var avg float64
@@ -299,6 +317,7 @@ func (ix *Index) Search(query, in string) ([]SearchHit, error) {
 	var hits []SearchHit
 	for _, u := range units {
 		var score, found float64
+		strong := false
 		for i, t := range terms {
 			tf := t.tf(u)
 			if tf == 0 {
@@ -306,6 +325,8 @@ func (ix *Index) Search(query, in string) ([]SearchHit, error) {
 			}
 			if t.kind == word {
 				found++
+			} else {
+				strong = true
 			}
 			idf := math.Log(1 + (n-df[i]+0.5)/(df[i]+0.5))
 			const k = 1.2
@@ -319,6 +340,7 @@ func (ix *Index) Search(query, in string) ([]SearchHit, error) {
 			cov = found / nWords
 		}
 		h := u.hit
+		h.Good = strong || cov >= 0.6
 		h.Score = score * cov * cov
 		pages := doc.Pages(u.text, doc.PageBytes)
 		h.Parts = len(pages)
@@ -428,4 +450,63 @@ func clipAround(l string, pos int) string {
 		out += "..."
 	}
 	return out
+}
+
+// Nearest names the k sections (or entries) closest to a query that has no good match: the best by the word score first, then, to fill k, those whose heading and file name share the most letter triples with the query. A query that shares nothing with any of them names none.
+func (ix *Index) Nearest(query string, k int) []SearchHit {
+	var out []SearchHit
+	seen := map[string]bool{}
+	if hits, err := ix.Search(query, ""); err == nil {
+		for _, h := range hits {
+			if len(out) == k {
+				return out
+			}
+			out = append(out, h)
+			seen[h.Ref()] = true
+		}
+	}
+	units, _ := ix.units("")
+	q := trigrams(alnumNorm(query))
+	type scored struct {
+		h SearchHit
+		s float64
+	}
+	var cs []scored
+	for _, u := range units {
+		if seen[u.hit.Ref()] {
+			continue
+		}
+		title := u.hit.Doc.Title
+		if u.hit.Section != nil {
+			title = u.hit.Section.Heading + " " + u.hit.Doc.ID
+		}
+		t := trigrams(alnumNorm(title))
+		inter := 0
+		for g := range q {
+			if t[g] {
+				inter++
+			}
+		}
+		if inter == 0 {
+			continue
+		}
+		cs = append(cs, scored{u.hit, float64(inter) / float64(len(q)+len(t)-inter)})
+	}
+	sort.SliceStable(cs, func(i, j int) bool { return cs[i].s > cs[j].s })
+	for _, c := range cs {
+		if len(out) == k {
+			break
+		}
+		out = append(out, c.h)
+	}
+	return out
+}
+
+func trigrams(s string) map[string]bool {
+	g := map[string]bool{}
+	r := []rune(s)
+	for i := 0; i+3 <= len(r); i++ {
+		g[string(r[i:i+3])] = true
+	}
+	return g
 }

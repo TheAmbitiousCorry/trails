@@ -53,27 +53,24 @@ type Anchor struct {
 	Line       int
 }
 
-// Section is one `##` part of a spec.
+// Section is one `##` or `###` part of a plain Markdown file, or the text before the first of them (Level 1).
 type Section struct {
-	ID        string
-	Level     int // 2 for a `##` section, 3 for a `###` heading that carries a read_when line
-	Heading   string
-	Line      int
-	ReadWhen  string
-	Covers    []string
-	HasCovers bool
-	Body      string // text after the field block, blank lines around it trimmed
-	Text      string // the section as written, heading through last line, trailing blank lines trimmed
-	Raw       string // the section's bytes exactly, heading through the line before the next heading
-	Words     int
-	Hash      string
+	ID      string
+	Level   int // 1 for the text before the first heading, 2 for `##`, 3 for `###`
+	Heading string
+	Line    int    // file line of the heading
+	Body    string // text after the heading line, blank lines around it trimmed
+	Text    string // the section's own text: heading through the line before the next `##` or `###`, trailing blank lines trimmed
+	Full    string // Text, and for a `##` the `###` sections under it when the whole stays within SectionWordCap; else Text
+	Cut     int    // `###` sections under a `##` that Full leaves out
+	Words   int    // words of Body
 }
 
 // Doc is one parsed file. A file that does not parse comes back with Broken set and its raw text in Raw.
 type Doc struct {
 	Path     string
 	ID       string // file stem
-	Dir      string // entries
+	Dir      string // entries, or docs for a plain Markdown file read in place
 	Kind     string
 	Sign     string
 	Title    string
@@ -94,8 +91,7 @@ type Doc struct {
 
 var (
 	idRe       = regexp.MustCompile(`^[a-z0-9-]{1,80}$`)
-	headingRe  = regexp.MustCompile(`^##\s+(\S.*?)(?:\s+#+)?\s*$`)
-	heading3Re = regexp.MustCompile(`^###\s+(\S.*?)(?:\s+#+)?\s*$`)
+	headingRe  = regexp.MustCompile(`^ {0,3}(#{1,3})[ \t]+(\S.*?)(?:[ \t]+#+)?[ \t]*$`)
 	slugStrip  = regexp.MustCompile(`[^a-z0-9]+`)
 	rangeRe    = regexp.MustCompile(`^(.+):(\d+)-(\d+)$`)
 	computed   = map[string]bool{"tier": true, "tier_before_stale": true, "updated_at": true, "superseded_by": true, "promoted_by": true}
@@ -413,6 +409,17 @@ func (p *parser) anchors(n *yaml.Node) {
 	}
 }
 
+// RepoPathProblem says why p cannot name a place inside the checkout (absolute, climbing out, a backslash, or a secrets file), or returns "".
+func RepoPathProblem(p string) string {
+	switch {
+	case leavesRepo(p):
+		return "is outside the repo: use a path relative to the repo root"
+	case refusedPath(p):
+		return "is a secrets or environment file"
+	}
+	return ""
+}
+
 // leavesRepo reports a path that is absolute or climbs out of the checkout once cleaned. A backslash or a drive letter is refused too, so the same file cannot mean two things on two systems.
 func leavesRepo(p string) bool {
 	if strings.ContainsAny(p, "\\") || (len(p) > 2 && p[1] == ':' && p[2] == '/') {
@@ -470,14 +477,14 @@ func fence(line string) (ch byte, n int, rest string, ok bool) {
 	return t[0], n, strings.TrimRight(t[n:], " \t\r"), true
 }
 
-// Heading is a `##` or `###` heading outside code fences and HTML comments.
+// Heading is a `#`, `##` or `###` heading outside code fences and HTML comments.
 type Heading struct {
 	Index int // index in the scanned lines
-	Level int // 2 or 3
+	Level int // 1, 2 or 3
 	Text  string
 }
 
-// ScanHeadings finds the `##` and `###` headings of a text, skipping code fences and multi-line HTML comments by the CommonMark rules. fenceAt and commentAt are the indexes of a fence or comment that is never closed, or -1.
+// ScanHeadings finds the `#`, `##` and `###` headings of a text, up to three spaces of indent allowed, skipping code fences and multi-line HTML comments by the CommonMark rules. fenceAt and commentAt are the indexes of a fence or comment that is never closed, or -1.
 func ScanHeadings(lines []string) (heads []Heading, fenceAt, commentAt int) {
 	var open byte // the character of the fence we are inside, 0 outside
 	openLen, openLine := 0, -1
@@ -504,10 +511,8 @@ func ScanHeadings(lines []string) (heads []Heading, fenceAt, commentAt int) {
 		if open != 0 {
 			continue
 		}
-		if m := headingRe.FindStringSubmatch(l); m != nil && !strings.HasPrefix(l, "###") {
-			heads = append(heads, Heading{i, 2, m[1]})
-		} else if m := heading3Re.FindStringSubmatch(l); m != nil {
-			heads = append(heads, Heading{i, 3, m[1]})
+		if m := headingRe.FindStringSubmatch(l); m != nil {
+			heads = append(heads, Heading{i, len(m[1]), m[2]})
 		}
 	}
 	fenceAt, commentAt = -1, -1
@@ -520,12 +525,15 @@ func ScanHeadings(lines []string) (heads []Heading, fenceAt, commentAt int) {
 	return heads, fenceAt, commentAt
 }
 
-// Section returns the section with the given id.
+// Section returns the section with the given id, or the one whose heading slugs to it.
 func (d *Doc) Section(id string) *Section {
 	for i := range d.Sections {
 		if d.Sections[i].ID == id {
 			return &d.Sections[i]
 		}
+	}
+	if slug := Slug(id); slug != "" && slug != id {
+		return d.Section(slug)
 	}
 	return nil
 }

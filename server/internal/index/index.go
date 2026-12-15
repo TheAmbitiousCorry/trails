@@ -32,8 +32,10 @@ type file struct {
 
 // Index is the in-memory view of one checkout. It is not safe for concurrent use.
 type Index struct {
-	Root  string // checkout top level
-	files map[string]*file
+	Root     string // checkout top level
+	Settings Settings
+	files    map[string]*file
+	settings []doc.Problem // problems of .trail/settings.yml, from the last Refresh
 }
 
 // New returns an empty index for the checkout at root; call Refresh to fill it.
@@ -121,6 +123,15 @@ func (ix *Index) Refresh() (int, error) {
 			return changed, err
 		}
 	}
+	st, sp := LoadSettings(ix.Root)
+	ix.Settings, ix.settings = st, sp
+	for _, dir := range st.Docs {
+		n, err := ix.refreshDocs(dir, realRoot, seen)
+		changed += n
+		if err != nil {
+			return changed, err
+		}
+	}
 	for rel := range ix.files {
 		if !seen[rel] {
 			delete(ix.files, rel)
@@ -128,6 +139,76 @@ func (ix *Index) Refresh() (int, error) {
 		}
 	}
 	return changed, nil
+}
+
+// maxDocBytes is the largest plain Markdown file read in place; a bigger one is a warning and is left out.
+const maxDocBytes = 4 << 20
+
+// skipDir names folders under a docs folder that hold no documents of the checkout.
+func skipDir(name string) bool {
+	return strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor"
+}
+
+// refreshDocs walks one docs folder from settings.yml and loads its Markdown files as plain documents, parsing only those whose mtime or size changed. Nothing in the folder is written.
+func (ix *Index) refreshDocs(dir, realRoot string, seen map[string]bool) (int, error) {
+	changed := 0
+	base := filepath.Join(ix.Root, filepath.FromSlash(dir))
+	if fi, err := os.Stat(base); err != nil || !fi.IsDir() {
+		ix.settings = append(ix.settings, doc.Problem{Path: settingsPath, Line: 1, Rule: "docs_missing", Severity: doc.Warning, Msg: "docs folder " + dir + " does not exist in this checkout"})
+		return 0, nil
+	}
+	err := filepath.WalkDir(base, func(p string, e os.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return nil // a folder that cannot be listed is skipped; the rest still loads
+		}
+		name := e.Name()
+		if e.IsDir() {
+			if p != base && skipDir(name) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, ".md") || strings.HasPrefix(name, ".") {
+			return nil
+		}
+		relOS, _ := filepath.Rel(ix.Root, p)
+		rel := filepath.ToSlash(relOS)
+		fi, err := e.Info()
+		if err != nil {
+			return nil
+		}
+		seen[rel] = true
+		if bad := unreadable(realRoot, rel, fi); bad != nil {
+			ix.files[rel] = &file{problems: []doc.Problem{*bad}}
+			return nil
+		}
+		st := stat{fi.ModTime(), fi.Size()}
+		if old := ix.files[rel]; old != nil && old.stat == st {
+			return nil
+		}
+		changed++
+		if fi.Size() > maxDocBytes {
+			ix.files[rel] = &file{stat: st, problems: []doc.Problem{{Path: rel, Line: 1, Rule: "too_large", Severity: doc.Warning, Msg: "file is over 4 MB, so it is not read"}}}
+			return nil
+		}
+		src, err := os.ReadFile(p)
+		if err != nil {
+			if os.IsNotExist(err) {
+				delete(ix.files, rel)
+				seen[rel] = false
+				return nil
+			}
+			ix.files[rel] = &file{problems: []doc.Problem{{Path: rel, Line: 1, Rule: "unreadable", Severity: doc.Error, Msg: "cannot read the file: " + err.Error()}}}
+			return nil
+		}
+		d, ps := doc.Split(rel, src)
+		ix.files[rel] = &file{stat: st, doc: d, problems: ps}
+		return nil
+	})
+	return changed, err
 }
 
 // unreadable returns the problem for a directory entry that must not be opened: not a regular file (a pipe or socket would block the read), or a symlink that leads outside the checkout. A symlink to a regular file inside the checkout is read.
@@ -173,7 +254,7 @@ func (ix *Index) Docs() []*doc.Doc {
 
 // Problems returns every problem in every file, plus the references that point at no entry, sorted by path and line.
 func (ix *Index) Problems() []doc.Problem {
-	var out []doc.Problem
+	out := append([]doc.Problem(nil), ix.settings...)
 	entries := map[string]bool{}
 	for _, f := range ix.files {
 		out = append(out, f.problems...)
@@ -204,19 +285,26 @@ func (ix *Index) Problems() []doc.Problem {
 	return out
 }
 
-// Resolve finds a document by reference: `id` or `entry:id`.
+// Resolve finds a document, and a section of it, by reference: the path of a plain file in a docs folder (`docs/context/core/drive.md`, with or without `./`, `.md` or the checkout's absolute prefix), optionally followed by `#heading-slug`, or an entry id (`id` or `entry:id`).
 func (ix *Index) Resolve(ref string) (*doc.Doc, *doc.Section, error) {
 	name, sec, hasSec := strings.Cut(ref, "#")
-	name = strings.TrimPrefix(name, "entry:")
+	if strings.HasPrefix(name, "entry:") {
+		name = strings.TrimPrefix(name, "entry:")
+	} else if filepath.IsAbs(name) {
+		if rel, err := filepath.Rel(ix.Root, name); err == nil && !strings.HasPrefix(rel, "..") {
+			name = filepath.ToSlash(rel)
+		}
+	}
+	name = strings.TrimPrefix(name, "./")
 	var found *doc.Doc
 	for _, d := range ix.Docs() {
-		if d.ID == name {
+		if d.ID == name || (d.Dir == "docs" && d.ID == name+".md") {
 			found = d
 			break
 		}
 	}
 	if found == nil {
-		return nil, nil, fmt.Errorf("no document %q on this checkout", ref)
+		return nil, nil, fmt.Errorf("no document %q on this checkout: `trails look` lists them, `trails search <words>` finds a section", ref)
 	}
 	if !hasSec {
 		return found, nil, nil
@@ -236,30 +324,50 @@ func sectionIDs(d *doc.Doc) string {
 	return strings.Join(ids, ", ")
 }
 
-// SectionHit is a spec section that covers a path.
+// SectionHit is a section of a plain file that mentions a path.
 type SectionHit struct {
 	Doc     *doc.Doc
 	Section *doc.Section
+	Via     string // what the section names: the file itself, or its folder (with a trailing slash)
 }
 
 // Hits are the sections and entries that name a path.
 type Hits struct {
-	Sections []SectionHit
+	Sections []SectionHit // sections that name the file first, then those that name only its folder
 	Entries  []*doc.Doc
 }
 
-// LookPath returns the spec sections whose covers name p (the file, or a directory ending in /) and the entries with a file, range or dir anchor on it. p is relative to the checkout root.
+// LookPath returns the sections of the plain files that mention p, or the folder it is in, and the entries with a file, range or dir anchor on it. p is relative to the checkout root; a directory is looked up as itself. Only a mention counts, with a path boundary on both sides: `src/a.go` is not named by `src/a.gone`, `lib/src/a.go` or `src/a.go.bak`, and a folder is not named by a path inside it.
 func (ix *Index) LookPath(p string) Hits {
 	p = path.Clean(filepath.ToSlash(p))
+	isDir := false
+	if fi, err := os.Stat(filepath.Join(ix.Root, filepath.FromSlash(p))); err == nil && fi.IsDir() {
+		isDir = true
+	}
+	parent := ""
+	if !isDir {
+		if parent = path.Dir(p); parent == "." {
+			parent = ""
+		}
+	}
 	var h Hits
+	var folder []SectionHit
 	for _, d := range ix.Docs() {
-		for i := range d.Sections {
-			for _, c := range d.Sections[i].Covers {
-				if pathCovers(c, p) {
-					h.Sections = append(h.Sections, SectionHit{d, &d.Sections[i]})
-					break
+		if d.Dir == "docs" {
+			for i := range d.Sections {
+				s := &d.Sections[i]
+				switch {
+				case mentionsPath(s.Text, p, isDir):
+					via := p
+					if isDir {
+						via += "/"
+					}
+					h.Sections = append(h.Sections, SectionHit{d, s, via})
+				case parent != "" && mentionsPath(s.Text, parent, true):
+					folder = append(folder, SectionHit{d, s, parent + "/"})
 				}
 			}
+			continue
 		}
 		for _, a := range d.Anchors {
 			ok := false
@@ -275,14 +383,65 @@ func (ix *Index) LookPath(p string) Hits {
 			}
 		}
 	}
+	h.Sections = append(h.Sections, folder...)
 	return h
 }
 
-// pathCovers reports whether a covers or anchor entry c names p: the same file, or a directory (written with a trailing slash) holding it.
-func pathCovers(c, p string) bool {
-	if strings.HasSuffix(c, "/") {
-		dir := path.Clean(c)
-		return p == dir || strings.HasPrefix(p, dir+"/")
+func pathByte(c byte) bool {
+	return c == '_' || c == '-' || c == '.' || c == '/' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
+}
+
+func alnumByte(c byte) bool {
+	return c == '_' || c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
+}
+
+// mentionsPath reports whether text names the file or directory p as a whole path. A directory counts when written with or without a trailing slash; a one-segment directory such as `src` only with the slash, since the bare word is not a path.
+func mentionsPath(text, p string, dir bool) bool {
+	if p == "" || p == "." {
+		return false
 	}
-	return path.Clean(c) == p
+	multi := strings.Contains(p, "/")
+	for from := 0; from < len(text); {
+		i := strings.Index(text[from:], p)
+		if i < 0 {
+			return false
+		}
+		i += from
+		from = i + 1
+		if i > 0 {
+			b := text[i-1]
+			if b == '/' && i >= 2 && text[i-2] == '.' && (i == 2 || !pathByte(text[i-3])) {
+				// "./src/a.go": a relative path written out
+			} else if pathByte(b) {
+				continue
+			}
+		}
+		end := i + len(p)
+		if end == len(text) {
+			if !dir || multi {
+				return true
+			}
+			continue
+		}
+		c := text[end]
+		after := byte(0)
+		if end+1 < len(text) {
+			after = text[end+1]
+		}
+		switch {
+		case dir && c == '/':
+			if after == 0 || !pathByte(after) || after == '/' {
+				return true
+			}
+		case dir && !multi:
+			continue // "src" written without its slash is a word
+		case c == '.':
+			if after == 0 || !alnumByte(after) {
+				return true
+			}
+		case !pathByte(c):
+			return true
+		}
+	}
+	return false
 }
