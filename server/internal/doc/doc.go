@@ -134,7 +134,7 @@ func Parse(path_ string, src []byte) (*Doc, []Problem) {
 	if !idRe.MatchString(stem) {
 		p.add(1, "bad_id", Error, "file stem %q is not an id: use 1 to 80 characters of a-z, 0-9 and -", stem)
 	}
-	text := string(src)
+	text := strings.TrimPrefix(string(src), "\xef\xbb\xbf") // an editor's byte order mark is not text
 	lines := strings.Split(text, "\n")
 	p.conflicts(lines)
 	for _, h := range Scan(text) {
