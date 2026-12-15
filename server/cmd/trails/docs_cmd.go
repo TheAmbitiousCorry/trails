@@ -105,7 +105,7 @@ func repoArg(repo string) string {
 	if repo == "" {
 		return ""
 	}
-	return " --repo " + repo
+	return " --repo " + doc.ShellQuote(repo)
 }
 
 // runCheck prints every problem in .trail/ and exits 1 when any is an error.
@@ -192,7 +192,7 @@ func outlineLine(d *doc.Doc, secs []doc.Section, g group, full bool) string {
 		}
 		more = fmt.Sprintf(", +%d subsections, %s", len(g.kids), plural(w, "word"))
 		if full {
-			more += ": trails outline " + ref
+			more += ": trails outline " + doc.ShellQuote(ref)
 		}
 	}
 	// the heading is the id, spelled out: only a heading that does not slug to its id (a repeat, a symbol) is printed
@@ -285,7 +285,7 @@ func runOutline(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(&b, "  %s#%s  %s  (line %d, %s)\n", d.ID, s.ID, s.Heading, s.Line, plural(s.Words, "word"))
 		}
 		if err := writePaged(stdout, b.String(), *part, func(n int) string {
-			return fmt.Sprintf("trails outline%s %s --all --part %d", repoArg(repo), rest[0], n)
+			return fmt.Sprintf("trails outline%s %s --all --part %d", repoArg(repo), doc.ShellQuote(rest[0]), n)
 		}); err != nil {
 			fmt.Fprintln(stderr, "trails outline:", err)
 			return 1
@@ -297,7 +297,7 @@ func runOutline(args []string, stdout, stderr io.Writer) int {
 		head += fmt.Sprintf("  %d sections, %d of them subsections folded under the others\n", len(d.Sections), len(d.Sections)-len(gs))
 	}
 	fitOutline(stdout, head, gs, func(g group, full bool) string { return outlineLine(d, d.Sections, g, full) },
-		fmt.Sprintf("trails outline%s %s --all", repoArg(repo), rest[0]))
+		fmt.Sprintf("trails outline%s %s --all", repoArg(repo), doc.ShellQuote(rest[0])))
 	return 0
 }
 
@@ -307,7 +307,7 @@ func outlineSection(stdout io.Writer, d *doc.Doc, sec *doc.Section, head string)
 	b.WriteString(head)
 	ref := d.ID + "#" + sec.ID
 	parts := len(doc.Pages(sec.Full, doc.PageBytes))
-	fmt.Fprintf(&b, "  %s  %s  (line %d, %s, %s): trails read %s\n", ref, sec.Heading, sec.Line, plural(sec.Words, "word"), plural(parts, "part"), ref)
+	fmt.Fprintf(&b, "  %s  %s  (line %d, %s, %s): trails read %s\n", ref, sec.Heading, sec.Line, plural(sec.Words, "word"), plural(parts, "part"), doc.ShellQuote(ref))
 	var kids []group
 	if sec.Level == 2 {
 		in := false
@@ -328,7 +328,7 @@ func outlineSection(stdout io.Writer, d *doc.Doc, sec *doc.Section, head string)
 		return 0
 	}
 	fmt.Fprintf(&b, "  %d subsections:\n", len(kids))
-	fitOutline(stdout, b.String(), kids, func(g group, full bool) string { return outlineLine(d, d.Sections, g, full) }, "trails outline "+d.ID+" --all")
+	fitOutline(stdout, b.String(), kids, func(g group, full bool) string { return outlineLine(d, d.Sections, g, full) }, "trails outline "+doc.ShellQuote(d.ID)+" --all")
 	return 0
 }
 
@@ -359,7 +359,7 @@ func runRead(args []string, stdout, stderr io.Writer) int {
 	if s != nil {
 		text = s.Full + "\n"
 		if s.Cut > 0 {
-			text += fmt.Sprintf("\n--- %s are not included because the section is long: trails outline %s#%s\n", plural(s.Cut, "subsection"), d.ID, s.ID)
+			text += fmt.Sprintf("\n--- %s are not included because the section is long: trails outline %s\n", plural(s.Cut, "subsection"), doc.ShellQuote(d.ID+"#"+s.ID))
 		}
 	} else {
 		b, err := os.ReadFile(filepath.Join(ix.Root, filepath.FromSlash(d.Path)))
@@ -370,7 +370,7 @@ func runRead(args []string, stdout, stderr io.Writer) int {
 		text = string(b)
 	}
 	err = writePaged(stdout, text, *part, func(n int) string {
-		return fmt.Sprintf("trails read%s %s --part %d", repoArg(repo), rest[0], n)
+		return fmt.Sprintf("trails read%s %s --part %d", repoArg(repo), doc.ShellQuote(rest[0]), n)
 	})
 	if err != nil {
 		fmt.Fprintln(stderr, "trails read:", err)
@@ -456,7 +456,7 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(&e, "   line %d%s: %s\n", l.Line, at, l.Text)
 		}
 		if part > 0 {
-			fmt.Fprintf(&e, "   open: trails read%s %s --part %d\n", repoArg(repo), h.Ref(), part)
+			fmt.Fprintf(&e, "   open: trails read%s %s --part %d\n", repoArg(repo), doc.ShellQuote(h.Ref()), part)
 		}
 		if shown > 0 && b.Len()+e.Len() > searchBudget-200 {
 			break
@@ -524,14 +524,14 @@ func runLook(args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 		for _, d := range h.Entries {
-			lines = append(lines, fmt.Sprintf("%s  %s  read_when: %s\n  trails read %s\n", d.ID, d.Title, d.ReadWhen, d.ID))
+			lines = append(lines, fmt.Sprintf("%s  %s  read_when: %s\n  trails read %s\n", d.ID, d.Title, d.ReadWhen, doc.ShellQuote(d.ID)))
 		}
 		for _, sh := range h.Sections {
 			names := "names " + sh.Via
 			if sh.Via != target && sh.Via != target+"/" {
 				names = "names the folder " + sh.Via
 			}
-			lines = append(lines, fmt.Sprintf("%s#%s  %s  (%s)\n  trails read %s#%s\n", sh.Doc.ID, sh.Section.ID, sh.Section.Heading, names, sh.Doc.ID, sh.Section.ID))
+			lines = append(lines, fmt.Sprintf("%s#%s  %s  (%s)\n  trails read %s\n", sh.Doc.ID, sh.Section.ID, sh.Section.Heading, names, doc.ShellQuote(sh.Doc.ID+"#"+sh.Section.ID)))
 		}
 		more = "trails search <words> finds others"
 	}

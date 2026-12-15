@@ -85,3 +85,17 @@ func PageOf(pages []string, off int) int {
 	}
 	return len(pages) - 1
 }
+
+// ShellQuote returns s as one word for a POSIX shell: as it is when it holds only plain characters, else in single quotes.
+func ShellQuote(s string) string {
+	plain := s != ""
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_@%+=:,./-#", r)) {
+			plain = false
+		}
+	}
+	if plain {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}

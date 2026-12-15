@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/TheAmbitiousCorry/trails/internal/doc"
 	"github.com/TheAmbitiousCorry/trails/internal/index"
 )
 
@@ -294,7 +295,7 @@ func reason(cs []candidate) string {
 	}
 	b.WriteString("\n")
 	for _, c := range cs {
-		fmt.Fprintf(&b, "Run: trails read %s\n", c.ref)
+		fmt.Fprintf(&b, "Run: trails read %s\n", doc.ShellQuote(c.ref))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

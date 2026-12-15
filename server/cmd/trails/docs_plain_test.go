@@ -291,3 +291,28 @@ func TestPlainFilesAreFoundFromASubdirectory(t *testing.T) {
 		t.Fatalf("code %d out %q", code, out)
 	}
 }
+
+// A command the tool prints for the next step is pasted into a shell as it stands, so a path with a space in it must be quoted.
+func TestPrintedNextCommandsQuotePathsWithSpaces(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("# Notes\n\n## Long one\n\n")
+	for i := 0; i < 120; i++ {
+		fmt.Fprintf(&b, "Paragraph %03d. %s\n\n", i, strings.Repeat("The gizmo turns a sprocket. ", 18))
+	}
+	root := docsRepo(t, map[string]string{"my notes.md": b.String()})
+	spaced := root + " with space"
+	if err := os.Rename(root, spaced); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(spaced) })
+	ref := "'docs/context/my notes.md#long-one'"
+	repo := "'" + spaced + "'"
+	_, out, _ := runCmd(t, read, "--repo", spaced, "docs/context/my notes.md#long-one")
+	if want := "next: trails read --repo " + repo + " " + ref + " --part 2\n"; !strings.HasSuffix(out, want) {
+		t.Fatalf("footer %q, want it to end with %q", out[max(0, len(out)-200):], want)
+	}
+	_, out, _ = runCmd(t, search, "--repo", spaced, "gizmo sprocket")
+	if want := "open: trails read --repo " + repo + " " + ref + " --part "; !strings.Contains(out, want) {
+		t.Fatalf("search output has no %q: %q", want, out[:min(len(out), 800)])
+	}
+}
