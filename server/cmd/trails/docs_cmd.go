@@ -551,6 +551,16 @@ func runLook(args []string, stdout, stderr io.Writer) int {
 			if rel, err := filepath.Rel(ix.Root, target); err == nil {
 				target = rel
 			}
+		} else if repo == "" {
+			// Found from the working directory, a path typed under server/ is relative to there when it exists there and not at the checkout's top.
+			wd, err := os.Getwd()
+			if rel, relErr := filepath.Rel(ix.Root, filepath.Join(wd, target)); err == nil && relErr == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+				_, here := os.Stat(filepath.Join(wd, target))
+				_, top := os.Stat(filepath.Join(ix.Root, target))
+				if here == nil && top != nil {
+					target = rel
+				}
+			}
 		}
 		target = filepath.ToSlash(filepath.Clean(target))
 		h := ix.LookPath(target)

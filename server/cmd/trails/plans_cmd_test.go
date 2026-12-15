@@ -193,3 +193,26 @@ func TestLookNamesEveryPlanThatReplacesOne(t *testing.T) {
 		}
 	}
 }
+
+func TestLookPathTakesAPathRelativeToTheWorkingDirectory(t *testing.T) {
+	root := copyPlanRepo(t)
+	dir := filepath.Join(root, "server", "billing")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "void.go"), []byte("package billing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	for _, p := range []string{"void.go", "./void.go", "../billing/void.go", "server/billing/void.go"} {
+		code, out, _ := runCmd(t, look, "--path", p)
+		if code != 0 || !strings.Contains(out, "plan:") || strings.Contains(out, "nothing names") {
+			t.Errorf("look --path %s from server/billing: code %d\n%s", p, code, out)
+		}
+	}
+	// an explicit --repo keeps the path relative to the checkout
+	_, out, _ := runCmd(t, look, "--repo", root, "--path", "void.go")
+	if !strings.Contains(out, "nothing names void.go") {
+		t.Errorf("with --repo a path is the checkout's: %s", out)
+	}
+}
