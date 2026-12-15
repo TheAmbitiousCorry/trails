@@ -342,3 +342,55 @@ func TestNearestGivesTwoHeadingsWhenNoSectionIsAGoodMatch(t *testing.T) {
 		t.Fatalf("nothing in common, nothing near: %v", got)
 	}
 }
+
+func TestOnlyParsesTheFilesThatCanNameAPath(t *testing.T) {
+	root := plainRepo(t)
+	write(t, root, ".trail/entries/dir-note.md", "---\nkind: summary\nsign: s\ntitle: Dir note\nread_when: x\nanchors:\n  - dir: server/internal/billing/\n---\nb\n")
+	write(t, root, ".trail/entries/top-note.md", "---\nkind: summary\nsign: s\ntitle: Top note\nread_when: x\nanchors:\n  - {dir: server}\n---\nb\n")
+	write(t, root, ".trail/entries/range-note.md", "---\nkind: summary\nsign: s\ntitle: Range note\nread_when: x\nanchors:\n  - range: server/internal/billing/void.go:3-9\n---\nb\n")
+	write(t, root, ".trail/entries/elsewhere.md", "---\nkind: summary\nsign: s\ntitle: Elsewhere\nread_when: x\nanchors:\n  - file: web/app.go\n---\nb\n")
+	full := load(t, root)
+	for _, p := range []string{"server/internal/billing/void.go", "server/internal/billing/other.go", "web/app.go", "src/none.go"} {
+		only := New(root).Only(p)
+		if _, err := only.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		want, got := full.LookPath(p), only.LookPath(p)
+		var w, g []string
+		for _, d := range want.Entries {
+			w = append(w, d.ID)
+		}
+		for _, d := range got.Entries {
+			g = append(g, d.ID)
+		}
+		for _, sh := range want.Sections {
+			if sh.Via == p {
+				w = append(w, sh.Doc.ID+"#"+sh.Section.ID)
+			}
+		}
+		for _, sh := range got.Sections {
+			if sh.Via == p {
+				g = append(g, sh.Doc.ID+"#"+sh.Section.ID)
+			}
+		}
+		if strings.Join(w, " ") != strings.Join(g, " ") {
+			t.Errorf("%s: full %v, only %v", p, w, g)
+		}
+	}
+	only := New(root).Only("web/app.go")
+	only.Refresh()
+	if n := len(only.Docs()); n != 1 {
+		t.Fatalf("only elsewhere.md can name web/app.go, %d documents parsed", n)
+	}
+}
+
+func TestOnlyDoesNotTakeADirectoryThatIsOnlyAPrefix(t *testing.T) {
+	root := plainRepo(t)
+	write(t, root, ".trail/entries/dir-note.md", "---\nkind: summary\nsign: s\ntitle: Dir note\nread_when: x\nanchors:\n  - dir: server/internal/billing/\n---\nb\n")
+	write(t, root, ".trail/entries/top-note.md", "---\nkind: summary\nsign: s\ntitle: Top note\nread_when: x\nanchors:\n  - {dir: server}\n---\nb\n")
+	only := New(root).Only("server/internal/b.go")
+	only.Refresh()
+	if got := ids(only); got != "top-note" {
+		t.Fatalf("parsed %q: dir: server/internal/billing/ is not an anchor on server/internal", got)
+	}
+}

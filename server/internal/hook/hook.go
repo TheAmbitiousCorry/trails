@@ -96,11 +96,20 @@ func Run(event string, stdin []byte, env Env) (string, error) {
 	if len(rels) == 0 {
 		return "", nil
 	}
-	ix := index.New(root)
-	if _, err := ix.Refresh(); err != nil {
-		return "", nil
+	var cands []candidate
+	have := map[string]bool{}
+	for _, rel := range rels {
+		ix := index.New(root).Only(rel)
+		if _, err := ix.Refresh(); err != nil {
+			return "", nil
+		}
+		for _, c := range candidates(ix, []string{rel}) {
+			if !have[c.ref] {
+				have[c.ref] = true
+				cands = append(cands, c)
+			}
+		}
 	}
-	cands := candidates(ix, rels)
 	if len(cands) == 0 {
 		return "", nil
 	}

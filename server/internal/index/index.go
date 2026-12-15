@@ -2,6 +2,7 @@
 package index
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path"
@@ -36,11 +37,55 @@ type Index struct {
 	Settings Settings
 	files    map[string]*file
 	settings []doc.Problem // problems of .trail/settings.yml, from the last Refresh
+	only     bool          // see Only
+	needles  [][]byte      // Only: a file holding one of these may name the path
+	dirs     [][]byte      // Only: a file with one of these as a whole `dir:` anchor may name it
 }
 
 // New returns an empty index for the checkout at root; call Refresh to fill it.
 func New(root string) *Index {
 	return &Index{Root: root, files: map[string]*file{}}
+}
+
+// Only makes the index parse only the files that can name p: an entry or a plain file whose text holds p, or for an entry an ancestor directory of p written as a `dir:` anchor (the key, a colon and a space, then the whole path, bare or quoted, with or without a trailing slash). Every other file is read and set aside unparsed, so a hook that asks about one path does not pay to parse 2,000 entries. Call it before Refresh. LookPath(p) answers the same as on a full index for the entries and for the sections that name p; sections that only name its folder, other documents, problems and everything else are not loaded.
+func (ix *Index) Only(p string) *Index {
+	p = path.Clean(filepath.ToSlash(p))
+	ix.needles = [][]byte{[]byte(p)}
+	for dir := path.Dir(p); dir != "." && dir != "/"; dir = path.Dir(dir) {
+		ix.dirs = append(ix.dirs, []byte("dir: "+dir))
+	}
+	ix.only = true
+	return ix
+}
+
+// mayName reports whether src holds p or a `dir:` anchor on one of its ancestors; always true on a full index.
+func (ix *Index) mayName(src []byte) bool {
+	if !ix.only {
+		return true
+	}
+	for _, n := range ix.needles {
+		if bytes.Contains(src, n) {
+			return true
+		}
+	}
+	for _, d := range ix.dirs {
+		for from := 0; ; {
+			i := bytes.Index(src[from:], d)
+			if i < 0 {
+				break
+			}
+			end := from + i + len(d)
+			from = from + i + 1
+			rest := src[end:]
+			if len(rest) > 0 && rest[0] == '/' {
+				rest = rest[1:]
+			}
+			if len(rest) == 0 || bytes.IndexByte([]byte("\n\r }, "), rest[0]) >= 0 || rest[0] == '"' || rest[0] == '\'' {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Refresh stat-walks .trail/ and parses the files that are new or whose mtime or size changed, and forgets deleted ones. It returns how many files it added, changed or dropped.
@@ -99,6 +144,10 @@ func (ix *Index) Refresh() (int, error) {
 					f.doc = old.doc
 				}
 				ix.files[rel] = f
+				continue
+			}
+			if !ix.mayName(src) {
+				ix.files[rel] = &file{stat: st}
 				continue
 			}
 			d, ps := doc.Parse(rel, src)
@@ -202,6 +251,10 @@ func (ix *Index) refreshDocs(dir, realRoot string, seen map[string]bool) (int, e
 				return nil
 			}
 			ix.files[rel] = &file{problems: []doc.Problem{{Path: rel, Line: 1, Rule: "unreadable", Severity: doc.Error, Msg: "cannot read the file: " + err.Error()}}}
+			return nil
+		}
+		if !ix.mayName(src) {
+			ix.files[rel] = &file{stat: st}
 			return nil
 		}
 		d, ps := doc.Split(rel, src)
