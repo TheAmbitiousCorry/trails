@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/TheAmbitiousCorry/trails/internal/index"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,10 +111,18 @@ func TestTiersAndPromotersComeBackFromConfirmLines(t *testing.T) {
 	if !rb.Rows["ex-dorm"].Dormant || rb.Rows["sum-ok"].Dormant {
 		t.Error("dormant flag")
 	}
-	if b, err := os.ReadFile(filepath.Join(f.repo, ".trail", "confirm", "sum-ok.jsonl")); err != nil || bytes.Count(b, []byte("\n")) != 2 || !bytes.Contains(b, []byte(`"export":true`)) || !bytes.Contains(b, []byte(`"agent:s-1"`)) {
+	// the index a files-mode server reads gives the same trust as the export's own check
+	ix := index.New(f.repo)
+	ix.Refresh()
+	for _, d := range ix.Docs() {
+		if r := rb.Rows[d.ID]; d.Dir == "entries" && (ix.Trust(d).Tier() != r.Base || ix.Trust(d).Promoted() != r.Promoted) {
+			t.Errorf("%s: index says %s by %q, the export %s by %q", d.ID, ix.Trust(d).Tier(), ix.Trust(d).Promoted(), r.Base, r.Promoted)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(f.repo, ".trail", "confirm", "entry", "sum-ok.jsonl")); err != nil || bytes.Count(b, []byte("\n")) != 2 || !bytes.Contains(b, []byte(`"unit":"entry:sum-ok"`)) || !bytes.Contains(b, []byte(`"export":"2026-12-16T09:00:00Z"`)) || !bytes.Contains(b, []byte(`"agent:s-1"`)) {
 		t.Fatalf("confirm lines: %v %s", err, b)
 	}
-	if _, err := os.Stat(filepath.Join(f.repo, ".trail", "confirm", "ex-dorm.jsonl")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(f.repo, ".trail", "confirm", "entry", "ex-dorm.jsonl")); !os.IsNotExist(err) {
 		t.Fatal("an unverified entry got a confirmation")
 	}
 }
@@ -286,8 +295,8 @@ func TestHistoryIsKeptOnlyWhenAsked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(filepath.Join(f.repo, ".trail", "history", "sum-ok.jsonl"))
-	if err != nil || !strings.Contains(string(b), "older words") || !strings.Contains(string(b), `"actor":"s-0"`) {
+	b, err := os.ReadFile(filepath.Join(f.repo, ".trail", "history", "entry", "sum-ok.jsonl"))
+	if err != nil || !strings.Contains(string(b), "older words") || !strings.Contains(string(b), `"actor":"s-0"`) || !strings.HasPrefix(string(b), `{"unit":"entry:sum-ok",`) {
 		t.Fatalf("history: %v %s", err, b)
 	}
 	// an earlier version's anchors are written in the file form, each hash saying what it is

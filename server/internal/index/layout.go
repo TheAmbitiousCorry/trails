@@ -42,6 +42,9 @@ func layoutProblems(root string) []doc.Problem {
 				if oneOf(name, parsedDirs) {
 					out = append(out, docFolderProblems(base, name)...)
 				}
+				if oneOf(name, logDirs) {
+					out = append(out, logFolderProblems(base, name)...)
+				}
 				continue
 			}
 			warn(rel, "unknown folder under .trail/, so nothing in it is read"+hint(name, true))
@@ -72,6 +75,49 @@ func docFolderProblems(base, dir string) []doc.Problem {
 			out = append(out, doc.Problem{Path: rel, Line: 1, Rule: "unknown_file", Severity: doc.Warning, Msg: "a folder inside " + dir + "/ is not read: documents sit directly in " + dir + "/"})
 		case !strings.HasSuffix(name, ".md") || strings.HasPrefix(name, "."):
 			out = append(out, doc.Problem{Path: rel, Line: 1, Rule: "unknown_file", Severity: doc.Warning, Msg: "not an <id>.md file, so it is not read"})
+		}
+	}
+	return out
+}
+
+// logFolderProblems reports what an append-only folder holds besides <kind>/<id>.jsonl files.
+func logFolderProblems(base, folder string) []doc.Problem {
+	ents, err := os.ReadDir(filepath.Join(base, folder))
+	if err != nil {
+		return nil
+	}
+	var out []doc.Problem
+	warn := func(rel, msg string) {
+		out = append(out, doc.Problem{Path: rel, Line: 1, Rule: "unknown_file", Severity: doc.Warning, Msg: msg})
+	}
+	for _, e := range ents {
+		name := e.Name()
+		rel := path.Join(".trail", folder, name)
+		if scratchName(name) {
+			continue
+		}
+		if !e.IsDir() {
+			warn(rel, "lines sit in "+folder+"/<kind>/<id>.jsonl, one folder per kind ("+strings.Join(doc.UnitKinds, ", ")+"), so this file is not read")
+			continue
+		}
+		if !oneOf(name, doc.UnitKinds) {
+			h := ""
+			for _, k := range doc.UnitKinds {
+				if strings.HasPrefix(strings.ToLower(name), k[:3]) {
+					h = ": did you mean " + k + "/?"
+				}
+			}
+			warn(rel, "not a kind ("+strings.Join(doc.UnitKinds, ", ")+"), so nothing in it is read"+h)
+			continue
+		}
+		inner, _ := os.ReadDir(filepath.Join(base, folder, name))
+		for _, f := range inner {
+			if scratchName(f.Name()) {
+				continue
+			}
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".jsonl") || strings.HasPrefix(f.Name(), ".") {
+				warn(path.Join(rel, f.Name()), "not an <id>.jsonl file, so it is not read")
+			}
 		}
 	}
 	return out

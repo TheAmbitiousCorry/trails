@@ -58,6 +58,8 @@ type view struct {
 	out   map[*doc.Doc][]Rel
 	in    map[*doc.Doc][]Rel
 	plain map[string]*doc.Doc
+
+	confirms []doc.Confirm // every confirmation line on this checkout
 }
 
 func (ix *Index) view() *view {
@@ -66,6 +68,9 @@ func (ix *Index) view() *view {
 	}
 	v := &view{byKey: map[string]*doc.Doc{}, clash: map[*doc.Doc]bool{}, out: map[*doc.Doc][]Rel{}, in: map[*doc.Doc][]Rel{}, plain: map[string]*doc.Doc{}}
 	ix.cache = v
+	for _, lg := range ix.Logs() {
+		v.confirms = append(v.confirms, lg.Confirms...)
+	}
 	docs := ix.Docs()
 	for _, d := range docs {
 		switch {

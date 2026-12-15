@@ -1,10 +1,7 @@
 package export
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -104,6 +101,25 @@ func derive(base string, dormant, failing bool) (tier, before string) {
 // Rebuild reads the entries and confirmation lines under dir (a .trail-shaped folder) the way a files-mode server would.
 func Rebuild(dir string) (*Rebuilt, error) {
 	rb := &Rebuilt{Rows: map[string]*Row{}}
+	// trust follows the text, so every line of the kind is read before any entry is judged
+	var lines []doc.Confirm
+	logs, _ := os.ReadDir(filepath.Join(dir, "confirm", "entry"))
+	for _, f := range logs {
+		if f.IsDir() || !strings.HasSuffix(f.Name(), ".jsonl") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "confirm", "entry", f.Name()))
+		if err != nil {
+			return nil, err
+		}
+		lg, ps := doc.ParseLog(".trail/confirm/entry/"+f.Name(), b, doc.Format)
+		lines = append(lines, lg.Confirms...)
+		for _, p := range ps {
+			if p.Severity == doc.Error {
+				rb.Problems = append(rb.Problems, p)
+			}
+		}
+	}
 	ents, err := os.ReadDir(filepath.Join(dir, "entries"))
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
@@ -119,11 +135,6 @@ func Rebuild(dir string) (*Rebuilt, error) {
 		if err != nil {
 			return nil, err
 		}
-		var lines []confirmLine
-		cb, err := os.ReadFile(filepath.Join(dir, "confirm", strings.TrimSuffix(name, ".md")+".jsonl"))
-		if err == nil {
-			lines = parseConfirm(cb)
-		}
 		row, ps := rowOf(rel, src, lines)
 		for _, p := range ps {
 			if p.Severity == doc.Error {
@@ -137,21 +148,8 @@ func Rebuild(dir string) (*Rebuilt, error) {
 	return rb, nil
 }
 
-func parseConfirm(b []byte) []confirmLine {
-	var out []confirmLine
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	for sc.Scan() {
-		var l confirmLine
-		if json.Unmarshal(sc.Bytes(), &l) == nil && l.Text != "" {
-			out = append(out, l)
-		}
-	}
-	return out
-}
-
-// rowOf parses one entry file and reads its confirmation lines the way the plan's tier rule does: a unit is verified while a line carries its current text hash from a user, from two distinct agent sessions, or from the export itself.
-func rowOf(rel string, src []byte, lines []confirmLine) (*Row, []doc.Problem) {
+// rowOf parses one entry file and judges its trust from the confirmation lines by doc.Judge, the rule a files-mode server uses.
+func rowOf(rel string, src []byte, lines []doc.Confirm) (*Row, []doc.Problem) {
 	d, ps := doc.Parse(rel, src)
 	if d == nil || d.Broken {
 		return nil, ps
@@ -171,29 +169,8 @@ func rowOf(rel string, src []byte, lines []confirmLine) (*Row, []doc.Problem) {
 	} else {
 		r.Body = "unreadable: " + err.Error()
 	}
-	text := doc.TextHash(d.Title, d.ReadWhen, "", d.Body)
-	agents, user, export := map[string]bool{}, false, false
-	for _, l := range lines {
-		if l.Text != text {
-			continue
-		}
-		switch {
-		case strings.HasPrefix(l.By, "user:"):
-			user = true
-		case strings.HasPrefix(l.By, "agent:"):
-			agents[l.By] = true
-		case l.By == "export":
-			export = true
-		}
-	}
-	switch {
-	case user:
-		r.Base, r.Promoted = "verified", "user"
-	case len(agents) >= 2:
-		r.Base, r.Promoted = "verified", "agents"
-	case export:
-		r.Base = "verified"
-	}
+	tr := doc.Judge(lines, "entry", doc.UnitHash(d), nil)
+	r.Base, r.Promoted = tr.Tier(), tr.Promoted()
 	return r, ps
 }
 

@@ -66,6 +66,26 @@ Links are read from both ends. For any document the index lists the links it wri
 
 A bare id is an entry and never a plan: `trails read credit-notes` does not open `plan:credit-notes`. `plan:`, `roadmap:`, `decision:` and `entry:` prefix a reference, `spec:` is accepted before a plain file's path, and each takes `#section`.
 
+## Confirmations, comments and history
+
+Three folders hold append-only files, one JSON object per line, one file per unit: `.trail/confirm/<kind>/<id>.jsonl`, `.trail/comments/<kind>/<id>.jsonl` and `.trail/history/<kind>/<id>.jsonl`, where `<kind>` is `entry`, `plan`, `roadmap` or `decision` (`doc.UnitKinds`). An entry and a decision that share an id therefore never share a file. Every line also names its unit inside it, `"unit":"entry:search-index"`, and carries `by` (`user:<name>`, `agent:<session>` or `export`) and `at` (an RFC 3339 time). `.trail/.gitattributes` (`doc.GitAttributes`) merges these folders by union, so two branches that add lines never conflict there.
+
+```
+{"unit":"entry:search-index","text":"sha256:9f2c...","by":"user:corry","at":"2026-12-15T10:02:00Z","seen":{"server/search.go":"sha256:a41d..."}}
+{"unit":"plan:credit-notes","id":"c-7k2","section":"voiding","by":"user:corry","at":"2026-12-15T10:05:00Z","text":"Credit notes need a number series?"}
+{"unit":"plan:credit-notes","id":"c-7k3","reply_to":"c-7k2","by":"agent:s-41","at":"2026-12-15T10:07:00Z","text":"Yes, per workspace."}
+{"unit":"plan:credit-notes","resolve":"c-7k2","by":"user:corry","at":"2026-12-15T11:00:00Z"}
+{"unit":"entry:search-index","at":"2026-10-28T00:00:00Z","actor":"s-0","title":"Search index","read_when":"...","anchors":[{"file":"server/search.go","hash":"sha256:..."}],"body":"..."}
+```
+
+- A **confirmation** (`confirm/`) has `text`, the `doc.UnitHash` of the unit when it was confirmed, and may have `seen`, the hash of each anchored path as the confirmer saw it, and `export`, the export run that wrote it. `UnitHash` covers the words: an entry's title, `read_when` and body; a plan's the same with every tick cleared (ticking a step or changing `status` keeps an approval); a roadmap item's with its outcome and why; a decision's with its words. Anchors, tags, links, sign, lane and rank are left out.
+- A **comment** (`comments/`) has an `id` and `text`, and may name a `section` and `reply_to`; `resolve` closes the comment it names.
+- A **history** line (`history/`) is an earlier version: `actor`, `title`, `read_when`, `anchors` as a file writes them, and `body` as Markdown.
+
+A line that is not one JSON object, misses a field, names a unit of another kind than its folder, or has a field this version does not know is `bad_line` at its line (a warning at a newer format, where the line still counts), and the other lines count. A git conflict marker is `conflict`. A file directly in `confirm/`, or a folder that is not a kind, is `unknown_file`.
+
+**Trust** is read from the committed lines alone (`doc.Judge`, used by the index and the export), so it reads the same on every computer. A unit is **verified** while a confirmation whose `text` is its current hash comes from a user, or confirmations from two distinct agent sessions do, or a line the export wrote with the database's verdict does; otherwise it is **provisional**. Lines are matched by kind and `text`, not by the id inside them, so trust follows the words: when one branch renames an entry and another confirms it under the old name, the merged entry is confirmed. A hand-typed `verified:` key has no effect. Whoever can commit can write any line, a user's included, and nothing on the machine can tell; the diff of `.trail/confirm/` is the control. `trails check` ends with `N of M entries verified by their confirmation lines`.
+
 ## Format
 
 `.trail/settings.yml` carries `format: 1`, the version of everything under `.trail/`. A missing line, or no settings file, reads as format 1. This version reads format 1 (`doc.Format`). A checkout at a higher format is read for what this version knows, and the rest is reported as warnings instead of errors: `newer_format` at the `format:` line, and `unknown_key`, `unknown_setting`, an unknown entry kind (`bad_kind`), an unknown link relation and an unknown anchor key. An anchor whose type this version does not know is kept on the entry, marked unchecked (`Anchor.Unchecked`), reported as `unchecked_anchor`, and never counted as holding or failing; the anchors it knows work as before. Nothing is written into such a checkout (`Index.Writable` returns why; `trails export` refuses before it backs anything up), so no field a newer version wrote can be lost by an older one. Within format 1 every unknown name stays an error. Going back to format 1 re-reads every file, so the warnings turn back into errors.

@@ -105,3 +105,115 @@ func TestAMergeThatBringsANewerFormatIsReadAndRefusesWrites(t *testing.T) {
 		t.Errorf("within format 1 the unknown key and anchor are errors: %v", ix.Problems())
 	}
 }
+
+func confirmLine(unit, text, by, at string) string {
+	return `{"unit":"` + unit + `","text":"` + text + `","by":"` + by + `","at":"` + at + `"}` + "\n"
+}
+
+func appendFile(t *testing.T, root, rel, text string) {
+	t.Helper()
+	p := filepath.Join(root, rel)
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(text)
+	f.Close()
+}
+
+func entryHash(t *testing.T, text string) string {
+	t.Helper()
+	d, _ := doc.Parse(".trail/entries/x.md", []byte(text))
+	return doc.UnitHash(d)
+}
+
+// A rename on one branch and a confirmation under the old name on another: trust follows the words.
+func TestTrustFollowsTheTextThroughARenameOnAnotherBranch(t *testing.T) {
+	root := gitRepo(t, map[string]string{
+		".trail/id":                 "p\n",
+		".trail/.gitattributes":     doc.GitAttributes,
+		".trail/entries/widgets.md": mergeEntry,
+	})
+	text := entryHash(t, mergeEntry)
+	gitRun(t, root, "checkout", "-q", "-b", "rename")
+	gitRun(t, root, "mv", ".trail/entries/widgets.md", ".trail/entries/widget-rendering.md")
+	commitAll(t, root, "rename")
+	gitRun(t, root, "checkout", "-q", "main")
+	appendFile(t, root, ".trail/confirm/entry/widgets.jsonl", confirmLine("entry:widgets", text, "user:corry", "2026-12-15T10:00:00Z"))
+	commitAll(t, root, "confirm under the old name")
+	gitRun(t, root, "merge", "-q", "--no-edit", "rename")
+
+	ix := load(t, root)
+	d, _, err := ix.Resolve("widget-rendering")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr := ix.Trust(d); !tr.Verified || !tr.User {
+		t.Fatalf("the renamed entry lost its confirmation: %+v", tr)
+	}
+	for _, p := range ix.Problems() {
+		if p.Severity == doc.Error {
+			t.Errorf("problem after the merge: %v", p)
+		}
+	}
+}
+
+// Two kinds that share an id keep separate files, and a line names its unit inside it.
+func TestKindsThatShareAnIdNeverShareTrust(t *testing.T) {
+	dec := "---\nkind: decision\ntitle: Widgets\nread_when: you touch widgets\ndecided_by: corry\ndecided_at: 2026-12-10\nwords: |\n  Widgets render.\n---\n"
+	root := t.TempDir()
+	write(t, root, ".trail/id", "p\n")
+	write(t, root, ".trail/entries/widgets.md", mergeEntry)
+	write(t, root, ".trail/decisions/widgets.md", dec)
+	ix := load(t, root)
+	dd, _, _ := ix.Resolve("decision:widgets")
+	write(t, root, ".trail/confirm/decision/widgets.jsonl", confirmLine("decision:widgets", doc.UnitHash(dd), "user:corry", "2026-12-15T10:00:00Z"))
+	ix.Refresh()
+	de, _, _ := ix.Resolve("widgets")
+	dd, _, _ = ix.Resolve("decision:widgets")
+	if !ix.Trust(dd).User || ix.Trust(de).Verified {
+		t.Fatalf("decision %+v, entry %+v", ix.Trust(dd), ix.Trust(de))
+	}
+	// a line put in the other kind's folder is refused, not counted
+	write(t, root, ".trail/confirm/entry/widgets.jsonl", confirmLine("decision:widgets", doc.UnitHash(dd), "user:corry", "2026-12-15T10:00:00Z"))
+	ix.Refresh()
+	bad := false
+	for _, p := range ix.Problems() {
+		bad = bad || (p.Rule == "bad_line" && p.Path == ".trail/confirm/entry/widgets.jsonl")
+	}
+	if !bad || ix.Trust(de).Verified {
+		t.Errorf("a decision line in the entry folder must be a problem and verify nothing: %v", ix.Problems())
+	}
+}
+
+// Two branches that each add an agent's confirmation merge clean and verify together.
+func TestTwoBranchesConfirmingOneEntryMergeCleanAndVerify(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		files := map[string]string{
+			".trail/id":                 "p\n",
+			".trail/.gitattributes":     doc.GitAttributes,
+			".trail/entries/widgets.md": mergeEntry,
+		}
+		text := entryHash(t, mergeEntry)
+		if existing {
+			files[".trail/confirm/entry/widgets.jsonl"] = confirmLine("entry:widgets", "sha256:older", "agent:s0", "2026-12-01T10:00:00Z")
+		}
+		root := gitRepo(t, files)
+		gitRun(t, root, "checkout", "-q", "-b", "other")
+		appendFile(t, root, ".trail/confirm/entry/widgets.jsonl", confirmLine("entry:widgets", text, "agent:s2", "2026-12-15T11:00:00Z"))
+		commitAll(t, root, "s2 confirms")
+		gitRun(t, root, "checkout", "-q", "main")
+		appendFile(t, root, ".trail/confirm/entry/widgets.jsonl", confirmLine("entry:widgets", text, "agent:s1", "2026-12-15T10:00:00Z"))
+		commitAll(t, root, "s1 confirms")
+		gitRun(t, root, "merge", "-q", "--no-edit", "other")
+		ix := load(t, root)
+		d, _, _ := ix.Resolve("widgets")
+		if tr := ix.Trust(d); !tr.Verified || len(tr.Agents) != 2 {
+			t.Errorf("existing file %v: two sessions on two branches must verify: %+v", existing, tr)
+		}
+		for _, p := range ix.Problems() {
+			t.Errorf("existing file %v: %v", existing, p)
+		}
+	}
+}

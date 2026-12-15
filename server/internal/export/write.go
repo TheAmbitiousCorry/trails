@@ -13,16 +13,6 @@ import (
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
 )
 
-// confirmLine is one line of .trail/confirm/<id>.jsonl as the export writes it.
-type confirmLine struct {
-	Section string            `json:"section"`
-	Text    string            `json:"text"`
-	By      string            `json:"by"`
-	At      string            `json:"at"`
-	Seen    map[string]string `json:"seen"`
-	Export  bool              `json:"export"`
-}
-
 var linkOrder = []string{"requires", "see_also", "supersedes", "conflicts_with"}
 
 func scalar(v string) *yaml.Node {
@@ -208,7 +198,7 @@ type built struct {
 }
 
 // build renders an entry and its confirmation lines. A returned error says why the format cannot hold the entry.
-func build(e Entry, links []Link) (*built, error) {
+func build(e Entry, links []Link, run string) (*built, error) {
 	if e.Kind == "" || e.Sign == "" || e.Title == "" || e.ReadWhen == "" {
 		return nil, fmt.Errorf("kind, sign, title or read_when is empty")
 	}
@@ -233,8 +223,8 @@ func build(e Entry, links []Link) (*built, error) {
 	if d != nil && d.Body != body {
 		return nil, fmt.Errorf("body does not survive its place after the front matter")
 	}
-	if baseTier(e) == "verified" {
-		b.Confirm, err = confirmLines(e, doc.TextHash(e.Title, e.ReadWhen, "", body), body)
+	if baseTier(e) == "verified" && d != nil {
+		b.Confirm, err = confirmLines(e, doc.UnitHash(d), run)
 		if err != nil {
 			return nil, err
 		}
@@ -284,32 +274,35 @@ func seenMap(e Entry) map[string]string {
 	return seen
 }
 
-func confirmLines(e Entry, text, _ string) ([]byte, error) {
-	var lines []confirmLine
+// confirmLines are the lines that give a verified entry its trust back, each naming its unit and the export run that wrote it.
+func confirmLines(e Entry, text, run string) ([]byte, error) {
+	var lines []doc.Confirm
 	seen := seenMap(e)
 	at := e.UpdatedAt
+	line := func(by, at string) doc.Confirm {
+		return doc.Confirm{UnitRaw: "entry:" + e.ID, Text: text, By: by, At: at, Seen: seen, Export: run}
+	}
 	switch {
 	case e.PromotedBy == "user":
 		if e.UserConfirmAt != "" {
 			at = e.UserConfirmAt
 		}
-		lines = append(lines, confirmLine{"*", text, "user:unknown", at, seen, true})
+		lines = append(lines, line("user:unknown", at))
 	case e.PromotedBy == "agents" && len(e.AgentConfirms) >= 2:
 		for _, s := range e.AgentConfirms {
-			lines = append(lines, confirmLine{"*", text, "agent:" + s.ID, s.At, seen, true})
+			lines = append(lines, line("agent:"+s.ID, s.At))
 		}
 	default:
 		// verified, with no promoter that the events still name
-		lines = append(lines, confirmLine{"*", text, "export", at, seen, true})
+		lines = append(lines, line("export", at))
 	}
 	var buf bytes.Buffer
 	for _, l := range lines {
-		b, err := json.Marshal(l)
+		b, err := doc.MarshalLine(l)
 		if err != nil {
 			return nil, err
 		}
 		buf.Write(b)
-		buf.WriteByte('\n')
 	}
 	return buf.Bytes(), nil
 }

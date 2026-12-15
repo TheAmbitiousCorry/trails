@@ -25,8 +25,12 @@ type stat struct {
 type file struct {
 	stat     stat
 	doc      *doc.Doc
+	log      *doc.Log // an append-only file under confirm/, comments/ or history/
 	problems []doc.Problem
 }
+
+// logDirs are the append-only folders, read line by line; git merges them by union.
+var logDirs = []string{"confirm", "comments", "history"}
 
 // Index is the in-memory view of one checkout. It is not safe for concurrent use.
 type Index struct {
@@ -171,6 +175,9 @@ func (ix *Index) Refresh() (int, error) {
 		}
 	}
 	if !ix.only {
+		changed += ix.refreshLogs(realRoot, seen)
+	}
+	if !ix.only {
 		ix.layout = layoutProblems(ix.Root)
 	}
 	for _, dir := range st.Docs {
@@ -198,6 +205,70 @@ func (ix *Index) Writable() error {
 		return fmt.Errorf(".trail/ in %s is format %d, newer than this Trails (format %d): it is read for what this version knows and nothing is written; update Trails", ix.Root, ix.Settings.Format, doc.Format)
 	}
 	return nil
+}
+
+// refreshLogs reads the append-only files, .trail/<folder>/<kind>/<id>.jsonl, parsing only those whose mtime or size changed. A hook that asks about one path does not need them, so Only skips them.
+func (ix *Index) refreshLogs(realRoot string, seen map[string]bool) int {
+	changed := 0
+	for _, folder := range logDirs {
+		for _, kind := range doc.UnitKinds {
+			dir := filepath.Join(ix.Root, ".trail", folder, kind)
+			ents, err := os.ReadDir(dir)
+			if err != nil {
+				continue
+			}
+			for _, e := range ents {
+				name := e.Name()
+				if e.IsDir() || !strings.HasSuffix(name, ".jsonl") || strings.HasPrefix(name, ".") {
+					continue
+				}
+				rel := path.Join(".trail", folder, kind, name)
+				fi, err := e.Info()
+				if err != nil {
+					continue
+				}
+				seen[rel] = true
+				if bad := unreadable(realRoot, rel, fi); bad != nil {
+					ix.files[rel] = &file{problems: []doc.Problem{*bad}}
+					continue
+				}
+				st := stat{fi.ModTime(), fi.Size()}
+				if old := ix.files[rel]; old != nil && old.stat == st {
+					continue
+				}
+				changed++
+				src, err := os.ReadFile(filepath.Join(dir, name))
+				if err != nil {
+					ix.files[rel] = &file{problems: []doc.Problem{{Path: rel, Line: 1, Rule: "unreadable", Severity: doc.Error, Msg: "cannot read the file: " + err.Error()}}}
+					continue
+				}
+				lg, ps := doc.ParseLog(rel, src, ix.format)
+				ix.files[rel] = &file{stat: st, log: lg, problems: ps}
+			}
+		}
+	}
+	return changed
+}
+
+// Logs returns every parsed append-only file, by path.
+func (ix *Index) Logs() []*doc.Log {
+	var out []*doc.Log
+	for _, f := range ix.files {
+		if f.log != nil {
+			out = append(out, f.log)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+
+// Trust is what the committed confirmation lines say about d's current text, by the rule in doc.Judge; a plain file has none.
+func (ix *Index) Trust(d *doc.Doc) doc.Trust {
+	u := doc.UnitOf(d)
+	if u.Kind == "" {
+		return doc.Trust{}
+	}
+	return doc.Judge(ix.view().confirms, u.Kind, doc.UnitHash(d), nil)
 }
 
 // maxDocBytes is the largest plain Markdown file read in place; a bigger one is a warning and is left out.

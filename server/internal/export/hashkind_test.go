@@ -38,7 +38,7 @@ func TestExportedHashesSayWhatTheyAreAndAFolderHashIgnoresUntrackedFiles(t *test
 	if !found {
 		t.Errorf("the walk: anchor is not reported: %v", rep.Dropped)
 	}
-	confirm, _ := os.ReadFile(filepath.Join(f.repo, ".trail", "confirm", "sum-ok.jsonl"))
+	confirm, _ := os.ReadFile(filepath.Join(f.repo, ".trail", "confirm", "entry", "sum-ok.jsonl"))
 	if !strings.Contains(string(confirm), `"src/sub":"tracked:`) || !strings.Contains(string(confirm), `"src/a.go":"sha256:`) {
 		t.Errorf("seen hashes must say what they are: %s", confirm)
 	}

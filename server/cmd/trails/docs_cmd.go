@@ -129,6 +129,18 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	fmt.Fprintf(stdout, "%d files, %d errors, %d warnings\n", len(ix.Docs()), errs, warns)
+	entries, verified := 0, 0
+	for _, d := range ix.Docs() {
+		if d.Dir == "entries" {
+			entries++
+			if ix.Trust(d).Verified {
+				verified++
+			}
+		}
+	}
+	if entries > 0 {
+		fmt.Fprintf(stdout, "%d of %d entries verified by their confirmation lines\n", verified, entries)
+	}
 	if errs > 0 {
 		return 1
 	}

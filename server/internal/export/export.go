@@ -111,6 +111,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	ck := &Checks{Checker: anchor.Checker{Repo: repo}}
 
 	walked := fileHashes(ctx, ck, src)
+	run := o.Now().UTC().Format(time.RFC3339) // names this export in every line it writes
 
 	planned, err := planMapFile(repo, src)
 	if err != nil {
@@ -133,7 +134,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 			rep.Held = append(rep.Held, Held{e.ID, "its sign " + fmt.Sprintf("%q", e.Sign) + " is not one map.md can name (the id must be the slug of the sign's title, and the sign must exist)"})
 			continue
 		}
-		b, why := tryBuild(ctx, ck, e, out[e.ID])
+		b, why := tryBuild(ctx, ck, e, out[e.ID], run)
 		if why != "" {
 			rep.Held = append(rep.Held, Held{e.ID, why})
 			continue
@@ -157,7 +158,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 			pending = true
 		}
 		if len(files[id].Confirm) > 0 {
-			if _, err := os.Stat(filepath.Join(trail, "confirm", id+".jsonl")); err != nil {
+			if _, err := os.Stat(filepath.Join(trail, "confirm", "entry", id+".jsonl")); err != nil {
 				pending = true
 			}
 		}
@@ -232,7 +233,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		default:
 			rep.Differs = append(rep.Differs, id)
 		}
-		if _, err := os.Stat(filepath.Join(trail, "confirm", id+".jsonl")); err != nil {
+		if _, err := os.Stat(filepath.Join(trail, "confirm", "entry", id+".jsonl")); err != nil {
 			rep.ConfirmLines += bytes.Count(files[id].Confirm, []byte("\n"))
 		}
 	}
@@ -258,7 +259,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		rep.Wrote = append(rep.Wrote, filepath.ToSlash(filepath.Join(".trail", sub, name)))
 		return nil
 	}
-	for _, sub := range []string{"entries", "confirm", "history"} {
+	for _, sub := range []string{"entries", "confirm/entry", "history/entry"} {
 		ents, _ := os.ReadDir(filepath.Join(stage, sub))
 		for _, f := range ents {
 			if err := put(sub, f.Name()); err != nil {
@@ -319,17 +320,18 @@ func planMapFile(repo string, src *Source) (*mapPlan, error) {
 }
 
 // tryBuild renders an entry and proves its own file gives its columns back; the reason it cannot is returned instead.
-func tryBuild(ctx context.Context, ck *Checks, e Entry, links []Link) (*built, string) {
+func tryBuild(ctx context.Context, ck *Checks, e Entry, links []Link, run string) (*built, string) {
 	if !regexp.MustCompile(`^[a-z0-9-]{1,80}$`).MatchString(e.ID) {
 		return nil, "its id is not 1 to 80 characters of a-z, 0-9 and -"
 	}
-	b, err := build(e, links)
+	b, err := build(e, links, run)
 	if err != nil {
 		return nil, err.Error()
 	}
-	var lines []confirmLine
+	var lines []doc.Confirm
 	if len(b.Confirm) > 0 {
-		lines = parseConfirm(b.Confirm)
+		lg, _ := doc.ParseLog(".trail/confirm/entry/"+e.ID+".jsonl", b.Confirm, doc.Format)
+		lines = lg.Confirms
 	}
 	row, ps := rowOf(".trail/entries/"+e.ID+".md", b.Entry, lines)
 	var errs []string
@@ -367,7 +369,7 @@ func stageFiles(stage string, src *Source, files map[string]*built, mp *mapPlan,
 			return err
 		}
 		if len(b.Confirm) > 0 {
-			if err := w("confirm/"+id+".jsonl", b.Confirm); err != nil {
+			if err := w("confirm/entry/"+id+".jsonl", b.Confirm); err != nil {
 				return err
 			}
 		}
@@ -386,11 +388,13 @@ func stageFiles(stage string, src *Source, files map[string]*built, mp *mapPlan,
 				if err != nil {
 					body = v.Body
 				}
-				line, _ := json.Marshal(map[string]any{"at": v.At, "actor": v.Actor, "title": v.Title, "read_when": v.ReadWhen, "anchors": historyAnchors(v.AnchorsJSON), "body": strings.TrimSpace(body)})
+				line, err := doc.MarshalLine(doc.History{UnitRaw: "entry:" + e.ID, At: v.At, Actor: v.Actor, Title: v.Title, ReadWhen: v.ReadWhen, Anchors: historyAnchors(v.AnchorsJSON), Body: strings.TrimSpace(body)})
+				if err != nil {
+					return err
+				}
 				buf.Write(line)
-				buf.WriteByte('\n')
 			}
-			if err := w("history/"+e.ID+".jsonl", buf.Bytes()); err != nil {
+			if err := w("history/entry/"+e.ID+".jsonl", buf.Bytes()); err != nil {
 				return err
 			}
 		}
