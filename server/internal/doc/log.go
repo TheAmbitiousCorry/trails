@@ -57,6 +57,7 @@ type Confirm struct {
 	At      string            `json:"at"`
 	Seen    map[string]string `json:"seen,omitempty"`
 	Export  string            `json:"export,omitempty"` // the export run that wrote the line
+	Retract string            `json:"retract,omitempty"` // a retract line: whose confirmations of this text, made at or before `at`, are withdrawn; "*" for everyone's
 
 	at time.Time
 }
@@ -106,7 +107,7 @@ type Log struct {
 }
 
 var logFields = map[string][]string{
-	"confirm":  {"unit", "text", "by", "at", "seen", "export"},
+	"confirm":  {"unit", "text", "by", "at", "seen", "export", "retract"},
 	"comments": {"unit", "id", "section", "reply_to", "resolve", "by", "at", "text"},
 	"history":  {"unit", "at", "actor", "title", "read_when", "anchors", "body"},
 }
@@ -170,6 +171,14 @@ func ParseLog(rel string, src []byte, format int) (*Log, []Problem) {
 			unitRaw, by, at = c.UnitRaw, c.By, c.At
 			if !strings.HasPrefix(c.Text, "sha256:") {
 				p.add(n, "bad_line", Error, "text must be the sha256: hash of the unit's text")
+				continue
+			}
+			if c.Retract != "" && !(c.Retract == "*" || validBy(c.Retract)) {
+				p.add(n, "bad_line", Error, "retract %q names no one: write user:<name>, agent:<session>, export or *", c.Retract)
+				continue
+			}
+			if c.Retract != "" && strings.HasPrefix(by, "agent:") && c.Retract != by {
+				p.add(n, "bad_line", Error, "an agent may retract only its own lines: %s cannot retract %s", by, c.Retract)
 				continue
 			}
 			c.Path, c.Line = rel, n

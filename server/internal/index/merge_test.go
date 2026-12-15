@@ -217,3 +217,36 @@ func TestTwoBranchesConfirmingOneEntryMergeCleanAndVerify(t *testing.T) {
 		}
 	}
 }
+
+// A retract is a line, not a deletion, so it survives a union merge with a branch that only appended.
+func TestARetractSurvivesAUnionMergeWithABranchThatAppended(t *testing.T) {
+	text := entryHash(t, mergeEntry)
+	root := gitRepo(t, map[string]string{
+		".trail/id":                 "p\n",
+		".trail/.gitattributes":     doc.GitAttributes,
+		".trail/entries/widgets.md": mergeEntry,
+		".trail/confirm/entry/widgets.jsonl": confirmLine("entry:widgets", text, "agent:s1", "2026-12-15T10:00:00Z") +
+			confirmLine("entry:widgets", text, "agent:s2", "2026-12-15T10:30:00Z"),
+	})
+	gitRun(t, root, "checkout", "-q", "-b", "appends")
+	appendFile(t, root, ".trail/confirm/entry/widgets.jsonl", confirmLine("entry:widgets", text, "agent:s3", "2026-12-15T11:00:00Z"))
+	appendFile(t, root, ".trail/comments/entry/widgets.jsonl", `{"unit":"entry:widgets","id":"c-1","by":"agent:s3","at":"2026-12-15T11:00:00Z","text":"checked"}`+"\n")
+	commitAll(t, root, "another session confirms")
+	gitRun(t, root, "checkout", "-q", "main")
+	appendFile(t, root, ".trail/confirm/entry/widgets.jsonl", `{"unit":"entry:widgets","text":"`+text+`","retract":"*","by":"user:corry","at":"2026-12-15T12:00:00Z"}`+"\n")
+	commitAll(t, root, "the owner retracts")
+	gitRun(t, root, "merge", "-q", "--no-edit", "appends")
+
+	b, _ := os.ReadFile(filepath.Join(root, ".trail/confirm/entry/widgets.jsonl"))
+	if !strings.Contains(string(b), `"retract":"*"`) || !strings.Contains(string(b), `"agent:s3"`) {
+		t.Fatalf("the merge lost a line:\n%s", b)
+	}
+	ix := load(t, root)
+	d, _, _ := ix.Resolve("widgets")
+	if tr := ix.Trust(d); tr.Verified {
+		t.Fatalf("the retract did not survive the merge: %+v", tr)
+	}
+	for _, p := range ix.Problems() {
+		t.Errorf("problem: %v", p)
+	}
+}

@@ -72,6 +72,7 @@ Three folders hold append-only files, one JSON object per line, one file per uni
 
 ```
 {"unit":"entry:search-index","text":"sha256:9f2c...","by":"user:corry","at":"2026-12-15T10:02:00Z","seen":{"server/search.go":"sha256:a41d..."}}
+{"unit":"entry:search-index","text":"sha256:9f2c...","retract":"agent:s-12","by":"user:corry","at":"2026-12-16T08:00:00Z"}
 {"unit":"plan:credit-notes","id":"c-7k2","section":"voiding","by":"user:corry","at":"2026-12-15T10:05:00Z","text":"Credit notes need a number series?"}
 {"unit":"plan:credit-notes","id":"c-7k3","reply_to":"c-7k2","by":"agent:s-41","at":"2026-12-15T10:07:00Z","text":"Yes, per workspace."}
 {"unit":"plan:credit-notes","resolve":"c-7k2","by":"user:corry","at":"2026-12-15T11:00:00Z"}
@@ -79,6 +80,7 @@ Three folders hold append-only files, one JSON object per line, one file per uni
 ```
 
 - A **confirmation** (`confirm/`) has `text`, the `doc.UnitHash` of the unit when it was confirmed, and may have `seen`, the hash of each anchored path as the confirmer saw it, and `export`, the export run that wrote it. `UnitHash` covers the words: an entry's title, `read_when` and body; a plan's the same with every tick cleared (ticking a step or changing `status` keeps an approval); a roadmap item's with its outcome and why; a decision's with `decided_by`, `decided_at` and its words, and an entry of kind `decision` with its `decided_by` and `decided_at`, so editing who decided or when drops the confirmation like editing the words does. Anchors, tags, links, sign, lane and rank are left out.
+- A **retract** is a confirmation line with `retract`: it withdraws the confirmations of the same kind and `text` by the signer it names (`*` for everyone) whose `at` is not after its own. A user may retract anyone's line, an agent only its own (`bad_line` otherwise). It is a line, not a deletion, so it survives a union merge with a branch that only appended (a deleted line comes back from the other side); a confirmation made after it counts again.
 - A **comment** (`comments/`) has an `id` and `text`, and may name a `section` and `reply_to`; `resolve` closes the comment it names.
 - A **history** line (`history/`) is an earlier version: `actor`, `title`, `read_when`, `anchors` as a file writes them, and `body` as Markdown.
 

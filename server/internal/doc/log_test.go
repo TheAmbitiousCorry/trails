@@ -124,3 +124,39 @@ func TestEditingWhoDecidedOrWhenDropsAConfirmation(t *testing.T) {
 		}
 	}
 }
+
+func at(c Confirm, when string) Confirm {
+	lg, _ := ParseLog(".trail/confirm/entry/x.jsonl", []byte(`{"unit":"entry:x","text":"`+c.Text+`","by":"`+c.By+`","at":"`+when+`"`+map[bool]string{true: `,"retract":"` + c.Retract + `"`, false: ""}[c.Retract != ""]+"}\n"), Format)
+	if len(lg.Confirms) != 1 {
+		panic("fixture line does not parse: " + c.By)
+	}
+	return lg.Confirms[0]
+}
+
+func TestARetractWithdrawsTheConfirmationsBeforeIt(t *testing.T) {
+	cur := "sha256:now"
+	s1 := at(confirm("agent:s1", cur), "2026-12-15T10:00:00Z")
+	s2 := at(confirm("agent:s2", cur), "2026-12-15T11:00:00Z")
+	user := at(confirm("user:corry", cur), "2026-12-15T09:00:00Z")
+	all := at(Confirm{Unit: Unit{"entry", "x"}, Text: cur, By: "user:corry", Retract: "*"}, "2026-12-15T12:00:00Z")
+	own := at(Confirm{Unit: Unit{"entry", "x"}, Text: cur, By: "agent:s1", Retract: "agent:s1"}, "2026-12-15T12:00:00Z")
+	if Judge([]Confirm{s1, s2, user, all}, "entry", cur, nil).Verified {
+		t.Error("a user's retract of every line must leave the unit provisional")
+	}
+	if tr := Judge([]Confirm{s1, s2, own}, "entry", cur, nil); tr.Verified || len(tr.Agents) != 1 {
+		t.Errorf("an agent's retract of its own line: %+v", tr)
+	}
+	s3 := at(confirm("agent:s3", cur), "2026-12-15T13:00:00Z")
+	s4 := at(confirm("agent:s4", cur), "2026-12-15T13:30:00Z")
+	if !Judge([]Confirm{s1, s2, all, s3, s4}, "entry", cur, nil).Verified {
+		t.Error("confirmations made after a retract count again")
+	}
+	other := at(Confirm{Unit: Unit{"entry", "x"}, Text: "sha256:old", By: "user:corry", Retract: "*"}, "2026-12-15T12:00:00Z")
+	if !Judge([]Confirm{s1, s2, other}, "entry", cur, nil).Verified {
+		t.Error("a retract of other words leaves the current ones alone")
+	}
+	_, ps := ParseLog(".trail/confirm/entry/x.jsonl", []byte(`{"unit":"entry:x","text":"sha256:now","by":"agent:s1","at":"2026-12-15T12:00:00Z","retract":"agent:s2"}`+"\n"), Format)
+	if len(ps) != 1 || ps[0].Rule != "bad_line" {
+		t.Errorf("an agent may retract only its own lines: %v", ps)
+	}
+}

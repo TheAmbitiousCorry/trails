@@ -33,11 +33,27 @@ func (t Trust) Tier() string {
 }
 
 // Judge applies the trust rule to the confirmation lines of one kind: a unit is verified while a line whose text is the unit's current hash comes from a user, or lines from two distinct agent sessions do, or an export line does that exportOK accepts. Lines are matched by text, not by the id inside them, so trust follows the words through a rename made on another branch. A line the export wrote (it carries `export`) counts only when exportOK accepts it; a nil exportOK accepts every one.
+//
+// A retract line withdraws the confirmations of the same kind and text by the signer it names ("*" for everyone) whose `at` is not after its own. It is a line, not a deletion, so it survives a union merge with a branch that only appended; a confirmation made after it counts again. A user may retract anyone's line, an agent only its own (ParseLog refuses the rest).
 func Judge(lines []Confirm, kind, text string, exportOK func(Confirm) bool) Trust {
 	var t Trust
 	seen := map[string]bool{}
+	var retracts []Confirm
 	for _, l := range lines {
-		if l.Unit.Kind != kind || l.Text != text {
+		if l.Retract != "" && l.Unit.Kind == kind && l.Text == text {
+			retracts = append(retracts, l)
+		}
+	}
+	withdrawn := func(c Confirm) bool {
+		for _, r := range retracts {
+			if (r.Retract == "*" || r.Retract == c.By) && !r.at.Before(c.at) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, l := range lines {
+		if l.Unit.Kind != kind || l.Text != text || l.Retract != "" || withdrawn(l) {
 			continue
 		}
 		if l.Export != "" && exportOK != nil && !exportOK(l) {
