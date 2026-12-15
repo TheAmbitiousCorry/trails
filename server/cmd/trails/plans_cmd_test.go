@@ -216,3 +216,16 @@ func TestLookPathTakesAPathRelativeToTheWorkingDirectory(t *testing.T) {
 		t.Errorf("with --repo a path is the checkout's: %s", out)
 	}
 }
+
+func TestLookRoadmapPutsAnItemWithAnUnknownLaneLastAndSaysSo(t *testing.T) {
+	root := copyPlanRepo(t)
+	item := "---\nkind: roadmap\ntitle: Odd\nlane: soon\nrank: 5\noutcome: o\nwhy: w\n---\n"
+	if err := os.WriteFile(filepath.Join(root, ".trail", "roadmap", "odd.md"), []byte(item), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, out, _ := runCmd(t, look, "--repo", root, "roadmap")
+	order(t, out, "now 1 of 3", "later 1", "roadmap:dark-mode", "not in a lane", "roadmap:odd")
+	if strings.Contains(out, "soon 1") {
+		t.Errorf("an unknown lane printed as if it were one:\n%s", out)
+	}
+}

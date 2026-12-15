@@ -204,12 +204,25 @@ func (ix *Index) Typed(dir string) []*doc.Doc {
 			out = append(out, d)
 		}
 	}
-	laneOrder := map[string]int{"now": 0, "next": 1, "later": 2}
+	laneOrder := func(l string) int {
+		switch l {
+		case "now":
+			return 0
+		case "next":
+			return 1
+		case "later":
+			return 2
+		}
+		return 3 // a lane check rejects sorts after the real ones, not among them
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if dir == "roadmap" {
-			if laneOrder[a.Lane] != laneOrder[b.Lane] {
-				return laneOrder[a.Lane] < laneOrder[b.Lane]
+			if laneOrder(a.Lane) != laneOrder(b.Lane) {
+				return laneOrder(a.Lane) < laneOrder(b.Lane)
+			}
+			if a.Lane != b.Lane {
+				return a.Lane < b.Lane
 			}
 			if a.Rank != b.Rank {
 				return a.Rank < b.Rank

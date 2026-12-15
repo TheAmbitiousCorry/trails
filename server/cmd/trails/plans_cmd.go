@@ -143,8 +143,10 @@ func lookList(ix *index.Index, what string, stdout io.Writer) bool {
 					fmt.Fprintf(&b, "now %d of %d\n", count["now"], ix.Settings.RoadmapNowCap)
 				case "next":
 					fmt.Fprintf(&b, "next %d of %d\n", count["next"], ix.Settings.RoadmapNextCap)
+				case "later":
+					fmt.Fprintf(&b, "later %d\n", count["later"])
 				default:
-					fmt.Fprintf(&b, "%s %d\n", d.Lane, count[d.Lane])
+					fmt.Fprintf(&b, "not in a lane (%q is not now, next or later; trails check names the file) %d\n", d.Lane, count[d.Lane])
 				}
 			}
 			plan := ""
