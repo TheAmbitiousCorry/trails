@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/TheAmbitiousCorry/trails/internal/index"
@@ -268,43 +269,60 @@ func candidates(ix *index.Index, rels []string) []candidate {
 	return out
 }
 
-// reason is the refusal: the text of each rule that names the file, 1,200 words in all, then the command that prints each in full.
+// reason is the refusal: the text of each rule that names the file, 1,200 words in all, then the command that prints each in full. The room is shared: a rule shorter than its share is shown whole and what it leaves over goes to the longer ones, so one long section cannot push a short one out.
 func reason(cs []candidate) string {
 	var b strings.Builder
 	b.WriteString("Trails: this repo's written rules name this file. Their text is below; read it, then run your command again if you still need the file.\n")
-	left := ReasonWords
-	var cut []string
-	for _, c := range cs {
+	room := allowances(cs, ReasonWords)
+	for i, c := range cs {
 		fmt.Fprintf(&b, "\n[%s]\n", c.ref)
-		words := strings.Fields(c.text)
-		if left <= 0 {
-			cut = append(cut, c.ref)
+		if room[i] <= 0 {
 			b.WriteString("(not shown: over the limit)\n")
 			continue
 		}
-		if len(words) <= left {
+		if len(strings.Fields(c.text)) <= room[i] {
 			b.WriteString(c.text + "\n")
-			left -= len(words)
 			continue
 		}
-		// cut at a word, keeping the line breaks of what is shown
-		shown, n := 0, 0
-		for shown < len(c.text) && n < left {
-			for shown < len(c.text) && strings.ContainsRune(" \t\r\n", rune(c.text[shown])) {
-				shown++
-			}
-			for shown < len(c.text) && !strings.ContainsRune(" \t\r\n", rune(c.text[shown])) {
-				shown++
-			}
-			n++
-		}
-		b.WriteString(c.text[:shown] + "\n... (cut at 1,200 words)\n")
-		cut = append(cut, c.ref)
-		left = 0
+		b.WriteString(firstWords(c.text, room[i]) + "\n... (cut at " + fmt.Sprint(room[i]) + " words)\n")
 	}
 	b.WriteString("\n")
 	for _, c := range cs {
 		fmt.Fprintf(&b, "Run: trails read %s\n", c.ref)
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// allowances splits total words among the candidates: the shortest first, each getting at most an equal share of what is left.
+func allowances(cs []candidate, total int) []int {
+	order := make([]int, len(cs))
+	size := make([]int, len(cs))
+	for i, c := range cs {
+		order[i] = i
+		size[i] = len(strings.Fields(c.text))
+	}
+	sort.SliceStable(order, func(a, b int) bool { return size[order[a]] < size[order[b]] })
+	room := make([]int, len(cs))
+	left := total
+	for k, i := range order {
+		share := left / (len(cs) - k)
+		room[i] = min(size[i], share)
+		left -= room[i]
+	}
+	return room
+}
+
+// firstWords returns the text up to its n-th word, keeping the line breaks of what is shown.
+func firstWords(text string, n int) string {
+	shown, seen := 0, 0
+	for shown < len(text) && seen < n {
+		for shown < len(text) && strings.ContainsRune(" \t\r\n", rune(text[shown])) {
+			shown++
+		}
+		for shown < len(text) && !strings.ContainsRune(" \t\r\n", rune(text[shown])) {
+			shown++
+		}
+		seen++
+	}
+	return text[:shown]
 }

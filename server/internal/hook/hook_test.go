@@ -349,3 +349,22 @@ func TestWithoutAnAbsoluteHomeNothingIsRefusedAndNothingIsWritten(t *testing.T) 
 		}
 	}
 }
+
+// A long section that names the file must not use up the room of a short one that names it too.
+func TestALongSectionDoesNotCrowdOutAShortOne(t *testing.T) {
+	root, env := repo(t)
+	put(t, root, "docs/context/aaa-long.md", "## Long\n\nSee src/c.go.\n\n"+strings.Repeat("filler ", 5000)+"\n")
+	put(t, root, "docs/context/zzz-short.md", "## Short\n\nSee src/c.go: never delete it.\n")
+	d := parseDeny(t, run(t, "pre-read", env, read(filepath.Join(root, "src/c.go"))))
+	if !strings.Contains(d.Reason, "never delete it") || strings.Contains(d.Reason, "not shown") {
+		t.Fatalf("the short section is missing: %.300s", d.Reason)
+	}
+	if n := len(strings.Fields(d.Reason)); n > 1300 {
+		t.Fatalf("%d words", n)
+	}
+	for _, ref := range []string{"docs/context/aaa-long.md#long", "docs/context/zzz-short.md#short"} {
+		if !strings.Contains(d.Reason, "Run: trails read "+ref) {
+			t.Errorf("no command for %s", ref)
+		}
+	}
+}
