@@ -12,12 +12,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/TheAmbitiousCorry/trails/internal/doc"
 	"github.com/TheAmbitiousCorry/trails/internal/search"
 
 	_ "modernc.org/sqlite"
@@ -246,20 +246,9 @@ func (s *Store) seed(projectTitle string) error {
 	return tx.Commit()
 }
 
-var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
-
-const maxSlug = 60
-
 // Slug lowercases title into hyphen-joined [a-z0-9] words of at most 60 characters; fallback stands in when nothing is left.
 func Slug(title, fallback string) string {
-	s := strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(title), "-"), "-")
-	if len(s) > maxSlug {
-		s = strings.Trim(s[:maxSlug], "-")
-	}
-	if s == "" {
-		return fallback
-	}
-	return s
+	return doc.SignID(title, fallback)
 }
 
 // FreeID returns base, or base-2, base-3 and so on, the first that no entry or sign holds and no expired entry held. Entries and signs share one id space.

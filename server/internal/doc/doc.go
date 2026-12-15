@@ -121,6 +121,20 @@ var (
 	anchorAux  = map[string]bool{"hash": true, "fetched": true, "produced_by": true}
 )
 
+// SignID is the id a sign or an entry gets from its title: ASCII lowercase letters and digits joined by single hyphens, at most 60 characters, or fallback when nothing is left. A sign in map.md is known by this id of its bullet.
+func SignID(title, fallback string) string {
+	s := strings.Trim(signStrip.ReplaceAllString(strings.ToLower(title), "-"), "-")
+	if len(s) > 60 {
+		s = strings.Trim(s[:60], "-")
+	}
+	if s == "" {
+		return fallback
+	}
+	return s
+}
+
+var signStrip = regexp.MustCompile(`[^a-z0-9]+`)
+
 // Slug is the section id a heading gets: lowercase letters and digits of any script joined by single hyphens, at most 80 characters.
 func Slug(heading string) string {
 	s := strings.Trim(slugStrip.ReplaceAllString(strings.ToLower(heading), "-"), "-")

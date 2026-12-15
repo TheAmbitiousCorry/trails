@@ -25,7 +25,7 @@ type stat struct {
 type file struct {
 	stat     stat
 	doc      *doc.Doc
-	log      *doc.Log // an append-only file under confirm/, comments/ or history/
+	log      *doc.Log        // an append-only file under confirm/, comments/ or history/
 	runs     []doc.ExportRun // exports.jsonl
 	isRuns   bool
 	problems []doc.Problem
@@ -36,16 +36,18 @@ var logDirs = []string{"confirm", "comments", "history"}
 
 // Index is the in-memory view of one checkout. It is not safe for concurrent use.
 type Index struct {
-	Root     string // checkout top level
-	Settings Settings
-	files    map[string]*file
-	settings []doc.Problem // problems of .trail/settings.yml, from the last Refresh
-	layout   []doc.Problem // unknown files and folders under .trail/, from the last Refresh
-	cache    *view         // links and states across files, dropped when a refresh changes anything
-	format   int           // the format the files were parsed at; a change re-reads every file
-	only     bool          // see Only
-	needles  [][]byte      // Only: a file holding one of these may name the path
-	dirs     [][]byte      // Only: a file with one of these as a whole `dir:` anchor may name it
+	Root        string // checkout top level
+	Settings    Settings
+	files       map[string]*file
+	settings    []doc.Problem   // problems of .trail/settings.yml, from the last Refresh
+	layout      []doc.Problem   // unknown files and folders under .trail/, from the last Refresh
+	signs       map[string]bool // the sign ids map.md lists, nil when it has no "# Signs"
+	mapProblems []doc.Problem
+	cache       *view    // links and states across files, dropped when a refresh changes anything
+	format      int      // the format the files were parsed at; a change re-reads every file
+	only        bool     // see Only
+	needles     [][]byte // Only: a file holding one of these may name the path
+	dirs        [][]byte // Only: a file with one of these as a whole `dir:` anchor may name it
 }
 
 // New returns an empty index for the checkout at root; call Refresh to fill it.
@@ -181,6 +183,7 @@ func (ix *Index) Refresh() (int, error) {
 	}
 	if !ix.only {
 		ix.layout = layoutProblems(ix.Root)
+		ix.signs, ix.mapProblems = readMap(ix.Root)
 	}
 	for _, dir := range st.Docs {
 		n, err := ix.refreshDocs(dir, realRoot, seen)
@@ -442,7 +445,7 @@ func (ix *Index) Docs() []*doc.Doc {
 
 // Problems returns every problem in every file, plus the references that point at no entry, sorted by path and line.
 func (ix *Index) Problems() []doc.Problem {
-	out := append(append([]doc.Problem(nil), ix.settings...), ix.layout...)
+	out := append(append(append([]doc.Problem(nil), ix.settings...), ix.layout...), ix.mapProblems...)
 	entries := map[string]bool{}
 	for _, f := range ix.files {
 		out = append(out, f.problems...)

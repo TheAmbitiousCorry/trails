@@ -277,6 +277,7 @@ func (ix *Index) crossProblems() []doc.Problem {
 		}
 	}
 	out = append(out, ix.logProblems(v)...)
+	out = append(out, ix.mergeProblems(v)...)
 	// a chain of replaces or supersedes that comes back to where it began leaves nothing live
 	for _, d := range ix.Docs() {
 		if !typed(d) || v.clash[d] {
@@ -386,6 +387,50 @@ func (ix *Index) logProblems(v *view) []doc.Problem {
 		for _, h := range lg.History {
 			if !units[h.Unit] {
 				orphan(h.Path, h.Line, h.Unit, "a history line")
+			}
+		}
+	}
+	return out
+}
+
+// mergeProblems are what two branches can each get right and a clean merge still gets wrong: a sign map.md does not list, one document superseded or replaced by two live ones, and a finished plan with a step left open.
+func (ix *Index) mergeProblems(v *view) []doc.Problem {
+	var out []doc.Problem
+	warn := func(d *doc.Doc, line int, rule, format string, a ...any) {
+		if line < 1 {
+			line = 1
+		}
+		out = append(out, doc.Problem{Path: d.Path, Line: line, Rule: rule, Severity: doc.Warning, Msg: fmt.Sprintf(format, a...)})
+	}
+	if ix.signs != nil {
+		for _, d := range ix.Docs() {
+			if (d.Dir == "entries" || d.Dir == "decisions") && d.Sign != "" && d.Sign != "root" && !ix.signs[d.Sign] && !v.clash[d] {
+				warn(d, d.KeyLine["sign"], "unknown_sign", "sign %s is not in .trail/map.md, often a sign renamed on another branch: file it under a sign the map lists, or add the sign", d.Sign)
+			}
+		}
+	}
+	twice := func(dir, rel, state, rule, verb string) {
+		for _, d := range ix.Typed(dir) {
+			var by []string
+			for _, r := range v.in[d] {
+				if r.Key == rel && r.Doc != nil && ix.State(r.Doc) == state {
+					by = append(by, r.Target)
+				}
+			}
+			if len(by) > 1 {
+				warn(d, 1, rule, "%s %s it, and both are %s, usually one from each branch: keep one, and have it %s the other", strings.Join(by, " and "), verb, state, verb)
+			}
+		}
+	}
+	twice("decisions", "superseded_by", "live", "superseded_twice", "supersede")
+	twice("plans", "replaced_by", "live", "replaced_twice", "replace")
+	for _, d := range ix.Typed("plans") {
+		if d.Status != "finished" {
+			continue
+		}
+		for _, st := range d.Steps {
+			if !st.Done {
+				warn(d, st.Line, "open_steps", "this plan is finished but the step %q is open, often a step added on another branch: tick it, or set the status back to live", st.Text)
 			}
 		}
 	}
