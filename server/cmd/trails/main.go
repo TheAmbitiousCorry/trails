@@ -45,8 +45,16 @@ func main() {
 			os.Exit(runStatus(args, os.Stdout, os.Stderr))
 		case "mcp":
 			os.Exit(runMCP(args, os.Stdin, os.Stdout, os.Stderr))
+		case "check":
+			os.Exit(runCheck(args, os.Stdout, os.Stderr))
+		case "outline":
+			os.Exit(runOutline(args, os.Stdout, os.Stderr))
+		case "read":
+			os.Exit(runRead(args, os.Stdout, os.Stderr))
+		case "look":
+			os.Exit(runLook(args, os.Stdout, os.Stderr))
 		default:
-			fmt.Fprintf(os.Stderr, "trails: unknown command %q, want serve, register, open, status or mcp\n", cmd)
+			fmt.Fprintf(os.Stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read or look\n", cmd)
 			os.Exit(2)
 		}
 	}
@@ -60,6 +68,10 @@ const usage = `usage: trails <command> [flags]
   open      open the browser at the trail, map or graph
   status    list every project the server holds
   mcp       stdio relay for an MCP client, started in the project directory
+  check     report every problem in .trail/ (no server needed; exit 1 on an error)
+  outline   a document's sections with their read_when and covers
+  read      print one section (id#section) or one document
+  look      list the documents, or --path <file> to see what names that file
 
 Flags go after the command; each command takes --help.
 `

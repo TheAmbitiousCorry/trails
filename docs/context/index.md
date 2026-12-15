@@ -18,3 +18,5 @@ Core
    > SQLite schema outline, FTS5 search, process layout, embedding.
 8. [Adapters](./core/adapters.md)
    > Agent neutrality: what the server offers every runtime, the two hook endpoints, what an adapter contains.
+9. [Documents](./core/documents.md)
+   > Entries and specs as files under `.trail/`: front matter, spec sections, problems, and the `check`, `outline`, `read` and `look` commands.
