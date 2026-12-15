@@ -218,3 +218,70 @@ func TestReadPagesAWholeFile(t *testing.T) {
 		t.Fatalf("code %d, %d bytes, tail %q", code, len(out), out[len(out)-150:])
 	}
 }
+
+// bigSpecRepo holds one spec of 45 `##` sections, each with 4 `###` subsections and a 200-byte read_when.
+func bigSpecRepo(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, ".trail/spec"), 0o755)
+	os.WriteFile(filepath.Join(root, ".trail/id"), []byte("bigspec0001\n"), 0o644)
+	var b strings.Builder
+	b.WriteString("---\nkind: spec\nsign: s\ntitle: Turbines\nread_when: turbines\n---\n\n")
+	for i := 0; i < 45; i++ {
+		fmt.Fprintf(&b, "## Chapter %02d on blades\nread_when: %s\ncovers: src/t%02d/\n\nBody of chapter %02d.\n\n", i, strings.Repeat("you tune a rotor ", 12), i, i)
+		for j := 0; j < 4; j++ {
+			fmt.Fprintf(&b, "### Part %02d.%d\nread_when: you change blade %d of chapter %d\ncovers:\n\nBody of part %d.\n\n", i, j, j, i, j)
+		}
+	}
+	os.WriteFile(filepath.Join(root, ".trail/spec/turbines.md"), []byte(b.String()), 0o644)
+	return root
+}
+
+func TestOutlineIsShortAndFoldsSubsections(t *testing.T) {
+	root := bigSpecRepo(t)
+	code, out, _ := runCmd(t, outline, "--repo", root, "turbines")
+	if code != 0 || len(out) > 4200 {
+		t.Fatalf("code %d, %d bytes", code, len(out))
+	}
+	if strings.Contains(out, "turbines#part-00-0") {
+		t.Errorf("a subsection is listed at the top: %q", out[:300])
+	}
+	if !strings.Contains(out, "turbines#chapter-00-on-blades") || !strings.Contains(out, "+4 subsections") || !strings.Contains(out, "trails outline") {
+		t.Errorf("parent line lacks the count or the command: %q", out[:600])
+	}
+	if strings.Count(out, "\n") < 40 {
+		t.Errorf("every section should keep one line, got %d lines", strings.Count(out, "\n"))
+	}
+}
+
+func TestOutlineOfASectionListsItsSubsections(t *testing.T) {
+	root := bigSpecRepo(t)
+	code, out, _ := runCmd(t, outline, "--repo", root, "turbines#chapter-03-on-blades")
+	if code != 0 || !strings.Contains(out, "turbines#part-03-2") || strings.Contains(out, "part-04-0") || !strings.Contains(out, "covers: src/t03/") {
+		t.Fatalf("code %d out %q", code, out)
+	}
+}
+
+func TestOutlineAllPrintsEverySectionInParts(t *testing.T) {
+	root := bigSpecRepo(t)
+	code, out, _ := runCmd(t, outline, "--repo", root, "--all", "turbines")
+	if code != 0 || !strings.Contains(out, "turbines#part-00-0") || len(out) > 20000 || !strings.Contains(out, "next: trails outline") {
+		t.Fatalf("code %d, %d bytes, tail %q", code, len(out), out[len(out)-120:])
+	}
+}
+
+func TestOutlineWithManySectionsStillFitsTheCap(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, ".trail/spec"), 0o755)
+	os.WriteFile(filepath.Join(root, ".trail/id"), []byte("manysec0001\n"), 0o644)
+	var b strings.Builder
+	b.WriteString("---\nkind: spec\nsign: s\ntitle: Many\nread_when: many\n---\n\n")
+	for i := 0; i < 300; i++ {
+		fmt.Fprintf(&b, "## Section number %03d\nread_when: reason %d\ncovers:\n\nText.\n\n", i, i)
+	}
+	os.WriteFile(filepath.Join(root, ".trail/spec/many.md"), []byte(b.String()), 0o644)
+	code, out, _ := runCmd(t, outline, "--repo", root, "many")
+	if code != 0 || len(out) > 4200 || !strings.Contains(out, "more sections") || !strings.Contains(out, "many --all") {
+		t.Fatalf("code %d, %d bytes, tail %q", code, len(out), out[len(out)-200:])
+	}
+}

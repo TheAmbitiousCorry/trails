@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
 	"github.com/TheAmbitiousCorry/trails/internal/index"
@@ -140,14 +141,124 @@ func ref(d *doc.Doc) string {
 	return d.ID
 }
 
-// runOutline prints a document's sections, each with its read_when and covers, and no body text.
+// outlineBudget is the most bytes the default outline of one spec prints.
+const outlineBudget = 4000
+
+// clip shortens s to about n bytes at a word edge, marking the cut.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[:n]
+	for !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	if i := strings.LastIndex(s, " "); i > n/2 {
+		s = s[:i]
+	}
+	return strings.TrimRight(s, " ,;:.") + "..."
+}
+
+// group is a `##` section and the `###` sections that follow it.
+type group struct {
+	top  int
+	kids []int
+}
+
+func groupSections(secs []doc.Section) []group {
+	var gs []group
+	for i, s := range secs {
+		if s.Level == 3 && len(gs) > 0 && secs[gs[len(gs)-1].top].Level == 2 {
+			gs[len(gs)-1].kids = append(gs[len(gs)-1].kids, i)
+			continue
+		}
+		gs = append(gs, group{top: i})
+	}
+	return gs
+}
+
+func plural(n int, w string) string {
+	if n == 1 {
+		return "1 " + w
+	}
+	return fmt.Sprintf("%d %ss", n, w)
+}
+
+// outlineLine is one line for a section: its ref, heading, words, how to open its subsections when it has some, and a clipped read_when.
+func outlineLine(d *doc.Doc, secs []doc.Section, g group, n int, full bool) string {
+	s := secs[g.top]
+	ref := d.ID + "#" + s.ID
+	more := ""
+	if len(g.kids) > 0 {
+		w := 0
+		for _, k := range g.kids {
+			w += secs[k].Words
+		}
+		more = fmt.Sprintf(", +%d subsections, %s", len(g.kids), plural(w, "word"))
+		if full {
+			more += ": trails outline " + ref
+		}
+	}
+	line := fmt.Sprintf("  %s  %s  (%s%s)", ref, s.Heading, plural(s.Words, "word"), more)
+	if n > 0 && s.ReadWhen != "" {
+		line += ": " + clip(s.ReadWhen, n)
+	}
+	return line + "\n"
+}
+
+// fitOutline prints head, then the lines at the longest read_when clip that keeps the whole under outlineBudget; when even the bare lines are too many it cuts the list and says how to see the rest.
+func fitOutline(stdout io.Writer, head string, groups []group, line func(g group, n int, full bool) string, allCmd string) {
+	hasKids := false
+	for _, g := range groups {
+		hasKids = hasKids || len(g.kids) > 0
+	}
+	// the exact command on every parent line first; when that does not fit, one sentence in the head says how a +N line opens
+	for _, full := range []bool{true, false} {
+		h := head
+		if !full && hasKids {
+			h += "  +N subsections: open them with trails outline <ref of the line>\n"
+		}
+		for _, n := range []int{110, 70, 40, 0} {
+			var b strings.Builder
+			b.WriteString(h)
+			for _, g := range groups {
+				b.WriteString(line(g, n, full))
+			}
+			if b.Len() <= outlineBudget {
+				io.WriteString(stdout, b.String())
+				return
+			}
+		}
+	}
+	var b strings.Builder
+	b.WriteString(head)
+	if hasKids {
+		b.WriteString("  +N subsections: open them with trails outline <ref of the line>\n")
+	}
+	for i, g := range groups {
+		l := line(g, 0, false)
+		if b.Len()+len(l)+len(allCmd)+40 > outlineBudget {
+			fmt.Fprintf(&b, "  ... %d more sections: %s\n", len(groups)-i, allCmd)
+			break
+		}
+		b.WriteString(l)
+	}
+	io.WriteString(stdout, b.String())
+}
+
+// runOutline prints a document's sections, one line each and at most about 4 KB, with `###` sections folded under their `##` parent. A ref with #section lists that section's own subsections; --all prints every section in full, in parts.
 func runOutline(args []string, stdout, stderr io.Writer) int {
-	repo, rest, ok := docFlags("outline", args, stderr, nil)
+	var all *bool
+	var part *int
+	repo, rest, ok := docFlags("outline", args, stderr, func(fs *flag.FlagSet) {
+		all = fs.Bool("all", false, "print every section with its read_when and covers, in parts, with nothing folded")
+		part = fs.Int("part", 1, "with --all, which part to print")
+	})
 	if !ok {
 		return 2
 	}
 	if len(rest) != 1 {
-		fmt.Fprintln(stderr, "usage: trails outline [--repo R] <spec-id | entry-id>")
+		fmt.Fprintln(stderr, "usage: trails outline [--repo R] <spec-id | entry-id | id#section> [--all [--part N]]")
 		return 2
 	}
 	ix, err := openIndex(repo, stderr)
@@ -155,21 +266,75 @@ func runOutline(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "trails outline:", err)
 		return 2
 	}
-	d, _, err := ix.Resolve(rest[0])
+	d, sec, err := ix.Resolve(rest[0])
 	if err != nil {
 		fmt.Fprintln(stderr, "trails outline:", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "%s: %s\n  read_when: %s\n", ref(d), d.Title, d.ReadWhen)
+	head := fmt.Sprintf("%s: %s\n  read_when: %s\n", ref(d), d.Title, clip(d.ReadWhen, 300))
 	if d.Broken {
-		fmt.Fprintln(stdout, "  (this file does not parse now; this is its last good version, see trails check)")
+		head += "  (this file does not parse now; this is its last good version, see trails check)\n"
 	}
-	for _, s := range d.Sections {
-		fmt.Fprintf(stdout, "  %s#%s  (line %d, %d words)\n    read_when: %s\n", d.ID, s.ID, s.Line, s.Words, s.ReadWhen)
-		if len(s.Covers) > 0 {
-			fmt.Fprintf(stdout, "    covers: %s\n", strings.Join(s.Covers, ", "))
+	if sec != nil {
+		return outlineSection(stdout, d, sec, head)
+	}
+	if *all {
+		var b strings.Builder
+		b.WriteString(head)
+		for _, s := range d.Sections {
+			fmt.Fprintf(&b, "  %s#%s  (line %d, %d words)\n    read_when: %s\n", d.ID, s.ID, s.Line, s.Words, s.ReadWhen)
+			if len(s.Covers) > 0 {
+				fmt.Fprintf(&b, "    covers: %s\n", strings.Join(s.Covers, ", "))
+			}
+		}
+		if err := writePaged(stdout, b.String(), *part, func(n int) string {
+			return fmt.Sprintf("trails outline%s %s --all --part %d", repoArg(repo), rest[0], n)
+		}); err != nil {
+			fmt.Fprintln(stderr, "trails outline:", err)
+			return 1
+		}
+		return 0
+	}
+	gs := groupSections(d.Sections)
+	if len(gs) < len(d.Sections) {
+		head += fmt.Sprintf("  %d sections, %d of them subsections folded under the others\n", len(d.Sections), len(d.Sections)-len(gs))
+	}
+	fitOutline(stdout, head, gs, func(g group, n int, full bool) string { return outlineLine(d, d.Sections, g, n, full) },
+		fmt.Sprintf("trails outline%s %s --all", repoArg(repo), rest[0]))
+	return 0
+}
+
+// outlineSection prints one section in full, how many parts it has, and its subsections one line each.
+func outlineSection(stdout io.Writer, d *doc.Doc, sec *doc.Section, head string) int {
+	var b strings.Builder
+	b.WriteString(head)
+	ref := d.ID + "#" + sec.ID
+	parts := len(doc.Pages(sec.Text, doc.PageBytes))
+	fmt.Fprintf(&b, "  %s  %s  (line %d, %d words, %d parts): trails read %s\n    read_when: %s\n", ref, sec.Heading, sec.Line, sec.Words, parts, ref, sec.ReadWhen)
+	if len(sec.Covers) > 0 {
+		fmt.Fprintf(&b, "    covers: %s\n", strings.Join(sec.Covers, ", "))
+	}
+	var kids []group
+	if sec.Level == 2 {
+		in := false
+		for i, s := range d.Sections {
+			if s.ID == sec.ID {
+				in = true
+				continue
+			}
+			if in && s.Level == 3 {
+				kids = append(kids, group{top: i})
+			} else if in {
+				break
+			}
 		}
 	}
+	if len(kids) == 0 {
+		io.WriteString(stdout, b.String())
+		return 0
+	}
+	fmt.Fprintf(&b, "  %d subsections:\n", len(kids))
+	fitOutline(stdout, b.String(), kids, func(g group, n int, full bool) string { return outlineLine(d, d.Sections, g, n, full) }, "trails outline "+d.ID+" --all")
 	return 0
 }
 
