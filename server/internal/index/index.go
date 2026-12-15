@@ -1,0 +1,252 @@
+// Package index holds the parsed files of one checkout's .trail/ directory in memory. It is rebuilt from the files: a stat walk finds what changed and only those files are parsed again.
+package index
+
+import (
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/TheAmbitiousCorry/trails/internal/doc"
+)
+
+// parsedDirs are the .trail subdirectories whose files are parsed in this version; deferredDirs hold kinds that wait for a later step and only get a warning.
+var (
+	parsedDirs   = []string{"entries", "spec"}
+	deferredDirs = []string{"plan", "roadmap", "decisions"}
+)
+
+type stat struct {
+	mtime time.Time
+	size  int64
+}
+
+type file struct {
+	stat     stat
+	doc      *doc.Doc
+	problems []doc.Problem
+}
+
+// Index is the in-memory view of one checkout. It is not safe for concurrent use.
+type Index struct {
+	Root  string // checkout top level
+	files map[string]*file
+}
+
+// New returns an empty index for the checkout at root; call Refresh to fill it.
+func New(root string) *Index {
+	return &Index{Root: root, files: map[string]*file{}}
+}
+
+// Refresh stat-walks .trail/ and parses the files that are new or whose mtime or size changed, and forgets deleted ones. It returns how many files it added, changed or dropped.
+func (ix *Index) Refresh() (int, error) {
+	seen := map[string]bool{}
+	changed := 0
+	scan := func(dir string, deferred bool) error {
+		base := filepath.Join(ix.Root, ".trail", dir)
+		ents, err := os.ReadDir(base)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		for _, e := range ents {
+			name := e.Name()
+			if e.IsDir() || !strings.HasSuffix(name, ".md") || strings.HasPrefix(name, ".") {
+				continue
+			}
+			rel := path.Join(".trail", dir, name)
+			fi, err := e.Info()
+			if err != nil {
+				continue
+			}
+			seen[rel] = true
+			st := stat{fi.ModTime(), fi.Size()}
+			if old := ix.files[rel]; old != nil && old.stat == st {
+				continue
+			}
+			changed++
+			if deferred {
+				ix.files[rel] = &file{stat: st, problems: []doc.Problem{{Path: rel, Line: 1, Rule: "deferred_kind", Severity: doc.Warning,
+					Msg: "files in " + dir + "/ are not read yet: plans, roadmap items and decisions arrive in a later step"}}}
+				continue
+			}
+			src, err := os.ReadFile(filepath.Join(ix.Root, filepath.FromSlash(rel)))
+			if err != nil {
+				return err
+			}
+			d, ps := doc.Parse(rel, src)
+			if d.Broken {
+				if old := ix.files[rel]; old != nil && old.doc != nil {
+					kept := *old.doc
+					kept.Broken, kept.Raw = true, d.Raw
+					d = &kept
+				}
+			}
+			ix.files[rel] = &file{stat: st, doc: d, problems: ps}
+		}
+		return nil
+	}
+	for _, d := range parsedDirs {
+		if err := scan(d, false); err != nil {
+			return changed, err
+		}
+	}
+	for _, d := range deferredDirs {
+		if err := scan(d, true); err != nil {
+			return changed, err
+		}
+	}
+	for rel := range ix.files {
+		if !seen[rel] {
+			delete(ix.files, rel)
+			changed++
+		}
+	}
+	return changed, nil
+}
+
+// Docs returns every loaded document, entries before specs, each by id.
+func (ix *Index) Docs() []*doc.Doc {
+	var out []*doc.Doc
+	for _, f := range ix.files {
+		if f.doc != nil {
+			out = append(out, f.doc)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Dir != out[j].Dir {
+			return out[i].Dir < out[j].Dir
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// Problems returns every problem in every file, plus the references that point at no entry, sorted by path and line.
+func (ix *Index) Problems() []doc.Problem {
+	var out []doc.Problem
+	entries := map[string]bool{}
+	for _, f := range ix.files {
+		out = append(out, f.problems...)
+		if f.doc != nil && f.doc.Dir == "entries" {
+			entries[f.doc.ID] = true
+		}
+	}
+	for _, f := range ix.files {
+		d := f.doc
+		if d == nil || d.Dir != "entries" {
+			continue
+		}
+		for rel, ids := range d.Links {
+			for _, id := range ids {
+				if !entries[id] {
+					out = append(out, doc.Problem{Path: d.Path, Line: d.LinkLine, Rule: "dangling_ref", Severity: doc.Error,
+						Msg: fmt.Sprintf("%s link names %q, which is not an entry on this checkout", rel, id)})
+				}
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Path != out[j].Path {
+			return out[i].Path < out[j].Path
+		}
+		return out[i].Line < out[j].Line
+	})
+	return out
+}
+
+// Resolve finds a document, and a section of it, by reference: `id` (an entry first, then a spec), `entry:id`, `spec:id`, `spec:id#section` or `id#section` (a spec).
+func (ix *Index) Resolve(ref string) (*doc.Doc, *doc.Section, error) {
+	name, sec, hasSec := strings.Cut(ref, "#")
+	dir := ""
+	switch {
+	case strings.HasPrefix(name, "spec:"):
+		dir, name = "spec", strings.TrimPrefix(name, "spec:")
+	case strings.HasPrefix(name, "entry:"):
+		dir, name = "entries", strings.TrimPrefix(name, "entry:")
+	case hasSec:
+		dir = "spec"
+	}
+	var found *doc.Doc
+	for _, d := range ix.Docs() {
+		if d.ID == name && (dir == "" || d.Dir == dir) {
+			found = d
+			break
+		}
+	}
+	if found == nil {
+		return nil, nil, fmt.Errorf("no document %q on this checkout", ref)
+	}
+	if !hasSec {
+		return found, nil, nil
+	}
+	s := found.Section(sec)
+	if s == nil {
+		return found, nil, fmt.Errorf("%s has no section %q: sections are %s", found.ID, sec, sectionIDs(found))
+	}
+	return found, s, nil
+}
+
+func sectionIDs(d *doc.Doc) string {
+	var ids []string
+	for _, s := range d.Sections {
+		ids = append(ids, s.ID)
+	}
+	return strings.Join(ids, ", ")
+}
+
+// SectionHit is a spec section that covers a path.
+type SectionHit struct {
+	Doc     *doc.Doc
+	Section *doc.Section
+}
+
+// Hits are the sections and entries that name a path.
+type Hits struct {
+	Sections []SectionHit
+	Entries  []*doc.Doc
+}
+
+// LookPath returns the spec sections whose covers name p (the file, or a directory ending in /) and the entries with a file, range or dir anchor on it. p is relative to the checkout root.
+func (ix *Index) LookPath(p string) Hits {
+	p = path.Clean(filepath.ToSlash(p))
+	var h Hits
+	for _, d := range ix.Docs() {
+		for i := range d.Sections {
+			for _, c := range d.Sections[i].Covers {
+				if pathCovers(c, p) {
+					h.Sections = append(h.Sections, SectionHit{d, &d.Sections[i]})
+					break
+				}
+			}
+		}
+		for _, a := range d.Anchors {
+			ok := false
+			switch a.Type {
+			case "file", "range":
+				ok = path.Clean(a.Path) == p
+			case "dir":
+				ok = p == path.Clean(a.Path) || strings.HasPrefix(p, path.Clean(a.Path)+"/")
+			}
+			if ok {
+				h.Entries = append(h.Entries, d)
+				break
+			}
+		}
+	}
+	return h
+}
+
+// pathCovers reports whether a covers or anchor entry c names p: the same file, or a directory (written with a trailing slash) holding it.
+func pathCovers(c, p string) bool {
+	if strings.HasSuffix(c, "/") {
+		dir := path.Clean(c)
+		return p == dir || strings.HasPrefix(p, dir+"/")
+	}
+	return path.Clean(c) == p
+}
