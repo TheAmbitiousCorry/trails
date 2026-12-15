@@ -60,6 +60,8 @@ type Report struct {
 	Unholdable         []string
 	StoreFlipped       bool
 	StoreAlready       bool
+	Marked             bool   // this run wrote the marker under the home that says the project moved to files
+	Marker             string // that marker's path
 	Dropped            []Count
 	Wrote              []string // repo-relative paths written by --apply
 }
@@ -307,6 +309,16 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		}
 		rep.StoreFlipped = true
 		rep.Wrote = append(rep.Wrote, ".trail/settings.yml")
+	}
+	// The marker comes after the store line: a run killed between them leaves a checkout that says files, which a server or the next run marks; the other order would leave every checkout read-only with no branch to merge.
+	// It is written again when this run wrote something, so the time it names is the last export that brought the database's writes into the files.
+	rep.Marker = store.MovedPath(o.Home, id)
+	_, marked := store.Moved(o.Home, id)
+	if (rep.StoreFlipped || rep.StoreAlready) && (!marked || len(rep.Wrote) > 0) {
+		if err := store.MarkMoved(o.Home, id, run); err != nil {
+			return rep, err
+		}
+		rep.Marked = true
 	}
 	rep.Applied = true
 	return rep, nil
@@ -689,6 +701,11 @@ func (r *Report) Print(w io.Writer) {
 		fmt.Fprintln(w, "store: files was NOT written: entries are still only in the database; fix them and run again")
 	case r.Applied && r.StoreAlready:
 		fmt.Fprintln(w, "store: files was already set")
+	}
+	if r.Marked {
+		fmt.Fprintf(w, "marked the project as moved to files on this machine: %s (a checkout without store: files is served read-only from the database)\n", r.Marker)
+	}
+	switch {
 	case !r.Applied && !r.Blocked():
 		fmt.Fprintln(w, "run again with --apply to back the database up and write these files")
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/TheAmbitiousCorry/trails/internal/index"
+	"github.com/TheAmbitiousCorry/trails/internal/store"
 	"os"
 	"path/filepath"
 	"strings"
@@ -214,6 +215,9 @@ func TestEntryTheFormatCannotHoldIsHeldBackAndStoreStaysOff(t *testing.T) {
 	if rep.Found != 11 || len(rep.Written) != 10 {
 		t.Fatalf("found %d written %d", rep.Found, len(rep.Written))
 	}
+	if _, ok := store.Moved(f.home, f.id); ok || rep.Marked {
+		t.Fatal("the project was marked moved while an entry is only in the database")
+	}
 }
 
 func TestStagedEntriesFollowTheirBranch(t *testing.T) {
@@ -354,5 +358,51 @@ func TestAWordChangedUnderAConfirmationDropsTheTier(t *testing.T) {
 	rep := run(t, f, false)
 	if got := fmt.Sprint(rep.Diffs); got != "[sum-ok: body sum-ok: tier sum-ok: promoted_by]" {
 		t.Fatalf("diffs %s", got)
+	}
+}
+
+// The export leaves a marker in the project's folder under the home, so a server serves a checkout from before the export read-only; it never changes the database file to do so.
+func TestApplyLeavesTheMovedMarkerAndADryRunDoesNot(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	before := sha(t, f.dbPath)
+	if rep := run(t, f, false); rep.Marked {
+		t.Fatal("a dry run says it marked the project")
+	}
+	if _, ok := store.Moved(f.home, f.id); ok {
+		t.Fatal("a dry run left the marker")
+	}
+	rep := run(t, f, true)
+	if !rep.StoreFlipped || !rep.Marked {
+		t.Fatalf("apply: flipped %v marked %v", rep.StoreFlipped, rep.Marked)
+	}
+	if since, ok := store.Moved(f.home, f.id); !ok || since != "2026-12-16T09:00:00Z" {
+		t.Fatalf("marker after apply: %q %v", since, ok)
+	}
+	if sha(t, f.dbPath) != before {
+		t.Fatal("the database file changed")
+	}
+	var out strings.Builder
+	rep.Print(&out)
+	if !strings.Contains(out.String(), filepath.Join(f.home, f.id, "store")) {
+		t.Fatalf("the report does not name the marker:\n%s", out.String())
+	}
+	// A second run finds it in place and writes nothing.
+	if rep := run(t, f, true); rep.Marked || len(rep.Wrote) != 0 {
+		t.Fatalf("second run: marked %v wrote %v", rep.Marked, rep.Wrote)
+	}
+}
+
+// A run killed after store: files and before the marker is finished by the next run; one with entries held back writes no marker, since the database still holds the map.
+func TestMarkerFollowsTheStoreLine(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	run(t, f, true)
+	os.Remove(filepath.Join(f.home, f.id, "store"))
+	if rep := run(t, f, true); !rep.Marked {
+		t.Fatal("a run on a store already files did not put the missing marker back")
+	}
+	if _, ok := store.Moved(f.home, f.id); !ok {
+		t.Fatal("no marker")
 	}
 }
