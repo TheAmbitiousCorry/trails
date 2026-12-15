@@ -250,3 +250,49 @@ func TestARetractSurvivesAUnionMergeWithABranchThatAppended(t *testing.T) {
 		t.Errorf("problem: %v", p)
 	}
 }
+
+// trails check reads the append-only files: a conflict left by a hand merge, a line that does not parse, a line for nothing on this checkout, and an export line its record does not list.
+func TestCheckReadsTheAppendOnlyFiles(t *testing.T) {
+	text := entryHash(t, mergeEntry)
+	root := gitRepo(t, map[string]string{
+		".trail/id":                          "p\n",
+		".trail/entries/widgets.md":          mergeEntry,
+		".trail/confirm/entry/widgets.jsonl": confirmLine("entry:widgets", text, "agent:s1", "2026-12-15T10:00:00Z"),
+	})
+	// two branches append with no .gitattributes, and the conflict is committed as it stands
+	gitRun(t, root, "checkout", "-q", "-b", "other")
+	appendFile(t, root, ".trail/confirm/entry/widgets.jsonl", confirmLine("entry:widgets", text, "agent:s3", "2026-12-15T12:00:00Z"))
+	commitAll(t, root, "s3")
+	gitRun(t, root, "checkout", "-q", "main")
+	appendFile(t, root, ".trail/confirm/entry/widgets.jsonl", confirmLine("entry:widgets", text, "agent:s2", "2026-12-15T11:00:00Z"))
+	commitAll(t, root, "s2")
+	c := exec.Command("git", "-C", root, "merge", "-q", "--no-edit", "other")
+	c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.test", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.test", "GIT_CONFIG_GLOBAL=/dev/null")
+	if c.Run() == nil {
+		t.Fatal("fixture: the merge without union should conflict")
+	}
+	commitAll(t, root, "merge committed with its markers")
+
+	appendFile(t, root, ".trail/comments/entry/widgets.jsonl", "{\"unit\":\"entry:widgets\",\"by\":\"user:corry\"\n")
+	appendFile(t, root, ".trail/history/entry/gone.jsonl", `{"unit":"entry:gone","at":"2026-10-28T00:00:00Z","actor":"s-0","title":"Old","read_when":"r","anchors":[],"body":"b"}`+"\n")
+	appendFile(t, root, ".trail/confirm/entry/gone.jsonl", confirmLine("entry:gone", "sha256:nothing", "user:corry", "2026-12-15T10:00:00Z"))
+	write(t, root, ".trail/exports.jsonl", `{"run":"2026-12-16T09:00:00Z","lines":["0000000000000000"]}`+"\n")
+	appendFile(t, root, ".trail/confirm/entry/widgets.jsonl", `{"unit":"entry:widgets","text":"`+text+`","by":"export","at":"2026-11-02T10:00:00Z","export":"2026-12-16T09:00:00Z"}`+"\n")
+
+	got := map[string]doc.Severity{}
+	for _, p := range load(t, root).Problems() {
+		got[p.Rule+" "+p.Path] = p.Severity
+	}
+	want := map[string]doc.Severity{
+		"conflict .trail/confirm/entry/widgets.jsonl":       doc.Error,
+		"bad_line .trail/comments/entry/widgets.jsonl":      doc.Error,
+		"orphan_line .trail/history/entry/gone.jsonl":       doc.Warning,
+		"orphan_line .trail/confirm/entry/gone.jsonl":       doc.Warning,
+		"export_refused .trail/confirm/entry/widgets.jsonl": doc.Error,
+	}
+	for k, sev := range want {
+		if got[k] != sev {
+			t.Errorf("%s: got %q, want %s; all %v", k, got[k], sev, got)
+		}
+	}
+}

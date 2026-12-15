@@ -276,6 +276,7 @@ func (ix *Index) crossProblems() []doc.Problem {
 			}
 		}
 	}
+	out = append(out, ix.logProblems(v)...)
 	// a chain of replaces or supersedes that comes back to where it began leaves nothing live
 	for _, d := range ix.Docs() {
 		if !typed(d) || v.clash[d] {
@@ -345,6 +346,46 @@ func (ix *Index) crossProblems() []doc.Problem {
 		for i := 1; i < len(items); i++ {
 			if items[i].Rank == items[i-1].Rank && items[i].Rank > 0 {
 				add(items[i], items[i].KeyLine["rank"], "dup_rank", doc.Warning, "rank %d is also the rank of %s in lane %s, so their order is by id", items[i].Rank, items[i-1].Ref(), lane)
+			}
+		}
+	}
+	return out
+}
+
+// logProblems are the problems of the append-only lines that need the documents: a line whose unit is on no document of this checkout (and, for a confirmation, whose words match none either, since trust follows the text through a rename), and a line that claims the export but is not in exports.jsonl.
+func (ix *Index) logProblems(v *view) []doc.Problem {
+	var out []doc.Problem
+	units := map[doc.Unit]bool{}
+	texts := map[string]bool{}
+	for _, d := range ix.Docs() {
+		if u := doc.UnitOf(d); u.Kind != "" && !v.clash[d] {
+			units[u] = true
+			texts[u.Kind+" "+doc.UnitHash(d)] = true
+		}
+	}
+	orphan := func(path string, line int, u doc.Unit, what string) {
+		out = append(out, doc.Problem{Path: path, Line: line, Rule: "orphan_line", Severity: doc.Warning,
+			Msg: fmt.Sprintf("%s for %s, which is not on this checkout: it counts for nothing; delete the line, or the file if every line is like it", what, u)})
+	}
+	for _, lg := range ix.Logs() {
+		for _, c := range lg.Confirms {
+			if c.Export != "" && !v.exportOK(c) {
+				out = append(out, doc.Problem{Path: c.Path, Line: c.Line, Rule: "export_refused", Severity: doc.Error,
+					Msg: fmt.Sprintf("this line claims export run %s, but %s does not list it, so it did not come in with the export and counts for nothing: delete it", c.Export, doc.ExportsPath)})
+				continue
+			}
+			if !units[c.Unit] && !texts[c.Unit.Kind+" "+c.Text] {
+				orphan(c.Path, c.Line, c.Unit, "a confirmation")
+			}
+		}
+		for _, c := range lg.Comments {
+			if !units[c.Unit] {
+				orphan(c.Path, c.Line, c.Unit, "a comment")
+			}
+		}
+		for _, h := range lg.History {
+			if !units[h.Unit] {
+				orphan(h.Path, h.Line, h.Unit, "a history line")
 			}
 		}
 	}
