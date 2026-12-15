@@ -58,11 +58,15 @@ func trailsHome() string {
 	return ""
 }
 
-// readServerFile parses <home>/server, "<addr> <pid>", and reports ok only when that pid is alive.
+// readServerFile parses <home>/server, "<addr> <pid>", and reports ok only when that pid is alive and started before the file was written. A pid that started later is another program that took the number after the server died.
 func readServerFile(home string) (addr string, pid int, ok bool) {
 	b, err := os.ReadFile(filepath.Join(home, "server"))
 	if err != nil {
 		return "", 0, false
+	}
+	var written time.Time
+	if fi, err := os.Stat(filepath.Join(home, "server")); err == nil {
+		written = fi.ModTime()
 	}
 	f := strings.Fields(string(b))
 	if len(f) != 2 {
@@ -70,6 +74,9 @@ func readServerFile(home string) (addr string, pid int, ok bool) {
 	}
 	pid, err = strconv.Atoi(f[1])
 	if err != nil || pid <= 0 || syscall.Kill(pid, 0) != nil {
+		return "", 0, false
+	}
+	if started, ok := processStart(pid); ok && !written.IsZero() && started.After(written.Add(startSlack)) {
 		return "", 0, false
 	}
 	return f[0], pid, true

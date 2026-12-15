@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,5 +133,41 @@ func TestServeNamesTheServerStart(t *testing.T) {
 	code, serveArgs := dispatch([]string{"serve", "--addr", "127.0.0.1:0"}, strings.NewReader(""), &out, &errb)
 	if code != 0 || len(serveArgs) != 2 || serveArgs[0] != "--addr" {
 		t.Fatalf("serve: code %d, serve args %v", code, serveArgs)
+	}
+}
+
+// A server file whose pid now belongs to another program names no server. The pid below is this test's own: alive, and started long after the file was written.
+func TestServerFileOfAReusedPidIsStale(t *testing.T) {
+	other := t.TempDir()
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, nil, "127.0.0.1:0", other) }()
+	waitFor(t, "the other home's server", func() bool { _, _, ok := readServerFile(other); return ok })
+	defer func() { stop(); <-done }()
+	otherAddr, _, _ := readServerFile(other)
+
+	home := t.TempDir()
+	file := filepath.Join(home, "server")
+	if err := os.WriteFile(file, []byte(fmt.Sprintf("%s %d\n", otherAddr, os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	long := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(file, long, long); err != nil {
+		t.Fatal(err)
+	}
+	if addr, pid, ok := readServerFile(home); ok {
+		t.Fatalf("a file written in 2001 whose pid started today names a server: %s %d", addr, pid)
+	}
+
+	ctx2, stop2 := context.WithCancel(context.Background())
+	done2 := make(chan error, 1)
+	go func() { done2 <- run(ctx2, nil, "127.0.0.1:0", home) }()
+	waitFor(t, "this home's own server", func() bool {
+		b, err := os.ReadFile(file)
+		return err == nil && !strings.HasPrefix(string(b), otherAddr)
+	})
+	stop2()
+	if err := <-done2; err != nil {
+		t.Errorf("start over a stale file: %v", err)
 	}
 }
