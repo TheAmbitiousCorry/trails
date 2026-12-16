@@ -105,12 +105,16 @@ func TestEveryWritingToolAndRouteRefusesInAMovedProject(t *testing.T) {
 	for name, mainFiles := range map[string]bool{"primary on files": true, "primary from before the export": false} {
 		_, _, addr, entry, st := movedWith(t, mainFiles)
 		before := mapDump(t, st)
+		filesRoutes := map[string]bool{}
+		for _, pattern := range web.FilesRoutes() {
+			filesRoutes[pattern] = true
+		}
 		for _, pattern := range web.Routes() {
 			method, route, _ := strings.Cut(pattern, " ")
 			if method == "GET" || route == "/sweep" {
 				continue
 			}
-			route = strings.ReplaceAll(route, "{id}", entry)
+			route = strings.ReplaceAll(strings.ReplaceAll(route, "{id}", entry), "{kind}", "entry")
 			req, _ := http.NewRequest(method, "http://"+addr+"/api/p/"+st.ProjectID+route, bytes.NewReader([]byte(`{"parent_id":"root","title":"X","body":"y"}`)))
 			req.Header.Set("Content-Type", "application/json")
 			resp, err := http.DefaultClient.Do(req)
@@ -120,7 +124,15 @@ func TestEveryWritingToolAndRouteRefusesInAMovedProject(t *testing.T) {
 			var body bytes.Buffer
 			body.ReadFrom(resp.Body)
 			resp.Body.Close()
-			if resp.StatusCode != http.StatusConflict || !strings.Contains(body.String(), "store_") {
+			storeRefusal := resp.StatusCode == http.StatusConflict && strings.Contains(body.String(), "store_")
+			// A route that writes .trail/ files is the way a person does what the agents' files tools do: in a checkout on files it goes to the files (and answers whatever the files say), in a branch from before the export it refuses with the store rule like the rest.
+			if filesRoutes[pattern] && mainFiles {
+				if storeRefusal {
+					t.Errorf("%s: %s is a files route and answered with the store rule: %s", name, pattern, body.String())
+				}
+				continue
+			}
+			if !storeRefusal {
 				t.Errorf("%s: %s answered %d %s, want 409 with the store rule", name, pattern, resp.StatusCode, body.String())
 			}
 		}

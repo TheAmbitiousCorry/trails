@@ -1,6 +1,7 @@
 import { h } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
-import { getJSON, projectId, type ProjectRow } from './api'
+import { checkoutPath, getJSON, projectId, type ProjectRow } from './api'
+import { rememberedCheckout } from './status'
 import MapPage from './pages/MapPage.vue'
 import SignPage from './pages/SignPage.vue'
 import EntryPage from './pages/EntryPage.vue'
@@ -12,6 +13,8 @@ import StagedPage from './pages/StagedPage.vue'
 import TagsPage from './pages/TagsPage.vue'
 import LogsPage from './pages/LogsPage.vue'
 import GraphPage from './pages/GraphPage.vue'
+import PlansPage from './pages/PlansPage.vue'
+import DocumentPage from './pages/DocumentPage.vue'
 
 const NoProject = { render: () => h('p', { class: 'muted' }, 'This server holds no project. Run `trails register` in a repo to add one.') }
 
@@ -32,6 +35,8 @@ export const router = createRouter({
     { path: '/p/:project/provisional', name: 'provisional', component: ProvisionalPage },
     { path: '/p/:project/staged', name: 'staged', component: StagedPage },
     { path: '/p/:project/tags', name: 'tags', component: TagsPage },
+    { path: '/p/:project/plans', name: 'plans', component: PlansPage },
+    { path: '/p/:project/plans/:id', name: 'plan', component: DocumentPage, props: { kind: 'plan' } },
     { path: '/p/:project/logs', name: 'logs', component: LogsPage },
     { path: '/:rest(.*)*', redirect: '/' },
   ],
@@ -40,7 +45,9 @@ export const router = createRouter({
 
 // Set once the route has changed and before it renders: earlier, the shell would still resolve its links against the old route.
 router.afterEach((to) => {
-  projectId.value = String(to.params.project ?? '')
+  const next = String(to.params.project ?? '')
+  if (next !== projectId.value) checkoutPath.value = next ? rememberedCheckout(next) : ''
+  projectId.value = next
   if (projectId.value) { try { localStorage.setItem(LAST, projectId.value) } catch { /* private window */ } }
 })
 

@@ -16,6 +16,22 @@ import (
 
 // Confirm appends the session's confirmation of a unit's current words to .trail/confirm/<kind>/<id>.jsonl, a line naming its unit. The database's rules hold: the session did not write the unit (self), read it whole at depth full in this session while it had these words (unread), and its anchors resolve now (stale); an anchor whose source changed and still resolves is re-anchored in the same change, as the database does. With retract it appends a line withdrawing the session's own confirmation of the current words instead; there must be one (not_confirmed). Specs and other plain files are read, never confirmed.
 func Confirm(ctx context.Context, env Env, s Session, ref string, retract bool) (ConfirmResult, error) {
+	return confirm(ctx, env, signer{by: "agent:" + s.ID(), s: s}, ref, retract)
+}
+
+// ApproveAs appends a person's confirmation, `user:<name>`, of a unit's current words. It is Confirm for someone who is not an agent session: one person's line verifies a unit alone, so the self and unread rules (which keep an agent from vouching for its own work or for text it did not read) do not apply, and everything else does: the unit must exist and be one a confirmation can name, a stale anchor refuses it, a secret in the line refuses it, and the checkout is written under the same lock and journal.
+func ApproveAs(ctx context.Context, env Env, name, ref string) (ConfirmResult, error) {
+	return confirm(ctx, env, signer{by: "user:" + name}, ref, false)
+}
+
+// signer is who is confirming: an agent session, which the self and unread rules judge, or a person (s nil).
+type signer struct {
+	by string
+	s  Session
+}
+
+func confirm(ctx context.Context, env Env, who signer, ref string, retract bool) (ConfirmResult, error) {
+	s := who.s
 	if r := secretRefusal([]field{{"entry_id", ref}}); r != nil {
 		return ConfirmResult{}, r
 	}
@@ -64,13 +80,19 @@ func Confirm(ctx context.Context, env Env, s Session, ref string, retract bool) 
 	}
 	text := doc.UnitHash(d)
 	was := ix.Trust(d).Tier()
-	me := "agent:" + s.ID()
-	peers, err := s.Peers(ctx)
-	if err != nil {
-		return ConfirmResult{}, err
+	me := who.by
+	var peers []string
+	if s != nil {
+		var err error
+		if peers, err = s.Peers(ctx); err != nil {
+			return ConfirmResult{}, err
+		}
 	}
 	// held reports a live line of this session's (mine) or, for a confirmation, of any session of its runtime: those count as one agent
 	held := func(mine bool) bool {
+		if s == nil {
+			return ix.Trust(d).User // a person's line holds for the current words, whoever wrote it: one is enough
+		}
 		for _, a := range ix.Trust(d).Agents {
 			if a == me || !mine && slices.Contains(peers, strings.TrimPrefix(a, "agent:")) {
 				return true
@@ -96,19 +118,21 @@ func Confirm(ctx context.Context, env Env, s Session, ref string, retract bool) 
 		}
 		line.Retract = me
 	} else {
-		wrote, err := s.Wrote(ctx, u, text)
-		if err != nil {
-			return ConfirmResult{}, err
-		}
-		if wrote {
-			return ConfirmResult{}, refusal("self", "a session cannot confirm an entry it wrote; leave it for another session or a person")
-		}
-		read, err := s.ReadFull(ctx, u, text)
-		if err != nil {
-			return ConfirmResult{}, err
-		}
-		if !read {
-			return ConfirmResult{}, refusal("unread", "read it in this session with the MCP read tool at depth full (a trails read at the shell does not count for confirm), check it against its anchors, then confirm; a read of an earlier version, a section or a summary does not count")
+		if s != nil {
+			wrote, err := s.Wrote(ctx, u, text)
+			if err != nil {
+				return ConfirmResult{}, err
+			}
+			if wrote {
+				return ConfirmResult{}, refusal("self", "a session cannot confirm an entry it wrote; leave it for another session or a person")
+			}
+			read, err := s.ReadFull(ctx, u, text)
+			if err != nil {
+				return ConfirmResult{}, err
+			}
+			if !read {
+				return ConfirmResult{}, refusal("unread", "read it in this session with the MCP read tool at depth full (a trails read at the shell does not count for confirm), check it against its anchors, then confirm; a read of an earlier version, a section or a summary does not count")
+			}
 		}
 		if held(false) {
 			return result(ix, d, was), nil

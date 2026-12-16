@@ -8,60 +8,17 @@ import (
 	"strings"
 
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
+	"github.com/TheAmbitiousCorry/trails/internal/filesview"
 	"github.com/TheAmbitiousCorry/trails/internal/signs"
 	"github.com/TheAmbitiousCorry/trails/internal/trail"
 )
 
-// documentOut is what a read of a plan, roadmap item or decision adds to the entry shape: where it stands, what only its kind has, and its typed links from both ends.
-type documentOut struct {
-	State     string    `json:"state"`
-	Lane      string    `json:"lane,omitempty"`
-	Rank      int       `json:"rank,omitempty"`
-	Outcome   string    `json:"outcome,omitempty"`
-	Why       string    `json:"why,omitempty"`
-	DecidedBy string    `json:"decided_by,omitempty"`
-	DecidedAt string    `json:"decided_at,omitempty"`
-	Words     string    `json:"words,omitempty"`
-	Steps     []stepOut `json:"steps,omitempty"`
-	Links     []linkOut `json:"links,omitempty"`
-}
+// documentOut is what a read of a plan, roadmap item or decision adds to the entry shape; the browser's pages serve the same value.
+type documentOut = filesview.Document
 
-// stepOut is one task line of a plan; id is what plan_step takes.
-type stepOut struct {
-	ID    string `json:"id"`
-	Text  string `json:"text"`
-	Done  bool   `json:"done"`
-	Check string `json:"check"`
-}
+func typedDir(d *doc.Doc) bool { return filesview.Typed(d) }
 
-// linkOut is one typed link. A link the document writes keeps its key (replaces, roadmap, plan, changes, supersedes); one another document writes to it comes under the inverse key (replaced_by, superseded_by, changed_by) with derived true.
-type linkOut struct {
-	Rel     string `json:"rel"`
-	Target  string `json:"target"`
-	Derived bool   `json:"derived,omitempty"`
-	Title   string `json:"title,omitempty"`
-	State   string `json:"state,omitempty"`
-}
-
-func typedDir(d *doc.Doc) bool { return d.Dir == "plans" || d.Dir == "roadmap" || d.Dir == "decisions" }
-
-func (fr *filesReader) document(d *doc.Doc) *documentOut {
-	if !typedDir(d) {
-		return nil
-	}
-	out := &documentOut{State: fr.ix.State(d), Lane: d.Lane, Rank: d.Rank, Outcome: d.Outcome, Why: d.Why, DecidedBy: d.DecidedBy, DecidedAt: d.DecidedAt, Words: d.Words}
-	for _, s := range d.Steps {
-		out.Steps = append(out.Steps, stepOut{ID: s.ID(), Text: s.Text, Done: s.Done, Check: s.Check})
-	}
-	for _, r := range fr.ix.Related(d) {
-		l := linkOut{Rel: r.Key, Target: r.Target, Derived: r.Derived}
-		if r.Doc != nil {
-			l.Title, l.State = r.Doc.Title, fr.ix.Label(r.Doc)
-		}
-		out.Links = append(out.Links, l)
-	}
-	return out
-}
+func (fr *filesReader) document(d *doc.Doc) *documentOut { return filesview.DocumentOf(fr.ix, d) }
 
 // pathHit is one document that names a path, in the words trails look --path prints.
 type pathHit struct {

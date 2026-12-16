@@ -5,6 +5,16 @@ export interface ProjectRow { id: string; title: string; entries: number; open_s
 /** The project id in the page's URL, empty on the root; the router sets it before a page mounts. */
 export const projectId = ref('')
 
+/** The checkout the page is about, chosen in the sidebar; empty means the project's primary. It rides on every request as X-Trails-Checkout. */
+export const checkoutPath = ref('')
+
+const CHECKOUT_HEADER = 'X-Trails-Checkout'
+
+function withCheckout(init: RequestInit = {}): RequestInit {
+  if (!checkoutPath.value) return init
+  return { ...init, headers: { ...(init.headers as Record<string, string> | undefined), [CHECKOUT_HEADER]: checkoutPath.value } }
+}
+
 /** A data route of the current project, `path` starting with a slash. */
 export function projectApi(path: string): string {
   return `/api/p/${encodeURIComponent(projectId.value)}${path}`
@@ -279,13 +289,13 @@ export class ApiError extends Error {
 }
 
 export async function getJSON<T>(url: string): Promise<T> {
-  const res = await fetch(url)
+  const res = await fetch(url, withCheckout())
   if (!res.ok) throw new ApiError(res.status, (await res.text()).trim() || res.statusText)
   return res.json() as Promise<T>
 }
 
 export async function postJSON<T>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  const res = await fetch(url, withCheckout({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }))
   if (!res.ok) throw new ApiError(res.status, (await res.text()).trim() || res.statusText)
   return res.json() as Promise<T>
 }
@@ -326,3 +336,62 @@ export function when(iso: string): string {
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
+
+export interface CheckoutRow { path: string; branch: string; primary: boolean; store: string }
+
+/** Where a page's files are: the checkout's path and branch. */
+export interface Where { path: string; branch: string; primary: boolean }
+
+export interface ProblemRow { path: string; line: number; rule: string; severity: string; msg: string }
+
+export interface Status {
+  store: 'files' | 'moved' | 'database'
+  checkout: Where
+  checkouts: CheckoutRow[]
+  uncommitted: number
+  /** What git is in the middle of in this checkout (rebase, merge, cherry-pick, revert), or empty. */
+  busy: string
+  problems: { errors: number; warnings: number; first: ProblemRow | null }
+}
+
+export interface PlanRow {
+  id: string; title: string; read_when: string; state: string; tier: Tier
+  steps_done: number; steps_total: number; next: string; broken?: boolean
+}
+
+export interface DocLink { rel: string; target: string; derived?: boolean; title?: string; state?: string }
+export interface DocStep { id: string; text: string; done: boolean; check: string }
+
+export interface DocumentInfo {
+  state: string
+  lane?: string
+  rank?: number
+  outcome?: string
+  why?: string
+  decided_by?: string
+  decided_at?: string
+  words?: string
+  steps?: DocStep[]
+  links?: DocLink[]
+}
+
+export interface DocumentResponse {
+  id: string
+  kind: 'plan' | 'roadmap' | 'decision'
+  title: string
+  read_when: string
+  body_markdown: string
+  broken: boolean
+  tier: Tier
+  state: string
+  etag: string
+  approval: { by: string; at: string } | null
+  document: DocumentInfo
+  path: string
+  checkout: Where
+  uncommitted: number
+  busy: string
+}
+
+export interface RoadmapItem { id: string; title: string; rank: number; outcome: string; why: string; links: DocLink[]; broken?: boolean }
+export interface RoadmapLane { lane: string; cap: number; items: RoadmapItem[] }

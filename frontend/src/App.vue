@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getJSON, projectId, type ProjectRow } from './api'
+import { onFiles, refreshStatus } from './status'
 import { useGraph } from './graph'
 import SidebarSearch from './components/SidebarSearch.vue'
 import SidebarTree from './components/SidebarTree.vue'
 
-const links = [
+const baseLinks = [
   { name: 'map', label: 'Map' },
   { name: 'graph', label: 'Graph' },
   { name: 'sessions', label: 'Sessions' },
@@ -16,7 +17,10 @@ const links = [
   { name: 'tags', label: 'Tags' },
   { name: 'logs', label: 'Rejections' },
 ]
+// Plans and the roadmap are .trail/ files: a project that keeps its map in the database has neither.
+const links = computed(() => (onFiles() ? [...baseLinks.slice(0, 2), { name: 'plans', label: 'Plans' }, ...baseLinks.slice(2)] : baseLinks))
 useGraph()
+watch(projectId, () => { refreshStatus() }, { immediate: true })
 
 const projects = ref<ProjectRow[]>([])
 const router = useRouter()

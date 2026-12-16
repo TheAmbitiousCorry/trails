@@ -1,15 +1,12 @@
 package hook
 
 import (
-	"context"
-	"os/exec"
-	"strconv"
-	"strings"
-	"time"
-
-	"github.com/TheAmbitiousCorry/trails/internal/index"
 	"os"
 	"path/filepath"
+	"strconv"
+
+	"github.com/TheAmbitiousCorry/trails/internal/gitx"
+	"github.com/TheAmbitiousCorry/trails/internal/index"
 )
 
 // orient is what an agent in a checkout on files is told at the start: where the map is, the commands that find the right file, and how many files under .trail/ wait to be committed. It is "" for a checkout whose map is not files, so a repo that never moved hears what it heard before.
@@ -36,16 +33,4 @@ func orient(root, runtimeID string) string {
 }
 
 // uncommitted counts the files under .trail/ that git shows as changed or new; 0 when git cannot say.
-func uncommitted(root string) int {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "status", "--porcelain", "-uall", "--", ".trail").Output()
-	if err != nil {
-		return 0
-	}
-	text := strings.TrimSpace(string(out))
-	if text == "" {
-		return 0
-	}
-	return len(strings.Split(text, "\n"))
-}
+func uncommitted(root string) int { return gitx.Uncommitted(root, ".trail") }

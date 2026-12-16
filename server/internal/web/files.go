@@ -16,12 +16,12 @@ import (
 	"github.com/TheAmbitiousCorry/trails/internal/view"
 )
 
-// filesMode reports whether the browser's checkout, the primary, keeps its map in its own .trail/ files; its read pages then come from there. Writes are refused either way, see mapWrite.
-func (a *api) filesMode() bool { return a.proj != nil && a.proj.StoreOf("") == view.StoreFiles }
+// filesMode reports whether the browser's checkout, the primary unless the page's selector names another bound one, keeps its map in its own .trail/ files; its read pages then come from there, and filesRoutes write them.
+func (a *api) filesMode() bool { return a.proj != nil && a.proj.StoreOf(a.checkout) == view.StoreFiles }
 
 // withFiles runs fn on the primary checkout's index, locked while it runs.
 func (a *api) withFiles(fn func(*filesview.Reader) error) error {
-	return a.proj.Index("", func(ix *index.Index) error {
+	return a.proj.Index(a.checkout, func(ix *index.Index) error {
 		base := a.proj.Checker()
 		return fn(filesview.New(ix, anchor.Checker{Repo: ix.Root, Fetcher: base.Fetcher, Paths: base.Paths}, filepath.Base(a.proj.Repo())))
 	})

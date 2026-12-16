@@ -294,3 +294,11 @@ th { color: var(--mute); font-weight: 500; font-family: var(--mono); font-size: 
 .form-actions .muted { flex: 1 1 18rem; max-width: 46ch; }
 .newer { min-width: 0; padding: 0.4rem 1rem 1rem; background: var(--s1); border-radius: var(--radius); box-shadow: inset 3px 0 0 var(--provisional); }
 .newer h2 { margin-top: 0.8rem; }
+
+/* Plan, roadmap and checkout */
+.sq-done { background: var(--verified); }
+.link-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.6rem; padding: 0.15rem 0; }
+.row-title-plain { overflow-wrap: anywhere; }
+.row-title-plain.is-done { color: var(--mute); text-decoration: line-through; text-decoration-color: var(--line); }
+.checkout-line { margin-top: 2rem; padding-top: 0.5rem; border-top: 1px solid var(--line); color: var(--mute); }
+.checkout-line code { color: var(--fg); }

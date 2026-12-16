@@ -25,6 +25,9 @@ type api struct {
 	// proj and reg are for the routes that act on the project beyond its database.
 	proj *project.Project
 	reg  *project.Registry
+	// checkout is the checkout this request reads and writes: the one the page's selector names (the X-Trails-Checkout header) when it is bound to the project, else the primary. A claim that names no bound checkout is not followed, and a write that made one is refused (see filesWrite), so a stale selector can never land a file in the wrong place.
+	checkout    string
+	badCheckout bool
 }
 
 // statusError carries the HTTP status a handler wants; anything else is a 500.
@@ -62,7 +65,10 @@ func handle(fn func(*http.Request) (any, error)) http.Handler {
 	})
 }
 
-// routeTable is every JSON route of the browser, by "METHOD /route". Register wraps every one that is not a GET, except the sweep, in mapWrite, so a route added with another method is still refused in a project that moved.
+// CheckoutHeader names the checkout a request is about, as the agents' calls do.
+const CheckoutHeader = "X-Trails-Checkout"
+
+// routeTable is every JSON route of the browser, by "METHOD /route". Register wraps every one that is not a GET, except the sweep, in mapWrite, so a route added with another method is still refused in a project that moved. The routes that write .trail/ files are in filesRoutes instead.
 var routeTable = map[string]func(*api, *http.Request) (any, error){
 	"GET /map":                     (*api).siteMap,
 	"GET /search":                  (*api).search,
@@ -89,8 +95,21 @@ var routeTable = map[string]func(*api, *http.Request) (any, error){
 
 // Routes lists "METHOD /route" for every JSON route of the browser, sorted, so a test can walk them all.
 func Routes() []string {
-	out := make([]string, 0, len(routeTable))
+	out := make([]string, 0, len(routeTable)+len(filesRoutes))
 	for p := range routeTable {
+		out = append(out, p)
+	}
+	for p := range filesRoutes {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// FilesRoutes lists the routes that write a checkout's .trail/ files, sorted: they are the browser's way of doing what an agent does with write, confirm and the like, through the same internal/mapwrite code, and each one refuses in a checkout whose map is not its files.
+func FilesRoutes() []string {
+	out := make([]string, 0, len(filesRoutes))
+	for p := range filesRoutes {
 		out = append(out, p)
 	}
 	sort.Strings(out)
@@ -105,7 +124,14 @@ func Register(mux *http.ServeMux, reg *project.Registry, guard func(http.Handler
 		if method != "GET" && route != "/sweep" {
 			fn = mapWrite(fn)
 		}
-		mux.Handle(method+" /api/p/{project}"+route, guard(withProject(reg, fn)))
+		mux.Handle(method+" /api/p/{project}"+route, guard(fromThePage(withProject(reg, fn))))
+	}
+	for pattern, fn := range filesRoutes {
+		method, route, _ := strings.Cut(pattern, " ")
+		if method != "GET" {
+			fn = filesWrite(fn)
+		}
+		mux.Handle(method+" /api/p/{project}"+route, guard(fromThePage(withProject(reg, fn))))
 	}
 	mux.Handle("/", guard(spa(reg)))
 }
@@ -113,7 +139,7 @@ func Register(mux *http.ServeMux, reg *project.Registry, guard func(http.Handler
 // mapWrite refuses a browser write to the database of a project whose map has moved to files, with 409 and the rule the agents get: the browser acts on the primary checkout and does not write files yet. The sweep is not a map write: in a moved project it only closes idle sessions.
 func mapWrite(fn func(*api, *http.Request) (any, error)) func(*api, *http.Request) (any, error) {
 	return func(a *api, r *http.Request) (any, error) {
-		if ref := project.StoreRefusal(a.proj.StoreOf("")); ref != nil {
+		if ref := project.StoreRefusal(a.proj.StoreOf(a.checkout)); ref != nil {
 			return nil, &statusError{code: http.StatusConflict, msg: ref.Error(), json: map[string]string{"error": ref.Rule, "fix": ref.Fix}}
 		}
 		return fn(a, r)
@@ -127,7 +153,15 @@ func withProject(reg *project.Registry, fn func(*api, *http.Request) (any, error
 		if !ok {
 			return nil, notFound("unknown project")
 		}
-		return fn(&api{st: p.Store, repo: p.Repo(), proj: p, reg: reg}, r)
+		co, bad := p.Repo(), false
+		if claim := r.Header.Get(CheckoutHeader); claim != "" {
+			if b, ok := p.Bound(claim); ok {
+				co = b
+			} else {
+				bad = true
+			}
+		}
+		return fn(&api{st: p.Store, repo: p.Repo(), proj: p, reg: reg, checkout: co, badCheckout: bad}, r)
 	})
 }
 

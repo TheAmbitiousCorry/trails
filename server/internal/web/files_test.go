@@ -1,0 +1,334 @@
+package web_test
+
+import (
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/TheAmbitiousCorry/trails/internal/mcp"
+	"github.com/TheAmbitiousCorry/trails/internal/project"
+	"github.com/TheAmbitiousCorry/trails/internal/store"
+	"github.com/TheAmbitiousCorry/trails/internal/web"
+)
+
+const creditPlan = "---\nkind: plan\ntitle: Credit notes\nread_when: you reverse invoices\nstatus: live\nroadmap: roadmap:credit-notes\nchanges: [\"code:src/billing/void.go\"]\n---\n## Goal\nIssue a credit note against a voided invoice.\n## Steps\n- [x] Add the credit_notes table\n  check: `go test ./billing`\n\n- [ ] Add the void route\n  check: `curl -X POST :8080/void` returns 201\n"
+
+const creditItem = "---\nkind: roadmap\ntitle: Credit notes\nread_when: you plan billing work\nlane: now\nrank: 10\noutcome: A voided invoice can be reversed by a credit note.\nwhy: Finance voids and re-issues by hand today.\nplan: plan:credit-notes\n---\n"
+
+const searchItem = "---\nkind: roadmap\ntitle: Search by invoice number\nread_when: you plan search work\nlane: next\nrank: 20\noutcome: Finance finds an invoice by its number.\nwhy: Support asks for it weekly.\n---\n"
+
+const voidSrc = "package billing\n\n// Void marks an invoice void.\nfunc Void() {}\n"
+
+// filesRepo is a git checkout whose map is its own .trail/ files: two signs, a plan, two roadmap items and one entry, committed.
+func filesRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	files := map[string]string{
+		".trail/settings.yml":              "format: 1\nstore: files\n",
+		".trail/map.md":                    "# Signs\n\n- Billing\n- Search\n",
+		".trail/.gitignore":                ".journal\n.*.tmp\n",
+		".trail/plans/credit-notes.md":     creditPlan,
+		".trail/roadmap/credit-notes.md":   creditItem,
+		".trail/roadmap/search-numbers.md": searchItem,
+		".trail/entries/void-rules.md":     "---\nkind: summary\nsign: billing\ntitle: Void rules\nread_when: you void an invoice\n---\nA voided invoice is never edited.\n",
+		"src/billing/void.go":              voidSrc,
+	}
+	for rel, text := range files {
+		p := filepath.Join(repo, filepath.FromSlash(rel))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.EnsureID(repo); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "init", "-q", "-b", "main")
+	git(t, repo, "add", "-A")
+	git(t, repo, "-c", "user.name=Ana Lopez", "-c", "user.email=a@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "base")
+	git(t, repo, "config", "user.name", "Ana Lopez")
+	return repo
+}
+
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// ffix is a server holding one project on files.
+type ffix struct {
+	t    *testing.T
+	repo string
+	addr string
+	id   string
+	home string
+	reg  *project.Registry
+}
+
+func serveFiles(t *testing.T, repos ...string) *ffix {
+	t.Helper()
+	home := t.TempDir()
+	reg := project.NewRegistry(home, 0)
+	t.Cleanup(func() { reg.Close() })
+	var p *project.Project
+	for _, r := range repos {
+		var err error
+		if p, err = reg.Open(r); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reg.Open(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: mcp.Handler(reg, ln.Addr().String())}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	return &ffix{t: t, repo: repos[0], addr: ln.Addr().String(), id: p.ID, home: home, reg: reg}
+}
+
+func newFilesFix(t *testing.T) *ffix { return serveFiles(t, filesRepo(t)) }
+
+// serveWebOnly mounts the browser's routes with no Host and Origin guard in front, to show that the routes themselves refuse a request that did not come from their own pages.
+func serveWebOnly(t *testing.T, repo string) *ffix {
+	t.Helper()
+	reg := project.NewRegistry(t.TempDir(), 0)
+	t.Cleanup(func() { reg.Close() })
+	p, err := reg.Open(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	web.Register(mux, reg, func(next http.Handler) http.Handler { return next })
+	srv := &http.Server{Handler: mux}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	return &ffix{t: t, repo: repo, addr: ln.Addr().String(), id: p.ID, reg: reg}
+}
+
+type reply struct {
+	code int
+	body string
+}
+
+func (r reply) json(t *testing.T) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(r.body), &m); err != nil {
+		t.Fatalf("not JSON (%d): %s", r.code, r.body)
+	}
+	return m
+}
+
+// do sends a request as the page itself would: its own origin and JSON; headers override.
+func (f *ffix) do(method, route string, body any, headers map[string]string) reply {
+	f.t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = strings.NewReader(string(b))
+	}
+	req, err := http.NewRequest(method, "http://"+f.addr+"/api/p/"+f.id+route, rd)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if method != "GET" {
+		req.Header.Set("Origin", "http://"+f.addr)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+	}
+	for k, v := range headers {
+		if v == "" {
+			req.Header.Del(k)
+		} else {
+			req.Header.Set(k, v)
+		}
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return reply{resp.StatusCode, string(b)}
+}
+
+func (f *ffix) get(route string) reply            { return f.do("GET", route, nil, nil) }
+func (f *ffix) post(route string, body any) reply { return f.do("POST", route, body, nil) }
+
+func (f *ffix) read(rel string) string {
+	b, _ := os.ReadFile(filepath.Join(f.repo, filepath.FromSlash(rel)))
+	return string(b)
+}
+
+func (f *ffix) exists(rel string) bool {
+	_, err := os.Stat(filepath.Join(f.repo, filepath.FromSlash(rel)))
+	return err == nil
+}
+
+func str(m map[string]any, keys ...string) string {
+	var cur any = m
+	for _, k := range keys {
+		mm, ok := cur.(map[string]any)
+		if !ok {
+			return ""
+		}
+		cur = mm[k]
+	}
+	s, _ := cur.(string)
+	return s
+}
+
+func TestAFilesPlanPageShowsItsStateStepsAndTheCheckout(t *testing.T) {
+	f := newFilesFix(t)
+	list := f.get("/plans")
+	if list.code != 200 {
+		t.Fatalf("%d %s", list.code, list.body)
+	}
+	plans, _ := list.json(t)["plans"].([]any)
+	if len(plans) != 1 || str(plans[0].(map[string]any), "id") != "credit-notes" || str(plans[0].(map[string]any), "state") != "live" {
+		t.Fatalf("plans: %s", list.body)
+	}
+	r := f.get("/documents/plan/credit-notes")
+	if r.code != 200 {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	m := r.json(t)
+	if str(m, "title") != "Credit notes" || str(m, "tier") != "provisional" || str(m, "state") != "live" {
+		t.Errorf("title, tier or state: %s", r.body)
+	}
+	steps, _ := m["document"].(map[string]any)["steps"].([]any)
+	if len(steps) != 2 || steps[0].(map[string]any)["done"] != true || steps[1].(map[string]any)["done"] != false || str(steps[1].(map[string]any), "check") == "" {
+		t.Errorf("steps: %v", steps)
+	}
+	if strings.Contains(str(m, "body_markdown"), "credit_notes table") || !strings.Contains(str(m, "body_markdown"), "Issue a credit note") {
+		t.Errorf("the body still holds the step lines, or lost the goal: %q", str(m, "body_markdown"))
+	}
+	if str(m, "checkout", "path") != f.repo || str(m, "checkout", "branch") != "main" {
+		t.Errorf("checkout: %v", m["checkout"])
+	}
+	if r := f.get("/documents/plan/nothing"); r.code != 404 {
+		t.Errorf("an unknown plan: %d", r.code)
+	}
+	if r := f.get("/documents/note/credit-notes"); r.code != 404 {
+		t.Errorf("an unknown kind: %d", r.code)
+	}
+}
+
+// Approving writes one confirmation line by the person, under confirm/plan/, and changes nothing else: no stage, no commit.
+func TestApprovingAPlanFromTheBrowserWritesOneLineAndNeverStagesOrCommits(t *testing.T) {
+	f := newFilesFix(t)
+	head := git(t, f.repo, "rev-parse", "HEAD")
+	r := f.post("/documents/plan/credit-notes/approve", map[string]any{})
+	if r.code != 200 {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	if str(r.json(t), "tier") != "verified" {
+		t.Errorf("answer: %s", r.body)
+	}
+	line := f.read(".trail/confirm/plan/credit-notes.jsonl")
+	if strings.Count(line, "\n") != 1 || !strings.Contains(line, `"by":"user:Ana Lopez"`) || !strings.Contains(line, `"unit":"plan:credit-notes"`) {
+		t.Errorf("the confirmation line: %q", line)
+	}
+	if got := git(t, f.repo, "rev-parse", "HEAD"); got != head {
+		t.Errorf("HEAD moved from %s to %s", head, got)
+	}
+	if staged := git(t, f.repo, "diff", "--cached", "--name-only"); staged != "" {
+		t.Errorf("something was staged: %s", staged)
+	}
+	if st := git(t, f.repo, "status", "--porcelain", "--untracked-files=all"); st != "?? .trail/confirm/plan/credit-notes.jsonl" {
+		t.Errorf("git status: %q", st)
+	}
+	again := f.get("/documents/plan/credit-notes").json(t)
+	if str(again, "tier") != "verified" || again["uncommitted"] != float64(1) {
+		t.Errorf("after approving: tier %q, uncommitted %v", str(again, "tier"), again["uncommitted"])
+	}
+}
+
+// A page on another site can make the browser send a request to this server; each of these must write nothing. It runs twice: behind the server's Host and Origin guard, and with the routes alone, because the routes check for themselves.
+func TestWriteRoutesRefuseARequestThatDoesNotComeFromThePage(t *testing.T) {
+	cases := map[string]map[string]string{
+		"another origin":           {"Origin": "http://evil.example"},
+		"the null origin":          {"Origin": "null"},
+		"the same host over https": {"Origin": "https://127.0.0.1"},
+		"a cross-site fetch":       {"Sec-Fetch-Site": "cross-site"},
+		"a same-site fetch":        {"Sec-Fetch-Site": "same-site"},
+		"a form post (plain text)": {"Content-Type": "text/plain"},
+		"a form post (urlencoded)": {"Content-Type": "application/x-www-form-urlencoded"},
+		"no content type":          {"Content-Type": ""},
+	}
+	for layer, mk := range map[string]func(*testing.T) *ffix{
+		"behind the guard": newFilesFix,
+		"routes alone":     func(t *testing.T) *ffix { return serveWebOnly(t, filesRepo(t)) },
+	} {
+		f := mk(t)
+		for name, h := range cases {
+			r := f.do("POST", "/documents/plan/credit-notes/approve", map[string]any{}, h)
+			if r.code != http.StatusForbidden && r.code != http.StatusUnsupportedMediaType {
+				t.Errorf("%s, %s: %d %s", layer, name, r.code, r.body)
+			}
+		}
+		if f.exists(".trail/confirm") {
+			t.Errorf("%s: a refused request wrote a confirmation", layer)
+		}
+		// the page itself, and a script on the machine with no browser headers, are let through
+		if r := f.do("POST", "/documents/plan/credit-notes/approve", map[string]any{}, map[string]string{"Origin": "", "Sec-Fetch-Site": ""}); r.code != 200 {
+			t.Errorf("%s: a client with no browser headers: %d %s", layer, r.code, r.body)
+		}
+	}
+}
+
+// A checkout in the middle of a rebase or merge takes no write from the page, and says why.
+func TestAWriteIntoACheckoutMidMergeIsRefused(t *testing.T) {
+	f := newFilesFix(t)
+	head := git(t, f.repo, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(f.repo, ".git", "MERGE_HEAD"), []byte(head+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := f.post("/documents/plan/credit-notes/approve", map[string]any{})
+	if r.code != http.StatusConflict || str(r.json(t), "error") != "git_busy" || !strings.Contains(str(r.json(t), "fix"), "merge") {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	if f.exists(".trail/confirm") {
+		t.Error("a refused write left a confirmation")
+	}
+	if got := f.get("/documents/plan/credit-notes").json(t); str(got, "busy") != "merge" {
+		t.Errorf("the page does not say what git is in the middle of: %v", got["busy"])
+	}
+	os.Remove(filepath.Join(f.repo, ".git", "MERGE_HEAD"))
+	if r := f.post("/documents/plan/credit-notes/approve", map[string]any{}); r.code != 200 {
+		t.Errorf("after the merge ended: %d %s", r.code, r.body)
+	}
+}
+
+func TestPlanRoutesOnADatabaseProjectAreRefused(t *testing.T) {
+	repo := t.TempDir()
+	if _, err := store.EnsureID(repo); err != nil {
+		t.Fatal(err)
+	}
+	f := serveFiles(t, repo)
+	if r := f.get("/plans"); r.code != 200 || len(r.json(t)["plans"].([]any)) != 0 {
+		t.Errorf("plans of a database project: %d %s", r.code, r.body)
+	}
+	r := f.post("/documents/plan/credit-notes/approve", map[string]any{})
+	if r.code != http.StatusConflict || str(r.json(t), "error") != "store_db" {
+		t.Errorf("approve: %d %s", r.code, r.body)
+	}
+}
