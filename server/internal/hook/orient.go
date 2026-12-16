@@ -26,7 +26,7 @@ func orient(root, runtimeID string) string {
 	}
 	s += ". "
 	if runtimeID != "" {
-		s += "A `trails read` counts as a read for this session when it carries `--session " + runtimeID + "`, once session_start has opened it. "
+		s += "A `trails read` counts as a read for this session when it carries `--session " + runtimeID + "`, once session_start has opened it, but a confirm needs a read with the MCP read tool. "
 	}
 	s += "Confirm and write through the MCP; never edit .trail/confirm/ or .trail/exports.jsonl by hand."
 	if n := uncommitted(root); n > 0 {
