@@ -78,6 +78,7 @@ func Write(ctx context.Context, env Env, req WriteRequest) (WriteResult, error) 
 	if ref := secretRefusal(req.fields()); ref != nil {
 		return WriteResult{Refusal: ref}, nil
 	}
+	env = prefetch(ctx, env, requestURLs(req.Anchors))
 	h, err := lock(env.Top)
 	if err != nil {
 		var ref *trail.Refusal

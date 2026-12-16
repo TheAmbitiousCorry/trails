@@ -18,6 +18,13 @@ func Confirm(ctx context.Context, env Env, s Session, ref string, retract bool) 
 	if r := secretRefusal([]field{{"entry_id", ref}}); r != nil {
 		return ConfirmResult{}, r
 	}
+	if !retract && env.Fetcher != nil {
+		urls, err := confirmURLs(env, ref)
+		if err != nil {
+			return ConfirmResult{}, err
+		}
+		env = prefetch(ctx, env, urls)
+	}
 	h, err := lock(env.Top)
 	if err != nil {
 		return ConfirmResult{}, err
@@ -188,6 +195,9 @@ func reanchor(ctx context.Context, env Env, h *held, d *doc.Doc, raw []byte) (ma
 				continue
 			}
 			got, err := ck.FileHash(ctx, a)
+			if errors.Is(err, errNotFetched) {
+				return nil, nil, refusal("stale_edit", "%s gained the anchor %s while it was being confirmed; read it again", d.Ref(), a.Label())
+			}
 			if err != nil {
 				failed = append(failed, a.Label())
 				continue
