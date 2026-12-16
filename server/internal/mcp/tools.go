@@ -365,11 +365,17 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 		if err := trail.StartSession(ctx, p.DB(), id, "agent", in.Task, in.TaskType, in.RuntimeSessionID); err != nil {
 			return nil, sessionStartOut{}, err
 		}
-		o, err := orientView(ctx, p.DB())
+		var o orient
+		var err error
+		if onFiles(ctx) {
+			o, err = orientFiles(ctx, p)
+		} else {
+			o, err = orientView(ctx, p.DB())
+		}
 		if err != nil {
 			return nil, sessionStartOut{}, err
 		}
-		return nil, sessionStartOut{SessionID: id, Contract: Contract, Orient: o, Store: storeNote(ctx, p, false)}, nil
+		return nil, sessionStartOut{SessionID: id, Contract: Contract, Orient: o, Store: storeNote(ctx, p, onFiles(ctx))}, nil
 	}))
 
 	sdk.AddTool(srv, &sdk.Tool{
@@ -379,7 +385,7 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 			"depth summary returns the first paragraph, full returns the whole body. `path` lists the signs from the root to the entry's home. " +
 			"At depth full, prerequisites already served in this session are listed under `already_read`, not repeated; if one is no longer in your context, read it directly. A summary read is refused (prerequisites_unread) until every prerequisite is read at depth full; the refusal names them, earliest first. confirm requires a read at depth full in this session. A staged entry (held on its branch until the work lands) reads from any checkout and carries staged, the branch. Where the map has moved to .trail/ files, store says where the answer came from.",
 	}, trail.Record(reg, "read", func(ctx context.Context, _ *sdk.CallToolRequest, in readIn, p *project.Project) (*sdk.CallToolResult, readOut, error) {
-		if view.From(ctx).Store == view.StoreFiles {
+		if onFiles(ctx) {
 			return readFiles(ctx, p, in)
 		}
 		return readEntry(ctx, p, in)
@@ -441,13 +447,17 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 		Name: "search",
 		Description: "Use this before grep when you do not know where something lives. Returns up to limit entries (default 5, max 10) ranked verified above provisional above stale, " +
 			"each with id, title, read_when, tier, kind and sign_path (sign titles from the root to the entry's home sign), and `requires`, the entry's prerequisites earliest first, each marked read or unread for this session, plus `miss` and `lines`. " +
-			"miss true means nothing matched well enough; a gap is opened at the sign you last looked at unless the project's open gaps are at their cap. Hits skip entries staged on a branch whose work your checkout lacks; a staged hit carries staged, the branch. " + untrustedNote,
+			"miss true means nothing matched well enough; a gap is opened at the sign you last looked at unless the project's open gaps are at their cap. Hits skip entries staged on a branch whose work your checkout lacks; a staged hit carries staged, the branch. Where the map has moved to .trail/ files, store says where the answer came from. " + untrustedNote,
 	}, trail.Record(reg, "search", func(ctx context.Context, _ *sdk.CallToolRequest, in searchIn, p *project.Project) (*sdk.CallToolResult, searchOut, error) {
 		limit := in.Limit
 		if limit <= 0 {
 			limit = defaultSearchLimit
 		}
 		limit = min(limit, maxSearchLimit)
+		if onFiles(ctx) {
+			out, err := searchFiles(ctx, p, in, limit)
+			return nil, out, err
+		}
 		hits, miss, err := search.Query(ctx, p.DB(), in.Query, in.TaskType, limit)
 		if err != nil {
 			return nil, searchOut{}, err
@@ -488,9 +498,13 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 		Name: "look",
 		Description: "Cheap, use it freely. Returns one sign: its summary, its parent's title and its edges, each with read_when, scent keywords and tier, plus `lines`, the size of the response. " +
 			"Pass sign_id or entry_id, or tag and/or kind (optionally within a sign_id) for a virtual sign gathering matches across the tree. With no target it returns the root sign. " +
-			"depth 1 to 3 nests child signs; task_type folds edges outside that task. " + untrustedNote,
+			"depth 1 to 3 nests child signs; task_type folds edges outside that task. Where the map has moved to .trail/ files, store says where the answer came from. " + untrustedNote,
 	}, trail.Record(reg, "look", func(ctx context.Context, _ *sdk.CallToolRequest, in lookIn, p *project.Project) (*sdk.CallToolResult, any, error) {
 		// any, not signs.View: the SDK cannot derive an output schema for a recursive type.
+		if onFiles(ctx) {
+			v, err := lookFiles(ctx, p, in)
+			return nil, v, err
+		}
 		v, err := signs.Look(ctx, p.DB(), signs.LookRequest{SignID: in.SignID, EntryID: in.EntryID, Tag: in.Tag, Kind: in.Kind,
 			Within: in.Within, Depth: in.Depth, TaskType: in.TaskType})
 		if err != nil {
@@ -545,7 +559,7 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 		Description: "Read-only work list for keeping the map current. Returns gaps (every session's open gaps, oldest first), stale (entries whose anchors failed, with the failed anchors), " +
 			"off_trail (paths sessions read natively recently that no entry anchors, most-read first, count is sessions) and unmapped (git-tracked directories no entry covers, most-committed first: files, unmapped, commits_90d; " +
 			"loose means only the files directly in that directory, named in names). Each item carries sign, the sign to write under as parent_sign_id. " +
-			"limit caps each list (default 10, max 25); within is a sign id that keeps items under it.",
+			"limit caps each list (default 10, max 25); within is a sign id that keeps items under it. Where the map has moved to .trail/ files, store says where the answer came from.",
 	}, trail.Record(reg, "coverage", func(ctx context.Context, _ *sdk.CallToolRequest, in coverageIn, p *project.Project) (*sdk.CallToolResult, coverageOut, error) {
 		out, err := coverage(ctx, p, in)
 		return nil, out, err

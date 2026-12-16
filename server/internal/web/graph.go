@@ -15,6 +15,9 @@ func (a *api) search(r *http.Request) (any, error) {
 	if q == "" {
 		return nil, badRequest("q is required")
 	}
+	if a.filesMode() {
+		return a.searchFiles(r.Context(), q)
+	}
 	hits, miss, err := search.Query(r.Context(), a.st.DB, q, "", 10)
 	if err != nil {
 		return nil, err

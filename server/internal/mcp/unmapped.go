@@ -199,7 +199,7 @@ func (n *dirNode) walk(dir string, out *[]rawItem) {
 
 // unmappedItems walks the checkout the Viewer reads from and lists, ranked by commits in the window then unmapped files, the places no live entry covers.
 // A checkout that is not a git repository has none.
-func unmappedItems(ctx context.Context, p *project.Project, tree signTree, within string, limit int) ([]coverageUnmapped, error) {
+func unmappedItems(ctx context.Context, p *project.Project, tree signTree, within string, limit int, src *coverSource) ([]coverageUnmapped, error) {
 	repo := view.From(ctx).Checkout
 	if repo == "" {
 		repo = p.Repo()
@@ -216,8 +216,10 @@ func unmappedItems(ctx context.Context, p *project.Project, tree signTree, withi
 	if err != nil {
 		return nil, err
 	}
-	live, err := anchor.LiveAnchors(ctx, p.DB())
-	if err != nil {
+	var live []anchor.Live
+	if src != nil {
+		live = src.live
+	} else if live, err = anchor.LiveAnchors(ctx, p.DB()); err != nil {
 		return nil, err
 	}
 	scope := anchor.Scope{Tracked: tracked, DirMax: int(dirMax)}
@@ -237,8 +239,10 @@ func unmappedItems(ctx context.Context, p *project.Project, tree signTree, withi
 		return []coverageUnmapped{}, nil
 	}
 
-	pl, err := newPlacer(ctx, p.DB(), tree)
-	if err != nil {
+	var pl *placer
+	if src != nil {
+		pl = &placer{tree: tree, anchors: src.placed}
+	} else if pl, err = newPlacer(ctx, p.DB(), tree); err != nil {
 		return nil, err
 	}
 	for i := range items {

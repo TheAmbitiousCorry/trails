@@ -39,6 +39,9 @@ type linkRow struct {
 func (a *api) entry(r *http.Request) (any, error) {
 	ctx, db := r.Context(), a.st.DB
 	id := r.PathValue("id")
+	if a.filesMode() {
+		return a.entryFiles(ctx, id)
+	}
 
 	var e signEntry
 	var tags, body string

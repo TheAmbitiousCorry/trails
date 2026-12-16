@@ -11,15 +11,18 @@ import (
 
 // readMap reads the sign tree of .trail/map.md the way the server's map reader does (a bullet under "# Signs", two spaces per level, its id doc.SignID of its title), but never stops at a fault: it returns the sign ids it found, nil when there is no "# Signs", and an error for a sign listed twice, which the server refuses to open. A merge of two branches that each added the same sign, or moved one, leaves exactly that.
 // It also returns each sign's parent and title, the first listing of a sign counting, for the path from the root to a sign.
-func readMap(root string) (map[string]bool, map[string]SignStep, []doc.Problem) {
+func readMap(root string) (map[string]bool, map[string]SignStep, []doc.Problem, []string, []Tag) {
 	const rel = ".trail/map.md"
 	b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 	if err != nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 	tree := map[string]SignStep{}
 	var signs map[string]bool
 	var out []doc.Problem
+	var order []string
+	var tags []Tag
+	inTags := false
 	first := map[string]int{}
 	parentOf := map[string]string{}
 	var stack []string
@@ -29,6 +32,7 @@ func readMap(root string) (map[string]bool, map[string]SignStep, []doc.Problem) 
 		text := strings.TrimRight(raw, " \t\r")
 		if strings.HasPrefix(text, "# ") {
 			inSigns = strings.TrimSpace(text[2:]) == "Signs"
+			inTags = strings.TrimSpace(text[2:]) == "Tags"
 			if inSigns && signs == nil {
 				signs = map[string]bool{}
 			}
@@ -36,6 +40,13 @@ func readMap(root string) (map[string]bool, map[string]SignStep, []doc.Problem) 
 			continue
 		}
 		rest := strings.TrimLeft(text, " ")
+		if inTags && strings.HasPrefix(rest, "- ") {
+			id, desc, _ := strings.Cut(strings.TrimSpace(rest[2:]), ":")
+			if id = strings.TrimSpace(id); id != "" {
+				tags = append(tags, Tag{ID: id, Description: strings.TrimSpace(desc)})
+			}
+			continue
+		}
 		if !inSigns || !(rest == "-" || strings.HasPrefix(rest, "- ")) {
 			continue
 		}
@@ -65,9 +76,10 @@ func readMap(root string) (map[string]bool, map[string]SignStep, []doc.Problem) 
 		}
 		first[id], parentOf[id] = n, parent
 		signs[id] = true
+		order = append(order, id)
 		tree[id] = SignStep{ID: parent, Title: title}
 	}
-	return signs, tree, out
+	return signs, tree, out, order, tags
 }
 
 // SignStep is one sign on a path from the root; in the tree readMap builds, ID holds the parent's id.
@@ -91,3 +103,22 @@ func (ix *Index) SignPath(sign, root string) []SignStep {
 	}
 	return append([]SignStep{{ID: "root", Title: root}}, path...)
 }
+
+// Tag is a tag the map defines, `- id: description` under "# Tags" in map.md.
+type Tag struct{ ID, Description string }
+
+// SignInfo is one sign of map.md: its id, its parent's id ("root" for a top-level sign) and its title.
+type SignInfo struct{ ID, Parent, Title string }
+
+// SignList is every sign map.md lists, in file order (a parent before its children). Nil when map.md has no "# Signs".
+func (ix *Index) SignList() []SignInfo {
+	out := make([]SignInfo, 0, len(ix.signOrder))
+	for _, id := range ix.signOrder {
+		st := ix.signTree[id]
+		out = append(out, SignInfo{ID: id, Parent: st.ID, Title: st.Title})
+	}
+	return out
+}
+
+// Tags is the vocabulary map.md defines, in file order.
+func (ix *Index) Tags() []Tag { return ix.tags }

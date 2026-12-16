@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
+	"github.com/TheAmbitiousCorry/trails/internal/hookevent"
 	"github.com/TheAmbitiousCorry/trails/internal/index"
 )
 
@@ -354,14 +356,16 @@ func outlineSection(stdout io.Writer, d *doc.Doc, sec *doc.Section, head string)
 // runRead prints one section, or one whole file, in parts of at most doc.PageBytes.
 func runRead(args []string, stdout, stderr io.Writer) int {
 	var part *int
+	var session *string
 	repo, rest, ok := docFlags("read", args, stderr, func(fs *flag.FlagSet) {
 		part = fs.Int("part", 1, "which part of a long section or file to print")
+		session = fs.String("session", "", "the runtime_session_id the session-start hook printed, so the server counts this read for that session (default: $TRAILS_RUNTIME_SESSION_ID)")
 	})
 	if !ok {
 		return 2
 	}
 	if len(rest) != 1 {
-		fmt.Fprintln(stderr, "usage: trails read [--repo R] <file | entry-id | file#heading> [--part N]")
+		fmt.Fprintln(stderr, "usage: trails read [--repo R] <file | entry-id | file#heading> [--part N] [--session ID]")
 		return 2
 	}
 	ix, err := openIndex(repo, stderr)
@@ -406,7 +410,30 @@ func runRead(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "trails read:", err)
 		return 1
 	}
+	if len(doc.Pages(text, doc.PageBytes)) == 1 {
+		reportRead(ix.Root, d.Ref(), *session, stderr)
+	}
 	return 0
+}
+
+// reportRead tells the server this read happened, so a read at the shell clears the read gate of the session it names (`--session`, else $TRAILS_RUNTIME_SESSION_ID); with no session named nothing is sent. A server that is down gets the event through the pending file. Nothing here changes the read's result.
+func reportRead(root, ref, session string, stderr io.Writer) {
+	if session == "" {
+		session = os.Getenv("TRAILS_RUNTIME_SESSION_ID")
+	}
+	home := trailsHome()
+	if session == "" || home == "" {
+		return
+	}
+	id, err := projectID(root)
+	if err != nil {
+		return
+	}
+	ev := hookevent.New(id, root, session, hookevent.Read, ref)
+	ev.Depth = "full"
+	if _, _, err := hookevent.Deliver(context.Background(), defaultAddr(), home, ev); err != nil {
+		fmt.Fprintln(stderr, "trails read: the server did not take the read:", err)
+	}
 }
 
 // searchBudget is the most bytes one `trails search` or `trails look` answer prints.

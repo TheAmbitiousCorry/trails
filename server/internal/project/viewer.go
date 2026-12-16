@@ -83,6 +83,7 @@ func (p *Project) contains(ctx context.Context, top, landing, head string) bool 
 // A claimed checkout (the call's input, else the X-Trails-Checkout header) is honoured only when it is bound to the project or git lists it as a worktree of the primary; anything else is ignored and the session uses the primary.
 // A call with no claim keeps the checkout its session started with, which is how a raw HTTP caller and the hook endpoints stay on one checkout.
 func (r *Registry) Place(ctx context.Context, p *Project, c trail.Call) context.Context {
+	r.DrainPending(ctx, p)
 	claimed := c.Checkout
 	if claimed == "" {
 		claimed = c.CheckoutHint

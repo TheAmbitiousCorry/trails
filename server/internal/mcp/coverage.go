@@ -128,6 +128,14 @@ type placer struct {
 }
 
 func newPlacer(ctx context.Context, db *sql.DB, tree signTree) (*placer, error) {
+	return newPlacerFrom(ctx, db, tree, true)
+}
+
+// newPlacerFrom is newPlacer; fromDB false leaves the anchors for the caller to fill, as a checkout on files does from its own entry files.
+func newPlacerFrom(ctx context.Context, db *sql.DB, tree signTree, fromDB bool) (*placer, error) {
+	if !fromDB {
+		return &placer{tree: tree}, nil
+	}
 	rows, err := db.QueryContext(ctx, `SELECT e.id, e.sign_id, a.path_or_url
 		FROM anchors a JOIN entries e ON e.id = a.entry_id
 		WHERE a.type IN ('file', 'range', 'dir') AND e.tier != 'dormant' AND e.superseded_by IS NULL`)
@@ -168,14 +176,42 @@ func (p *placer) signFor(rel string) string {
 }
 
 func coverage(ctx context.Context, p *project.Project, in coverageIn) (coverageOut, error) {
+	if onFiles(ctx) {
+		var out coverageOut
+		err := withFiles(ctx, p, func(fr *filesReader) error {
+			var err error
+			out, err = coverageOf(ctx, p, in, fr.coverSource(ctx, true))
+			return err
+		})
+		out.Store = storeNote(ctx, p, true)
+		out.Lines = countLines(out)
+		return out, err
+	}
+	out, err := coverageOf(ctx, p, in, nil)
+	out.Store = storeNote(ctx, p, false)
+	out.Lines = countLines(out)
+	return out, err
+}
+
+// coverSource is what coverage reads of the map: the sign tree, the live file, range and dir anchors, the entries anchors place work under, and the stale entries. Nil means the database.
+type coverSource struct {
+	tree   signTree
+	live   []anchor.Live
+	placed []coveredAnchor
+	stale  []coverageStale
+}
+
+func coverageOf(ctx context.Context, p *project.Project, in coverageIn, src *coverSource) (coverageOut, error) {
 	db := p.DB()
 	out := coverageOut{Gaps: []coverageGap{}, Stale: []coverageStale{}, OffTrail: []coverageOffTrail{}, Unmapped: []coverageUnmapped{}}
 	limit, err := coverageLimit(ctx, db, in.Limit)
 	if err != nil {
 		return out, err
 	}
-	tree, err := loadSignTree(ctx, db)
-	if err != nil {
+	var tree signTree
+	if src != nil {
+		tree = src.tree
+	} else if tree, err = loadSignTree(ctx, db); err != nil {
 		return out, err
 	}
 	if in.Within != "" {
@@ -204,21 +240,28 @@ func coverage(ctx context.Context, p *project.Project, in coverageIn) (coverageO
 		out.Gaps = append(out.Gaps, coverageGap{ID: g.ID, Query: g.Query, Sign: sign, AgeDays: age})
 	}
 
-	if out.Stale, err = staleItems(ctx, db, tree, in.Within, limit); err != nil {
+	if src != nil {
+		out.Stale = []coverageStale{}
+		for _, s := range src.stale {
+			if tree.under(s.Sign, in.Within) {
+				out.Stale = append(out.Stale, s)
+			}
+		}
+		sort.SliceStable(out.Stale, func(i, j int) bool { return len(out.Stale[i].FailedAnchors) > len(out.Stale[j].FailedAnchors) })
+		out.Stale = out.Stale[:min(limit, len(out.Stale))]
+	} else if out.Stale, err = staleItems(ctx, db, tree, in.Within, limit); err != nil {
 		return out, err
 	}
 	scope, err := coverScope(ctx, p)
 	if err != nil {
 		return out, err
 	}
-	if out.OffTrail, err = offTrailItems(ctx, db, scope, tree, in.Within, limit); err != nil {
+	if out.OffTrail, err = offTrailItems(ctx, db, scope, tree, in.Within, limit, src); err != nil {
 		return out, err
 	}
-	if out.Unmapped, err = unmappedItems(ctx, p, tree, in.Within, limit); err != nil {
+	if out.Unmapped, err = unmappedItems(ctx, p, tree, in.Within, limit, src); err != nil {
 		return out, err
 	}
-	out.Store = storeNote(ctx, p, false)
-	out.Lines = countLines(out)
 	return out, nil
 }
 
@@ -295,7 +338,7 @@ func staleItems(ctx context.Context, db *sql.DB, tree signTree, within string, l
 
 // offTrailItems lists paths sessions read natively in the window that no live entry anchors, most-read first.
 // Anchored is anchor.Covers, the pre-read hook's own decision, so the two never disagree.
-func offTrailItems(ctx context.Context, db *sql.DB, scope anchor.Scope, tree signTree, within string, limit int) ([]coverageOffTrail, error) {
+func offTrailItems(ctx context.Context, db *sql.DB, scope anchor.Scope, tree signTree, within string, limit int, src *coverSource) ([]coverageOffTrail, error) {
 	days, err := search.Setting(ctx, db, "coverage_window_days")
 	if err != nil {
 		return nil, err
@@ -332,15 +375,24 @@ func offTrailItems(ctx context.Context, db *sql.DB, scope anchor.Scope, tree sig
 		if len(out) == limit {
 			break
 		}
-		anchored, err := anchoringEntries(ctx, db, scope, r.path)
-		if err != nil {
+		var anchored []signpost
+		if src != nil {
+			for _, a := range src.live {
+				if scope.Covers(a, r.path) {
+					anchored = append(anchored, signpost{a.EntryID, a.ReadWhen})
+					break
+				}
+			}
+		} else if anchored, err = anchoringEntries(ctx, db, scope, r.path); err != nil {
 			return nil, err
 		}
 		if len(anchored) > 0 {
 			continue
 		}
 		if pl == nil {
-			if pl, err = newPlacer(ctx, db, tree); err != nil {
+			if src != nil {
+				pl = &placer{tree: tree, anchors: src.placed}
+			} else if pl, err = newPlacer(ctx, db, tree); err != nil {
 				return nil, err
 			}
 		}
