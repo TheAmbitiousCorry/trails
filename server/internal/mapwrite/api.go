@@ -31,8 +31,10 @@ func (e Env) now() time.Time {
 type Session interface {
 	// ID is the session id, written as agent:<id> in a confirmation line.
 	ID() string
-	// Wrote reports whether this session wrote the unit's file: an accepted write that targeted it.
+	// Wrote reports whether this agent (the session or one of its Peers) wrote the unit's file: an accepted write that targeted it.
 	Wrote(ctx context.Context, u doc.Unit) (bool, error)
+	// Peers are the session ids that count as this agent: the session and every session sharing its non-empty runtime id.
+	Peers(ctx context.Context) ([]string, error)
 	// ReadFull reports whether this session read the whole unit at depth full while its text hashed to text (doc.UnitHash).
 	ReadFull(ctx context.Context, u doc.Unit, text string) (bool, error)
 }

@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 
@@ -53,11 +54,20 @@ func unitTarget(u doc.Unit) string {
 	return u.String()
 }
 
-// Wrote counts any write of this session that left the unit's file with its words: an accepted write, or a conflict copy, which a refused verified write leaves.
+func (s eventSession) Peers(ctx context.Context) ([]string, error) {
+	return trail.Peers(ctx, s.db, s.id)
+}
+
+// Wrote counts any write by this session or a session of its runtime that left the unit's file with its words: an accepted write, or a conflict copy, which a refused verified write leaves.
 func (s eventSession) Wrote(ctx context.Context, u doc.Unit) (bool, error) {
+	peers, err := s.Peers(ctx)
+	if err != nil {
+		return false, err
+	}
+	b, _ := json.Marshal(peers)
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'write' AND target = ? AND result IN ('ok', 'refused:verified')`,
-		s.id, unitTarget(u)).Scan(&n)
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id IN (SELECT value FROM json_each(?)) AND tool = 'write' AND result IN ('ok', 'refused:verified')
+		AND target = ?`, string(b), unitTarget(u)).Scan(&n)
 	return n > 0, err
 }
 
@@ -84,14 +94,11 @@ func writeFiles(ctx context.Context, p *project.Project, in writeIn) (*sdk.CallT
 	if err != nil {
 		return nil, writeOut{}, err
 	}
-	if res.Conflict != nil {
+	if res.Conflict != nil || !res.Merged && res.Refusal == nil {
 		trail.SetTarget(ctx, res.EntryID)
 	}
 	if res.Refusal != nil {
 		return nil, writeOut{}, res.Refusal
-	}
-	if !res.Merged {
-		trail.SetTarget(ctx, res.EntryID)
 	}
 	out := writeOut{EntryID: res.EntryID, Tier: res.Tier, Merged: res.Merged, Base: res.Base, Private: res.Private, Store: noteFiles}
 	out.Lines = countLines(out)

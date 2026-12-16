@@ -3,6 +3,7 @@ package mapwrite
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,9 +64,14 @@ func Confirm(ctx context.Context, env Env, s Session, ref string, retract bool) 
 	}
 	text := doc.UnitHash(d)
 	me := "agent:" + s.ID()
-	held := func() bool {
+	peers, err := s.Peers(ctx)
+	if err != nil {
+		return ConfirmResult{}, err
+	}
+	// held reports a live line of this session's (mine) or, for a confirmation, of any session of its runtime: those count as one agent
+	held := func(mine bool) bool {
 		for _, a := range ix.Trust(d).Agents {
-			if a == me {
+			if a == me || !mine && slices.Contains(peers, strings.TrimPrefix(a, "agent:")) {
 				return true
 			}
 		}
@@ -84,7 +90,7 @@ func Confirm(ctx context.Context, env Env, s Session, ref string, retract bool) 
 	var changes []change
 
 	if retract {
-		if !held() {
+		if !held(true) {
 			return ConfirmResult{}, refusal("not_confirmed", "this session holds no confirmation of %s as its words stand now, so there is nothing to retract", ref)
 		}
 		line.Retract = me
@@ -103,7 +109,7 @@ func Confirm(ctx context.Context, env Env, s Session, ref string, retract bool) 
 		if !read {
 			return ConfirmResult{}, refusal("unread", "read it at depth full first, check it against its anchors, then confirm; a read of an earlier version, a section or a summary does not count")
 		}
-		if held() {
+		if held(false) {
 			return result(ix, d), nil
 		}
 		seen, entry, ref2 := reanchor(ctx, env, h, d, raw)

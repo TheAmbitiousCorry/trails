@@ -145,3 +145,27 @@ func TestKillAtEveryStepOfAConfirmThatReanchors(t *testing.T) {
 	}, "confirm-reanchor", "")
 	t.Logf("confirm with re-anchor: killed at %d steps", n)
 }
+
+// A session whose runtime already confirmed these words adds no line: sessions of one runtime count as one agent.
+func TestASecondSessionOfOneRuntimeAddsNoConfirmation(t *testing.T) {
+	top, env := newRepo(t)
+	ref := create(t, env, searchProcedure()).EntryID
+	b1 := newSession("s-b1")
+	b1.readAt(t, top, ref)
+	if got, err := Confirm(ctx, env, b1, ref, false); err != nil || got.ConfirmedBy != 1 {
+		t.Fatalf("first: %+v %v", got, err)
+	}
+	before, _ := os.ReadFile(filepath.Join(top, ".trail/confirm/entry", ref+".jsonl"))
+	b2 := newSession("s-b2")
+	b2.peers = []string{"s-b1"}
+	b2.readAt(t, top, ref)
+	if got, err := Confirm(ctx, env, b2, ref, false); err != nil || got.ConfirmedBy != 1 || got.Tier != "provisional" {
+		t.Fatalf("second session of the runtime: %+v %v", got, err)
+	}
+	if after, _ := os.ReadFile(filepath.Join(top, ".trail/confirm/entry", ref+".jsonl")); string(after) != string(before) {
+		t.Errorf("a line was added:\n%s", after)
+	}
+	// it holds no line of its own, so it has nothing to retract
+	_, err := Confirm(ctx, env, b2, ref, true)
+	refusedWith(t, err, "not_confirmed")
+}

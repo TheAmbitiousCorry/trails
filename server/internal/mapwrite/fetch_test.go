@@ -34,7 +34,9 @@ func (f *stallFetcher) letGo() { f.once.Do(func() { close(f.release) }) }
 
 type pageFetcher struct{}
 
-func (pageFetcher) GetBytes(context.Context, string) ([]byte, error) { return []byte("the page\n"), nil }
+func (pageFetcher) GetBytes(context.Context, string) ([]byte, error) {
+	return []byte("the page\n"), nil
+}
 
 func referenceEntry() WriteRequest {
 	return WriteRequest{Actor: "s-author", Sign: "search", Kind: "reference", Title: "Ranking paper", ReadWhen: "you tune the ranking",
