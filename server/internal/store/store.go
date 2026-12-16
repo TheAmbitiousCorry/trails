@@ -226,7 +226,7 @@ func (s *Store) migrateTo(limit int) error {
 	return nil
 }
 
-// backupFor lists the migrations that first write a copy of the database beside it, named trail.db.pre-<version>: an older binary refuses a newer schema, so rolling back means restoring that copy.
+// backupFor lists the migrations that first write a copy of the database beside it, named trail.db.pre-<version>: an older binary refuses a newer schema, so rolling back means restoring that copy. 11 is the first migration past schema 10, the schema 0.9.1 uses; 12 covers a database that reached 11 with no copy.
 var backupFor = map[int]bool{8: true, 11: true, 12: true}
 
 // backupBefore copies a database that already holds data before migration version changes its schema. A fresh database has nothing to lose, and an existing copy is kept: it is the state before the first upgrade.
@@ -236,6 +236,10 @@ func (s *Store) backupBefore(version, current int) error {
 	}
 	dst := fmt.Sprintf("%s.pre-%04d", s.Path, version)
 	if _, err := os.Stat(dst); err == nil {
+		return nil
+	}
+	// Migration 11 changes nothing, so the copy made before it already holds what 12 would save.
+	if _, err := os.Stat(fmt.Sprintf("%s.pre-%04d", s.Path, 11)); version == 12 && err == nil {
 		return nil
 	}
 	// Migration 11 changes nothing, so a database that has just been copied before it has nothing new to save before 12.
