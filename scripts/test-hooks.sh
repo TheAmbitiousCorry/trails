@@ -25,7 +25,12 @@ mkdir -p "$HOME"
 mkdir -p "$tmp/repo/src"
 echo 'package a' > "$tmp/repo/src/a.go"
 
-port=$(( 20000 + $(od -An -N2 -tu2 /dev/urandom | tr -d ' ') % 30000 ))
+# Four consecutive scratch ports (the server, the autostarted one, two racing starts). They sit below the kernel's ephemeral range (from 32768), where every curl in this script and every other process on the machine takes its client ports, and each is checked free: a port taken that way makes a server fail to bind and looks like a start-up fault.
+port_busy() { command -v ss >/dev/null 2>&1 && [ -n "$(ss -H -tan "sport = :$1" 2>/dev/null)" ]; }
+while :; do
+  port=$(( 20000 + $(od -An -N2 -tu2 /dev/urandom | tr -d ' ') % 12000 ))
+  port_busy "$port" || port_busy $((port + 1)) || port_busy $((port + 2)) || port_busy $((port + 3)) || break
+done
 url=http://127.0.0.1:$port
 "$tmp/trails" serve --repo "$tmp/repo" --home "$tmp/home" --addr "127.0.0.1:$port" >"$tmp/server.log" 2>&1 &
 pid=$!
@@ -333,7 +338,8 @@ done
 if kill -0 "$ra" 2>/dev/null; then live=$ra; dead=$rb; liveport=$rp1; deadlog=$tmp/race2.log; else live=$rb; dead=$ra; liveport=$rp2; deadlog=$tmp/race1.log; fi
 rc=0; wait "$dead" || rc=$?
 [ "$rc" -eq 1 ] || { kill "$live" 2>/dev/null || true; fail "second start on one home exited $rc, want 1"; }
-grep -q "a server is starting or running" "$deadlog" || { kill "$live" 2>/dev/null || true; { cat "$deadlog" >&2; fail "second start on one home did not say a server runs there"; }; }
+# The refusal reads one of two ways by timing: before the winner has written <home>/server it says a server is starting or running, after it names the address and pid. Both are the one refusal.
+grep -Eq "a server (is starting or running on|already holds) " "$deadlog" || { kill "$live" 2>/dev/null || true; { cat "$deadlog" >&2; fail "second start on one home did not say a server runs there"; }; }
 curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$liveport/api/projects" || { kill "$live" 2>/dev/null || true; fail "the start that got the home is not answering"; }
 kill "$live" 2>/dev/null || true
 wait "$live" 2>/dev/null || true
