@@ -233,9 +233,23 @@ func isDown(err error) bool {
 	return down
 }
 
+var executablePath = os.Executable
+
+// startExe is the program that runs as the server. A shim still running after an upgrade replaced its file reports its path as "<path> (deleted)", which cannot be run; the new file is at <path>.
+func startExe() (string, error) {
+	exe, err := executablePath()
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(exe); err != nil {
+		exe = strings.TrimSuffix(exe, " (deleted)")
+	}
+	return exe, nil
+}
+
 // startServer runs trails serve detached from this process, as the session-start hook does.
 func (r *relay) startServer() {
-	exe, err := os.Executable()
+	exe, err := startExe()
 	if err != nil {
 		return
 	}

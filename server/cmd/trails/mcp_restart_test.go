@@ -60,3 +60,19 @@ func TestADeadServerIsStartedAgainEveryTimeInOneSession(t *testing.T) {
 		waitFor(t, when+": the killed server to be gone, not left defunct", func() bool { return syscall.Kill(pid, 0) != nil })
 	}
 }
+
+// A shim still running after its file was replaced by rename (an upgrade) reports its path as "<path> (deleted)"; the server must be started from the new file at <path>, as the hooks start it.
+func TestAReplacedShimStartsTheServerFromItsPath(t *testing.T) {
+	old := executablePath
+	t.Cleanup(func() { executablePath = old })
+	for path, want := range map[string]string{
+		"/home/u/.local/bin/trails (deleted)": "/home/u/.local/bin/trails",
+		"/home/u/.local/bin/trails":           "/home/u/.local/bin/trails",
+		"/tmp/dir (deleted)/trails":           "/tmp/dir (deleted)/trails",
+	} {
+		executablePath = func() (string, error) { return path, nil }
+		if got, err := startExe(); err != nil || got != want {
+			t.Errorf("%q: got %q %v, want %q", path, got, err, want)
+		}
+	}
+}
