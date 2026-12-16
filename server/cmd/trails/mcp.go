@@ -90,7 +90,6 @@ type relay struct {
 	project   string
 	root      string
 	autostart bool
-	started   bool
 	connected bool
 	client    *http.Client
 	stdout    io.Writer
@@ -216,11 +215,8 @@ func (r *relay) send(line []byte) ([]byte, error) {
 			return body, err
 		}
 	}
-	if r.autostart && !r.started {
-		r.started = true
-		r.startServer()
-	}
 	if r.autostart {
+		r.startServer()
 		deadline = time.Now().Add(autostartRetryFor)
 		for time.Now().Before(deadline) {
 			time.Sleep(retryEvery)
@@ -257,7 +253,8 @@ func (r *relay) startServer() {
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if cmd.Start() == nil {
-		cmd.Process.Release()
+		// Reaped when it ends: a defunct child's pid still counts as alive in readServerFile.
+		go cmd.Wait()
 	}
 }
 
