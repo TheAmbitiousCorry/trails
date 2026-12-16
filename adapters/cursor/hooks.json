@@ -21,6 +21,16 @@
       {
         "command": "TRAILS_BLOCK_FORMAT=cursor TRAILS_SESSION_FIELD=conversation_id .trail/hooks/trails-stop.sh"
       }
+    ],
+    "preCompact": [
+      {
+        "command": "TRAILS_SESSION_FIELD=conversation_id .trail/hooks/trails-compact.sh"
+      }
+    ],
+    "sessionEnd": [
+      {
+        "command": "TRAILS_SESSION_FIELD=conversation_id .trail/hooks/trails-session-end.sh"
+      }
     ]
   }
 }

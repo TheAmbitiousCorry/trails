@@ -75,6 +75,8 @@ type sessionStartOut struct {
 	SessionNote string `json:"session_note"`
 	Contract    int    `json:"contract"`
 	Orient    orient `json:"orient"`
+	// Recap is what the agent had read before the runtime compacted or cleared its context, once per compaction; absent otherwise.
+	Recap string `json:"recap,omitempty"`
 	// Store says where the answer came from when the project has moved its map to files; absent for a project that never moved.
 	Store string `json:"store,omitempty"`
 }
@@ -388,7 +390,7 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 			"contract and orient: the root sign with its edge and entry counts, the defined tags and a how-to-walk block. You have one session for as long as you work; call this again for each new task, with the same runtime_session_id or, with none, your session_id.",
 	}, trail.Record(reg, "session_start", func(ctx context.Context, _ *sdk.CallToolRequest, in sessionStartIn, p *project.Project) (*sdk.CallToolResult, sessionStartOut, error) {
 		id := trail.SessionID(ctx)
-		task, err := trail.StartTask(ctx, p.DB(), id, "agent", in.Task, in.TaskType, in.RuntimeSessionID, false)
+		task, err := trail.StartTask(ctx, p.DB(), id, "agent", in.Task, in.TaskType, in.RuntimeSessionID, reg.ReportsCompaction(strings.TrimSpace(in.RuntimeSessionID)))
 		if err != nil {
 			return nil, sessionStartOut{}, err
 		}
@@ -401,7 +403,11 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 		if err != nil {
 			return nil, sessionStartOut{}, err
 		}
-		return nil, sessionStartOut{SessionID: id, Task: task.Seq, SessionNote: sessionNote, Contract: Contract, Orient: o, Store: storeNote(ctx, p, onFiles(ctx))}, nil
+		recap, err := trail.TakeRecap(ctx, p.DB(), id)
+		if err != nil {
+			return nil, sessionStartOut{}, err
+		}
+		return nil, sessionStartOut{SessionID: id, Task: task.Seq, SessionNote: sessionNote, Contract: Contract, Orient: o, Recap: recap, Store: storeNote(ctx, p, onFiles(ctx))}, nil
 	}))
 
 	sdk.AddTool(srv, &sdk.Tool{

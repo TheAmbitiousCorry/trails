@@ -44,6 +44,7 @@ func registerAPI(mux *http.ServeMux, reg *project.Registry, addr string) {
 	mux.Handle("/api/pre-read", guard(addr, hookJSONMiss(reg, preReadReply{Decision: decisionUnmapped}, preRead, preReadMiss)))
 	mux.Handle("/api/off-trail", guard(addr, hookJSON(reg, struct{}{}, offTrail)))
 	mux.Handle("/api/edited", guard(addr, hookJSON(reg, editedReply{Entries: []signpost{}}, edited)))
+	mux.Handle("/api/recap", guard(addr, hookJSON(reg, map[string]string{"recap": ""}, recapFor)))
 	mux.Handle("/api/stop-check", guard(addr, hookJSON(reg, map[string]bool{"open": false}, stopCheck)))
 }
 
@@ -138,6 +139,9 @@ func registerProject(reg *project.Registry) http.Handler {
 			return
 		}
 		reg.RememberRuntime(str(in, "runtime_session_id"), p.ID)
+		if b, _ := in["reports_compaction"].(bool); b {
+			reg.RuntimeReportsCompaction(str(in, "runtime_session_id"))
+		}
 		writeJSON(w, http.StatusOK, ref)
 	})
 }
@@ -252,11 +256,11 @@ func preRead(ctx context.Context, st *project.Project, sid string, in map[string
 	if len(anchors) > 0 {
 		reply.Decision = decisionTurnedBack
 		for _, a := range anchors {
-			var n int
-			if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'read' AND result = 'ok' AND target = ?`, sid, a.EntryID).Scan(&n); err != nil {
+			read, err := trail.ReadAtAnyDepth(ctx, st.DB(), sid, a.EntryID)
+			if err != nil {
 				return nil, err
 			}
-			if n > 0 {
+			if read {
 				reply.Decision = decisionChecked
 				break
 			}
@@ -270,11 +274,11 @@ func preRead(ctx context.Context, st *project.Project, sid string, in map[string
 		shown = string(b)
 	}
 	if reply.Decision == decisionTurnedBack {
-		var n int
-		if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'off_trail' AND result = 'turned_back' AND target = ?`, sid, rel).Scan(&n); err != nil {
+		seen, err := trail.TurnedBackSince(ctx, st.DB(), sid, rel)
+		if err != nil {
 			return nil, err
 		}
-		if n > 0 {
+		if seen {
 			return reply, nil
 		}
 	}
@@ -455,6 +459,12 @@ func deepestCover(live []anchor.Live, scope anchor.Scope, rel string) (signpost,
 		}
 	}
 	return best, bestLen >= 0
+}
+
+// recapFor tells the agent what it had read before its context was compacted or cleared, once per mark.
+func recapFor(ctx context.Context, st *project.Project, sid string, in map[string]any) (any, error) {
+	text, err := trail.TakeRecap(ctx, st.DB(), sid)
+	return map[string]string{"recap": text}, err
 }
 
 type gapRef struct {

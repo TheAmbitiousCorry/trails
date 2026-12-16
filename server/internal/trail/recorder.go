@@ -202,17 +202,53 @@ func LogRead(ctx context.Context, db *sql.DB, sessionID, entryID, depth string) 
 	return err
 }
 
-// ReadAtFull reports whether the session has already been served the entry at full by a completed read.
+// ReadAtFull reports whether the session has been served the entry at full by a completed read that still counts (see ReadFloor).
 func ReadAtFull(ctx context.Context, db *sql.DB, sessionID, entryID string) (bool, error) {
+	floor, err := ReadFloor(ctx, db, sessionID)
+	if err != nil {
+		return false, err
+	}
+	cond, args := readsAfter(floor)
 	var n int
-	err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'read' AND depth = 'full' AND target = ? AND result = 'ok'`,
-		sessionID, entryID).Scan(&n)
+	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'read' AND depth = 'full' AND target = ? AND result = 'ok'`+cond,
+		append([]any{sessionID, entryID}, args...)...).Scan(&n)
 	return n > 0, err
 }
 
-// FullReadIDs returns the entries the session has been served at full by completed reads, in one query.
+// ReadAtAnyDepth is ReadAtFull for a read of either depth, as the read gate counts it.
+func ReadAtAnyDepth(ctx context.Context, db *sql.DB, sessionID, entryID string) (bool, error) {
+	floor, err := ReadFloor(ctx, db, sessionID)
+	if err != nil {
+		return false, err
+	}
+	cond, args := readsAfter(floor)
+	var n int
+	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'read' AND target = ? AND result = 'ok'`+cond,
+		append([]any{sessionID, entryID}, args...)...).Scan(&n)
+	return n > 0, err
+}
+
+// TurnedBackSince reports whether the session was already turned back from the path since its reads last stopped counting.
+func TurnedBackSince(ctx context.Context, db *sql.DB, sessionID, path string) (bool, error) {
+	floor, err := ReadFloor(ctx, db, sessionID)
+	if err != nil {
+		return false, err
+	}
+	cond, args := readsAfter(floor)
+	var n int
+	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'off_trail' AND result = 'turned_back' AND target = ?`+cond,
+		append([]any{sessionID, path}, args...)...).Scan(&n)
+	return n > 0, err
+}
+
+// FullReadIDs returns the entries the session has been served at full by completed reads that still count, in one query.
 func FullReadIDs(ctx context.Context, db *sql.DB, sessionID string) (map[string]bool, error) {
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT target FROM events WHERE session_id = ? AND tool = 'read' AND depth = 'full' AND result = 'ok'`, sessionID)
+	floor, err := ReadFloor(ctx, db, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	cond, args := readsAfter(floor)
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT target FROM events WHERE session_id = ? AND tool = 'read' AND depth = 'full' AND result = 'ok'`+cond, append([]any{sessionID}, args...)...)
 	if err != nil {
 		return nil, err
 	}

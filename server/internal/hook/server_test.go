@@ -473,3 +473,48 @@ func TestAnEventTheServerCannotTakeWaitsInThePendingFile(t *testing.T) {
 		t.Errorf("pending: %s", b)
 	}
 }
+
+// compact and session-end report to the server as events carrying the hook's own time; compact also forgets what the files-mode gate told the agent.
+func TestCompactAndSessionEndReportAndCompactResetsTheGate(t *testing.T) {
+	f := newFake(t)
+	root, _ := repo(t)
+	home := t.TempDir()
+	env := srvEnv(root, f, nil)
+	env.Home = home
+	gateDir := filepath.Join(home, "hooktest001", "hook", "session-rt-1")
+	os.MkdirAll(gateDir, 0o700)
+	os.WriteFile(filepath.Join(gateDir, "doc-x"), nil, 0o600)
+	run(t, "compact", env, map[string]any{"session_id": "rt-1", "trigger": "auto"})
+	run(t, "session-end", env, map[string]any{"session_id": "rt-1", "reason": "other"})
+	if _, err := os.Stat(gateDir); err == nil {
+		t.Error("compact left the gate state in place")
+	}
+	got := f.bodies("hook-event")
+	if len(got) != 2 || got[0]["event"] != "compact" || got[0]["target"] != "compact" || got[1]["event"] != "session_end" || got[0]["runtime_session_id"] != "rt-1" || got[0]["at"] == "" {
+		t.Errorf("events sent = %v", got)
+	}
+}
+
+// session-start after a compaction or a clear (payload source) reports the mark and prints what the server says the agent had read; the adapter says whether its runtime reports compactions.
+func TestSessionStartAfterACompactionPrintsTheRecap(t *testing.T) {
+	f := newFake(t)
+	root, _ := repo(t)
+	f.reply["recap"] = `{"recap":"Trails: your context was compacted. You had read e1."}`
+	f.reply["projects"] = `{"id":"hooktest001","title":"t"}`
+	env := srvEnv(root, f, map[string]string{"TRAILS_REPORTS_COMPACTION": "1", "TRAILS_CONTEXT_FORMAT": "plain"})
+	env.Home = t.TempDir()
+	out := run(t, "session-start", env, map[string]any{"session_id": "rt-1", "source": "compact"})
+	if !strings.Contains(out, "You had read e1.") {
+		t.Errorf("session-start = %q", out)
+	}
+	if reg := f.bodies("projects"); len(reg) == 0 || reg[0]["reports_compaction"] != true {
+		t.Errorf("register body = %v, want reports_compaction", reg)
+	}
+	if ev := f.bodies("hook-event"); len(ev) != 1 || ev[0]["target"] != "compact" {
+		t.Errorf("events = %v", ev)
+	}
+	out = run(t, "session-start", env, map[string]any{"session_id": "rt-1", "source": "startup"})
+	if strings.Contains(out, "You had read") {
+		t.Errorf("a plain start printed a recap: %q", out)
+	}
+}

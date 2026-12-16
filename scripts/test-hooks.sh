@@ -347,4 +347,22 @@ curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$liveport/api/projects" || 
 kill "$live" 2>/dev/null || true
 wait "$live" 2>/dev/null || true
 
+# Compaction and the runtime's end event, per runtime payload: the stubs print nothing; the server holds a mark (the next session_start of that runtime id carries the recap, once) and the end (the next session_start reopens the same session as the next task).
+for spec in "claude|{\"session_id\":\"rt-claude\",\"hook_event_name\":\"PostCompact\",\"trigger\":\"auto\"}|" "codex|{\"session_id\":\"rt-codex\",\"hook_event_name\":\"PostCompact\",\"trigger\":\"manual\"}|" "gemini|{\"session_id\":\"rt-gemini\",\"hook_event_name\":\"PreCompress\",\"trigger\":\"auto\"}|TRAILS_SESSION_ENV=GEMINI_SESSION_ID GEMINI_SESSION_ID=rt-gemini" "cursor|{\"conversation_id\":\"rt-cursor\",\"hook_event_name\":\"preCompact\",\"trigger\":\"auto\"}|TRAILS_SESSION_FIELD=conversation_id"; do
+  rt=${spec%%|*}; rest=${spec#*|}; payload=${rest%%|*}; envs=${rest#*|}
+  out=$(printf '%s' "$payload" | env $envs "$hooks/trails-compact.sh")
+  expect_empty "$rt compact prints nothing" "$out"
+  again=$(tool session_start "{\"task\":\"hook test\",\"runtime_session_id\":\"rt-$rt\"}")
+  [ "$(printf '%s' "$again" | jq -r '.recap // empty | contains("context was compacted")')" = true ] || fail "$rt: session_start after a compaction carried no recap: $again"
+  [ "$(printf '%s' "$again" | jq -r .session_id)" = "$(jq -r .session_id "$tmp/start-$rt.json")" ] || fail "$rt: session_start opened another session"
+  again=$(tool session_start "{\"task\":\"hook test\",\"runtime_session_id\":\"rt-$rt\"}")
+  [ -z "$(printf '%s' "$again" | jq -r '.recap // empty')" ] || fail "$rt: the recap came twice"
+  before=$(printf '%s' "$again" | jq -r .task)
+  out=$(printf '%s' "${payload%%,*}}" | env $envs "$hooks/trails-session-end.sh")
+  expect_empty "$rt session-end prints nothing" "$out"
+  sleep 0.05
+  again=$(tool session_start "{\"task\":\"after the end\",\"runtime_session_id\":\"rt-$rt\"}")
+  [ "$(printf '%s' "$again" | jq -r .task)" = "$((before + 1))" ] && [ "$(printf '%s' "$again" | jq -r .session_id)" = "$(jq -r .session_id "$tmp/start-$rt.json")" ] || fail "$rt: session_start after the runtime's end did not reopen the session as the next task: $(printf '%s' "$again" | jq -c '{session_id, task}')"
+done
+
 echo "hooks ok"

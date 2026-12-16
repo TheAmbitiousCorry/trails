@@ -135,8 +135,10 @@ func StartSession(ctx context.Context, db *sql.DB, id, actor, task, taskType, ru
 }
 
 // SessionEndedByRuntime closes the session at the runtime's own end-of-session event, at the time the hook sent. A session already closed keeps its first end.
+// An end the agent has already worked past (the hook's line waited in the pending file) closes nothing.
 func SessionEndedByRuntime(ctx context.Context, db *sql.DB, sessionID, at string) error {
-	_, err := db.ExecContext(ctx, `UPDATE sessions SET ended_at = ?, ended_by = 'runtime' WHERE id = ? AND ended_at IS NULL`, at, sessionID)
+	_, err := db.ExecContext(ctx, `UPDATE sessions SET ended_at = ?, ended_by = 'runtime' WHERE id = ? AND ended_at IS NULL
+		AND NOT EXISTS (SELECT 1 FROM events WHERE session_id = ? AND `+AtKey("at")+` > ?)`, at, sessionID, sessionID, TimeKey(at))
 	return err
 }
 

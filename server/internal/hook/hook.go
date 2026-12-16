@@ -25,7 +25,7 @@ type Env struct {
 }
 
 // Events are the names `trails hook` answers to. The first four read the checkout's files and need no server; the rest are the shell scripts' work, asking the server over HTTP.
-var Events = []string{"subagent-start", "pre-read", "bash-read", "guard", "session-start", "read-gate", "off-trail", "bash-off-trail", "subagent-ids", "edited", "stop"}
+var Events = []string{"subagent-start", "pre-read", "bash-read", "guard", "session-start", "read-gate", "off-trail", "bash-off-trail", "subagent-ids", "edited", "stop", "compact", "session-end"}
 
 // NoticeMax is the most characters of the subagent notice.
 const NoticeMax = 600
@@ -50,7 +50,7 @@ func (in input) str(key string) string {
 func Run(event string, stdin []byte, env Env) (string, error) {
 	serverHook := map[string]func([]byte, Env) string{
 		"session-start": sessionStart, "read-gate": readGate, "off-trail": offTrail, "bash-off-trail": bashOffTrail,
-		"subagent-ids": subagentIDs, "edited": edited, "stop": stop,
+		"subagent-ids": subagentIDs, "edited": edited, "stop": stop, "compact": compact, "session-end": sessionEnd,
 	}[event]
 	switch event {
 	case "subagent-start", "pre-read", "bash-read", "guard":

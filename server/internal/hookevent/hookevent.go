@@ -27,6 +27,10 @@ const (
 	Read     = "read"
 	OffTrail = "off_trail"
 	Edit     = "edit"
+	// Compact is the runtime compacting or clearing the agent's context; its target is "compact" or "clear".
+	Compact = "compact"
+	// SessionEnd is the runtime's own end-of-session event; its target is "end".
+	SessionEnd = "session_end"
 )
 
 // MaxBytes is the most a request body or a pending line may hold.
@@ -88,8 +92,13 @@ func (e Event) Validate() error {
 			return fmt.Errorf("result %q is not ok, checked, turned_back or unmapped", e.Result)
 		}
 	case Edit:
+	case Compact:
+		if e.Target != "compact" && e.Target != "clear" {
+			return errors.New("a compact event's target is compact or clear")
+		}
+	case SessionEnd:
 	default:
-		return fmt.Errorf("event %q is not read, off_trail or edit", e.Event)
+		return fmt.Errorf("event %q is not read, off_trail, edit, compact or session_end", e.Event)
 	}
 	return nil
 }
