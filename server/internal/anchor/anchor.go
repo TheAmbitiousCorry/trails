@@ -36,6 +36,31 @@ type Anchor struct {
 	Extra         string `json:"extra,omitempty"`
 }
 
+// Input is an anchor as a person or an agent names it: the fields a tool or a form has, before they are put into the columns Anchor uses.
+type Input struct {
+	Type    string `json:"type"`
+	Path    string `json:"path,omitempty"`
+	Start   int    `json:"start,omitempty"`
+	End     int    `json:"end,omitempty"`
+	URL     string `json:"url,omitempty"`
+	Command string `json:"command,omitempty"`
+	SHA     string `json:"sha,omitempty"`
+}
+
+// ToAnchor maps the fields onto the column use described in the entries spec.
+func (a Input) ToAnchor() Anchor {
+	out := Anchor{Type: a.Type, PathOrURL: a.Path, RangeStart: a.Start, RangeEnd: a.End, Hash: a.SHA}
+	switch a.Type {
+	case "url":
+		out.PathOrURL = a.URL
+	case "produced_by":
+		out.PathOrURL = a.Command
+	case "transcript":
+		out.PathOrURL, out.Extra = "", a.Path
+	}
+	return out
+}
+
 // Label is how a notice names the anchor to a reader.
 func (a Anchor) Label() string {
 	switch a.Type {

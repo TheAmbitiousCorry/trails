@@ -11,6 +11,7 @@ import RefusalNotice from '../components/RefusalNotice.vue'
 import SnippetBlock from '../components/SnippetBlock.vue'
 import TierBadge from '../components/TierBadge.vue'
 import { tip } from '../tips'
+import { onFiles, refreshStatus } from '../status'
 
 const route = useRoute()
 const { data, error, loading, reload } = useApi<EntryResponse>(() => projectApi(`/entries/${encodeURIComponent(String(route.params.id))}`))
@@ -46,7 +47,8 @@ async function supersede(r: { original: string; by: string }) {
 }
 
 // A staged entry lives on a branch the browser has not checked out, and a body that cannot be read cannot be edited as text.
-const canEdit = computed(() => !!data.value && !data.value.staged && !data.value.entry.body_problem)
+// On files there is no route that changes an entry's words yet: a new document or the file in .trail/entries/ is how.
+const canEdit = computed(() => !!data.value && !data.value.staged && !data.value.entry.body_problem && !onFiles())
 const editing = ref(false)
 const confirming = ref(false)
 const confirmFailed = ref<Refusal | null>(null)
@@ -58,7 +60,9 @@ async function confirmEntry() {
   confirming.value = true
   confirmFailed.value = null
   try {
-    await postJSON(projectApi(`/entries/${encodeURIComponent(data.value.entry.id)}/confirm`), {})
+    // On files a person's Confirm is a line in confirm/entry/<id>.jsonl, the same approval a plan gets.
+    await postJSON(projectApi(onFiles() ? `/documents/entry/${encodeURIComponent(data.value.entry.id)}/approve` : `/entries/${encodeURIComponent(data.value.entry.id)}/confirm`), {})
+    await refreshStatus()
     await invalidate()
     reload()
   } catch (e) {
@@ -100,12 +104,13 @@ async function saved() {
       </p>
       <p v-if="data.staged" class="muted small">Editing is off for a staged entry: the browser has no checkout of {{ data.staged.branch }}. Change it on that branch.</p>
       <p v-else-if="data.entry.body_problem" class="muted small">Editing is off while the body cannot be read.</p>
+      <p v-else-if="onFiles()" class="muted small">Editing is off in the browser for a project on files. Change the file <code>.trail/entries/{{ data.entry.id }}.md</code>, or add a new document under its sign.</p>
       <template v-if="editing"><EntryForm :data="data" @saved="saved" @cancel="editing = false" /></template>
       <template v-else>
       <p class="actions">
         <button v-if="canEdit" type="button" class="btn" @click="editing = true">Edit</button>
         <button type="button" class="btn btn-quiet" :disabled="confirming" @click="confirmEntry">Confirm</button>
-        <span class="muted small">Confirm re-checks the anchors and vouches for the entry.</span>
+        <span class="muted small">Confirm re-checks the anchors and vouches for the entry.<template v-if="onFiles()"> It adds one line to <code>.trail/confirm/entry/{{ data.entry.id }}.jsonl</code>; nothing is committed.</template></span>
       </p>
       <RefusalNotice v-if="confirmFailed" ref="confirmBox" :value="confirmFailed" />
       <p class="lede">{{ data.entry.read_when }}</p>

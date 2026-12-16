@@ -13,6 +13,7 @@ import (
 
 	"github.com/TheAmbitiousCorry/trails/internal/project"
 	"github.com/TheAmbitiousCorry/trails/internal/store"
+	"github.com/TheAmbitiousCorry/trails/internal/view"
 )
 
 //go:embed all:dist
@@ -106,10 +107,13 @@ func Routes() []string {
 	return out
 }
 
-// FilesRoutes lists the routes that write a checkout's .trail/ files, sorted: they are the browser's way of doing what an agent does with write, confirm and the like, through the same internal/mapwrite code, and each one refuses in a checkout whose map is not its files.
+// FilesRoutes lists the routes that write a checkout's .trail/ files, sorted, the database routes that have a twin for files included: they are the browser's way of doing what an agent does with write, confirm and the like, through the same internal/mapwrite code. In a checkout whose map is not its files each refuses, with the store rule or, for a route of its own, store_db.
 func FilesRoutes() []string {
-	out := make([]string, 0, len(filesRoutes))
+	out := make([]string, 0, len(filesRoutes)+len(filesTwin))
 	for p := range filesRoutes {
+		out = append(out, p)
+	}
+	for p := range filesTwin {
 		out = append(out, p)
 	}
 	sort.Strings(out)
@@ -123,6 +127,9 @@ func Register(mux *http.ServeMux, reg *project.Registry, guard func(http.Handler
 		method, route, _ := strings.Cut(pattern, " ")
 		if method != "GET" && route != "/sweep" {
 			fn = mapWrite(fn)
+			if twin := filesTwin[pattern]; twin != nil {
+				fn = either(fn, filesWrite(twin))
+			}
 		}
 		mux.Handle(method+" /api/p/{project}"+route, guard(fromThePage(withProject(reg, fn))))
 	}
@@ -134,6 +141,16 @@ func Register(mux *http.ServeMux, reg *project.Registry, guard func(http.Handler
 		mux.Handle(method+" /api/p/{project}"+route, guard(fromThePage(withProject(reg, fn))))
 	}
 	mux.Handle("/", guard(spa(reg)))
+}
+
+// either sends a write to files when the selected checkout's map is its files and to db for any other store, so a route with a twin keeps one URL.
+func either(db, files func(*api, *http.Request) (any, error)) func(*api, *http.Request) (any, error) {
+	return func(a *api, r *http.Request) (any, error) {
+		if a.proj.StoreOf(a.checkout) == view.StoreFiles {
+			return files(a, r)
+		}
+		return db(a, r)
+	}
 }
 
 // mapWrite refuses a browser write to the database of a project whose map has moved to files, with 409 and the rule the agents get: the browser acts on the primary checkout and does not write files yet. The sweep is not a map write: in a moved project it only closes idle sessions.

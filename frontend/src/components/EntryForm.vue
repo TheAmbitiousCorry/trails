@@ -1,19 +1,22 @@
 <script setup lang="ts">
-import { nextTick, ref, useId } from 'vue'
-import { ApiError, postJSON, projectApi, when, type AnchorForm, type EntryResponse } from '../api'
+import { computed, nextTick, ref, useId } from 'vue'
+import { ApiError, postJSON, projectApi, when, type AnchorForm, type EntryResponse, type NewEntry } from '../api'
 import { refusal, type Refusal } from '../refusal'
 import Markdown from './Markdown.vue'
 import RefusalNotice from './RefusalNotice.vue'
 import RowList from './RowList.vue'
 
-const props = defineProps<{ data: EntryResponse }>()
-const emit = defineEmits<{ saved: [EntryResponse]; cancel: [] }>()
+// The form edits an entry (data) or writes a new one under a sign (create); a new one can be kept on this machine, which is a file Trails keeps outside the checkout.
+const props = defineProps<{ data?: EntryResponse; create?: { sign: string; signPath: string } }>()
+const emit = defineEmits<{ saved: [EntryResponse]; created: [NewEntry]; cancel: [] }>()
+const kinds = ['summary', 'decision', 'procedure', 'example', 'render', 'reference']
 
 const anchorTypes = ['file', 'range', 'dir', 'url', 'commit', 'produced_by', 'transcript']
 const uid = useId()
 const f = (name: string) => `${uid}-${name}`
 
-function draftOf(d: EntryResponse) {
+function draftOf(d?: EntryResponse) {
+  if (!d) return { title: '', read_when: '', body: '', tags: '', anchors: [] as AnchorForm[], requires: [] as string[], see_also: [] as string[], decided_by: '', decided_at: '' }
   return {
     title: d.entry.title,
     read_when: d.entry.read_when,
@@ -30,7 +33,7 @@ function draftOf(d: EntryResponse) {
 // base is the entry the draft was started from; after a 409 the writer can start again from the newer one.
 const base = ref(props.data)
 const draft = ref(draftOf(props.data))
-const etag = ref(props.data.etag)
+const etag = ref(props.data?.etag ?? '')
 const newer = ref<EntryResponse | null>(null)
 const failed = ref<Refusal | null>(null)
 const saving = ref(false)
@@ -39,8 +42,10 @@ const reason = ref('')
 const alertBox = ref<InstanceType<typeof RefusalNotice> | null>(null)
 const conflictBox = ref<HTMLElement | null>(null)
 
-const isDecision = props.data.entry.kind === 'decision'
-const signPath = props.data.path.map((p) => p.title).join(' / ')
+const kind = ref('summary')
+const keepHere = ref(false)
+const isDecision = computed(() => (props.create ? kind.value : props.data?.entry.kind) === 'decision')
+const signPath = props.create ? props.create.signPath : (props.data?.path ?? []).map((p) => p.title).join(' / ')
 
 function anchorOut(a: AnchorForm): AnchorForm {
   switch (a.type) {
@@ -61,33 +66,40 @@ async function save() {
   const resolve = isDuplicate()
   failed.value = null
   const d = draft.value
+  const fields = {
+    title: d.title,
+    read_when: d.read_when,
+    body_markdown: d.body,
+    tags: d.tags.split(',').map((t) => t.trim()).filter(Boolean),
+    anchors: d.anchors.map(anchorOut),
+    requires: ids(d.requires),
+    see_also: ids(d.see_also),
+    decided_by: isDecision.value ? d.decided_by : '',
+    decided_at: isDecision.value ? d.decided_at : '',
+    ...(resolve ? { resolution: choice.value, distinct_reason: choice.value === 'distinct' ? reason.value : '' } : {}),
+  }
   try {
-    const out = await postJSON<EntryResponse>(projectApi(`/entries/${encodeURIComponent(base.value.entry.id)}`), {
-      etag: etag.value,
-      title: d.title,
-      read_when: d.read_when,
-      body_markdown: d.body,
-      tags: d.tags.split(',').map((t) => t.trim()).filter(Boolean),
-      anchors: d.anchors.map(anchorOut),
-      requires: ids(d.requires),
-      see_also: ids(d.see_also),
-      decided_by: isDecision ? d.decided_by : '',
-      decided_at: isDecision ? d.decided_at : '',
-      ...(resolve ? { resolution: choice.value, distinct_reason: choice.value === 'distinct' ? reason.value : '' } : {}),
-    })
+    if (props.create) {
+      emit('created', await postJSON<NewEntry>(projectApi('/entries'), { ...fields, sign: props.create.sign, kind: kind.value, private: keepHere.value }))
+      return
+    }
+    const out = await postJSON<EntryResponse>(projectApi(`/entries/${encodeURIComponent(base.value!.entry.id)}`), { etag: etag.value, ...fields })
     emit('saved', out)
   } catch (e) {
-    if (e instanceof ApiError && e.status === 409) {
+    if (!props.create && e instanceof ApiError && e.status === 409) {
       try {
-        newer.value = JSON.parse(e.message) as EntryResponse
-        await nextTick()
-        conflictBox.value?.focus()
-        return
+        const n = JSON.parse(e.message) as EntryResponse
+        if (n.entry) {
+          newer.value = n
+          await nextTick()
+          conflictBox.value?.focus()
+          return
+        }
       } catch {
         // A 409 without the newer entry falls through to the plain message.
       }
     }
-    failed.value = refusal(e, 'This entry no longer exists')
+    failed.value = refusal(e, props.create ? 'This sign no longer exists' : 'This entry no longer exists')
     await nextTick()
     alertBox.value?.focus()
   } finally {
@@ -109,11 +121,18 @@ const isDuplicate = () => !!failed.value && 'rule' in failed.value && failed.val
 
 <template>
   <div class="edit-wrap">
-    <form class="edit-form" aria-label="Edit entry" @submit.prevent="save()">
+    <form class="edit-form" :aria-label="create ? 'New document' : 'Edit entry'" @submit.prevent="save()">
       <dl class="readonly">
-        <div><dt>Kind</dt><dd>{{ base.entry.kind }}</dd></div>
+        <div v-if="!create"><dt>Kind</dt><dd>{{ base?.entry.kind }}</dd></div>
         <div><dt>Sign</dt><dd>{{ signPath }}</dd></div>
       </dl>
+
+      <template v-if="create">
+        <label :for="f('kind')">Kind</label>
+        <select :id="f('kind')" v-model="kind">
+          <option v-for="k in kinds" :key="k" :value="k">{{ k }}</option>
+        </select>
+      </template>
 
       <label :for="f('title')">Title</label>
       <input :id="f('title')" v-model="draft.title" type="text" required autocomplete="off" />
@@ -180,7 +199,7 @@ const isDuplicate = () => !!failed.value && 'rule' in failed.value && failed.val
       <RowList v-model="draft.requires" label="Requires" add-label="Add required entry" placeholder="entry id" />
       <RowList v-model="draft.see_also" label="See also" add-label="Add related entry" placeholder="entry id" />
 
-      <p v-if="base.staged_copies.length" class="notice warn">
+      <p v-if="base && base.staged_copies.length" class="notice warn">
         <template v-for="(c, i) in base.staged_copies" :key="c.id"><template v-if="i">, </template><strong>{{ c.branch }}</strong></template>
         holds a staged copy of this entry. Saving here does not change that copy: when its branch lands, the copy comes back as a pair to resolve instead of replacing this entry.
       </p>
@@ -196,16 +215,19 @@ const isDuplicate = () => !!failed.value && 'rule' in failed.value && failed.val
         <button type="button" class="btn" :disabled="saving" @click="save()">Save with this choice</button>
       </fieldset>
 
+      <label v-if="create" class="move-item keep-here"><input v-model="keepHere" type="checkbox" />Keep on this machine. The note is saved outside the repository, so it is never committed or shared, and only this page lists it.</label>
+
       <RefusalNotice v-if="failed" ref="alertBox" :value="failed" />
 
       <div class="form-actions">
-        <button type="submit" class="btn" :disabled="saving">Save</button>
+        <button type="submit" class="btn" :disabled="saving">{{ create ? (keepHere ? 'Keep note' : 'Add document') : 'Save' }}</button>
         <button type="button" class="btn btn-quiet" @click="emit('cancel')">Cancel</button>
-        <span class="muted small">Saving changes the text and keeps the entry's tier; Confirm is how you vouch for it.</span>
+        <span v-if="create" class="muted small">{{ keepHere ? 'Written to this machine only.' : 'Written as a file in the checkout, left for you to commit.' }}</span>
+        <span v-else class="muted small">Saving changes the text and keeps the entry's tier; Confirm is how you vouch for it.</span>
       </div>
     </form>
 
-    <aside v-if="newer" ref="conflictBox" class="newer" role="alert" tabindex="-1" aria-labelledby="newer-h">
+    <aside v-if="newer && !create" ref="conflictBox" class="newer" role="alert" tabindex="-1" aria-labelledby="newer-h">
       <h2 id="newer-h">This entry changed while you were editing</h2>
       <p>Your draft is kept on the left. The newer entry, saved {{ when(newer.entry.updated_at) }}, is below.</p>
       <p><button type="button" class="btn" @click="startAgain">Start again from the newer text</button></p>

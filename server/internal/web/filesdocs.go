@@ -20,6 +20,13 @@ var filesRoutes = map[string]func(*api, *http.Request) (any, error){
 	"GET /roadmap":                        (*api).roadmap,
 	"GET /documents/{kind}/{id}":          (*api).documentPage,
 	"POST /documents/{kind}/{id}/approve": (*api).approve,
+	"POST /entries":                       (*api).createEntry,
+	"GET /private":                        (*api).privateNotes,
+}
+
+// filesTwin is a route the database already has that does the same thing in a checkout on files: Register sends the request to the twin when the selected checkout says files, and to the database handler otherwise.
+var filesTwin = map[string]func(*api, *http.Request) (any, error){
+	"POST /signs": (*api).createSignFiles,
 }
 
 // checkoutOut says which checkout a page is about: its path, its branch, and whether it is the project's primary.

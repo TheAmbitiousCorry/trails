@@ -222,8 +222,8 @@ th { color: var(--mute); font-weight: 500; font-family: var(--mono); font-size: 
 .twist:disabled { cursor: default; }
 
 .add-sign { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.5rem 0; }
-.add-sign input, .edit-form input:not([type="radio"]), .edit-form textarea { flex: 1 1 14rem; min-width: 0; font: inherit; padding: 0.4rem 0.5rem; background: var(--s2); color: var(--fg); border: 0; border-radius: 6px; }
-.edit-form input:not([type="radio"]), .edit-form textarea { width: 100%; flex: none; }
+.add-sign input, .edit-form input:not([type="radio"]):not([type="checkbox"]), .edit-form textarea { flex: 1 1 14rem; min-width: 0; font: inherit; padding: 0.4rem 0.5rem; background: var(--s2); color: var(--fg); border: 0; border-radius: 6px; }
+.edit-form input:not([type="radio"]):not([type="checkbox"]), .edit-form textarea { width: 100%; flex: none; }
 .add-sign input[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--stale); }
 .add-sign button, .btn { font: inherit; color: var(--bg); background: var(--accent); font-weight: 500; border: 0; border-radius: 6px; padding: 0.4rem 0.9rem; cursor: pointer; }
 .add-sign button:hover:not(:disabled), .btn:hover:not(:disabled) { filter: brightness(1.1); }
@@ -312,3 +312,5 @@ th { color: var(--mute); font-weight: 500; font-family: var(--mono); font-size: 
 .statusline code { color: var(--fg); }
 .statusbar .notice { margin: 0.4rem 0 0; }
 .notice.warn { box-shadow: inset 3px 0 0 var(--provisional); }
+.edit-form .keep-here { margin-top: 0.8rem; align-items: flex-start; font-size: 13px; }
+.edit-form .keep-here input { margin-top: 0.2rem; }

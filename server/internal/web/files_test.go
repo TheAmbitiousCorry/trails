@@ -552,3 +552,203 @@ func TestEntryPagesReadTheSelectedCheckout(t *testing.T) {
 		t.Errorf("search in main finds the worktree's entry: %s", r.body)
 	}
 }
+
+const newEntry = `{"sign":"billing","kind":"summary","title":"Credit note numbering","read_when":"you number credit notes","body_markdown":"Each workspace has its own series that never reuses a number.","tags":["backend"],"anchors":[{"type":"file","path":"src/billing/void.go"}]}`
+
+func entryIn(t *testing.T, raw string, patch map[string]any) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range patch {
+		if v == nil {
+			delete(m, k)
+		} else {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+func TestCreatingADocumentWritesOneEntryFileAndNothingElse(t *testing.T) {
+	f := newFilesFix(t)
+	r := f.post("/entries", entryIn(t, newEntry, nil))
+	if r.code != 200 {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	m := r.json(t)
+	id := str(m, "entry_id")
+	if id == "" || str(m, "tier") != "provisional" || m["private"] == true {
+		t.Fatalf("%s", r.body)
+	}
+	text := f.read(".trail/entries/" + id + ".md")
+	for _, want := range []string{"title: Credit note numbering", "sign: billing", "kind: summary", "file: src/billing/void.go", "never reuses a number"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the file lacks %q:\n%s", want, text)
+		}
+	}
+	head := git(t, f.repo, "rev-parse", "HEAD")
+	if st := git(t, f.repo, "status", "--porcelain", "--untracked-files=all"); st != "?? .trail/entries/"+id+".md" {
+		t.Errorf("git status: %q", st)
+	}
+	if git(t, f.repo, "diff", "--cached", "--name-only") != "" || git(t, f.repo, "rev-parse", "HEAD") != head {
+		t.Error("something was staged or committed")
+	}
+	if got := f.get("/entries/" + id).json(t); str(got, "entry", "title") != "Credit note numbering" {
+		t.Errorf("the page for the new entry: %v", got)
+	}
+}
+
+// Every one of these is a rule an agent's write meets; the browser meets the same ones, says which, and writes nothing.
+func TestCreatingADocumentIsRefusedByTheAgentsRules(t *testing.T) {
+	f := newFilesFix(t)
+	secret := "AKIA" + "QX7EXAMPLE4FAKE9"
+	cases := map[string]struct {
+		patch map[string]any
+		rule  string
+	}{
+		"a secret in the body":     {map[string]any{"body_markdown": "The key is " + secret}, "secret"},
+		"a secret in the title":    {map[string]any{"title": "Key " + secret}, "secret"},
+		"an anchor on .env":        {map[string]any{"anchors": []map[string]any{{"type": "file", "path": ".env"}}}, "anchor"},
+		"an anchor outside":        {map[string]any{"anchors": []map[string]any{{"type": "file", "path": "../outside.go"}}}, "anchor"},
+		"an absolute anchor":       {map[string]any{"anchors": []map[string]any{{"type": "file", "path": "/etc/passwd"}}}, "anchor"},
+		"a missing title":          {map[string]any{"title": ""}, "schema"},
+		"no read_when":             {map[string]any{"read_when": ""}, "schema"},
+		"an unknown sign":          {map[string]any{"sign": "nowhere"}, "schema"},
+		"an unknown kind":          {map[string]any{"kind": "essay"}, "schema"},
+		"a decision with no owner": {map[string]any{"kind": "decision"}, "schema"},
+	}
+	before := git(t, f.repo, "status", "--porcelain", "--untracked-files=all")
+	for name, c := range cases {
+		r := f.post("/entries", entryIn(t, newEntry, c.patch))
+		if r.code != http.StatusBadRequest && r.code != http.StatusNotFound || !strings.HasPrefix(r.body, c.rule+":") {
+			t.Errorf("%s: %d %q, want 400 %s:", name, r.code, r.body, c.rule)
+		}
+		if strings.Contains(r.body, secret) {
+			t.Errorf("%s: the refusal repeats the secret", name)
+		}
+	}
+	if after := git(t, f.repo, "status", "--porcelain", "--untracked-files=all"); after != before {
+		t.Errorf("a refused write changed the checkout:\n%s", after)
+	}
+}
+
+func TestCreatingADocumentTwiceIsADuplicateUntilThePersonChooses(t *testing.T) {
+	f := newFilesFix(t)
+	if r := f.post("/entries", entryIn(t, newEntry, nil)); r.code != 200 {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	r := f.post("/entries", entryIn(t, newEntry, nil))
+	if r.code != 400 || !strings.HasPrefix(r.body, "duplicate:") {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	r = f.post("/entries", entryIn(t, newEntry, map[string]any{"resolution": "distinct", "distinct_reason": "this one is about the second series"}))
+	if r.code != 200 {
+		t.Fatalf("keep both: %d %s", r.code, r.body)
+	}
+}
+
+// "Keep on this machine" writes under the Trails folder, outside the checkout: git sees nothing, and the note is listed on this machine only.
+func TestAPrivateNoteIsKeptOnThisMachineAndNeverInTheCheckout(t *testing.T) {
+	f := newFilesFix(t)
+	r := f.post("/entries", entryIn(t, newEntry, map[string]any{"private": true}))
+	if r.code != 200 {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	m := r.json(t)
+	id := str(m, "entry_id")
+	if m["private"] != true || id == "" {
+		t.Fatalf("%s", r.body)
+	}
+	if f.exists(".trail/entries/" + id + ".md") {
+		t.Error("a private note was written into the checkout")
+	}
+	if st := git(t, f.repo, "status", "--porcelain", "--untracked-files=all"); st != "" {
+		t.Errorf("git sees a private note: %q", st)
+	}
+	onDisk := filepath.Join(f.home, f.id, "private", "entries", id+".md")
+	if _, err := os.Stat(onDisk); err != nil {
+		t.Errorf("not in the private folder: %v", err)
+	}
+	if got := str(m, "path"); got != onDisk {
+		t.Errorf("the answer names %q, the note is at %q", got, onDisk)
+	}
+	list := f.get("/private").json(t)["notes"].([]any)
+	if len(list) != 1 || str(list[0].(map[string]any), "id") != id || str(list[0].(map[string]any), "title") != "Credit note numbering" {
+		t.Errorf("notes: %v", list)
+	}
+	if r := f.get("/entries/" + id); r.code != 404 {
+		t.Errorf("a private note is not an entry of the checkout: %d", r.code)
+	}
+	secret := "AKIA" + "QX7EXAMPLE4FAKE9"
+	if r := f.post("/entries", entryIn(t, newEntry, map[string]any{"private": true, "title": "Other note", "body_markdown": "key " + secret})); r.code != 400 || !strings.HasPrefix(r.body, "secret:") {
+		t.Errorf("a secret in a private note: %d %s", r.code, r.body)
+	}
+	if n := len(f.get("/private").json(t)["notes"].([]any)); n != 1 {
+		t.Errorf("a refused private note was kept: %d notes", n)
+	}
+}
+
+func TestAPrivateFolderInsideTheCheckoutIsRefused(t *testing.T) {
+	repo := filesRepo(t)
+	f := serveFiles(t, repo)
+	// the project's private folder is replaced by a link into the checkout
+	priv := filepath.Join(f.home, f.id, "private")
+	os.RemoveAll(priv)
+	if err := os.Symlink(filepath.Join(repo, "src"), priv); err != nil {
+		t.Fatal(err)
+	}
+	r := f.post("/entries", entryIn(t, newEntry, map[string]any{"private": true}))
+	if r.code != 400 || !strings.HasPrefix(r.body, "private:") {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	if st := git(t, repo, "status", "--porcelain", "--untracked-files=all"); st != "" {
+		t.Errorf("a note reached the checkout: %q", st)
+	}
+}
+
+func TestCreatingASignOnFilesAddsItToMapMd(t *testing.T) {
+	f := newFilesFix(t)
+	r := f.post("/signs", map[string]any{"parent_id": "root", "title": "Reports", "move": []string{}})
+	if r.code != 200 || str(r.json(t), "sign_id") != "reports" {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	if !strings.Contains(f.read(".trail/map.md"), "- Reports") {
+		t.Errorf("map.md:\n%s", f.read(".trail/map.md"))
+	}
+	if r := f.post("/signs", map[string]any{"parent_id": "nowhere", "title": "X", "move": []string{}}); r.code != 404 && r.code != 400 {
+		t.Errorf("an unknown parent: %d %s", r.code, r.body)
+	}
+	if r := f.post("/signs", map[string]any{"parent_id": "root", "title": "Key " + "AKIA" + "QX7EXAMPLE4FAKE9", "move": []string{}}); r.code != 400 || !strings.HasPrefix(r.body, "secret:") {
+		t.Errorf("a secret in a title: %d %s", r.code, r.body)
+	}
+}
+
+func TestCreatingADocumentInADatabaseProjectIsRefused(t *testing.T) {
+	repo := t.TempDir()
+	store.EnsureID(repo)
+	f := serveFiles(t, repo)
+	r := f.post("/entries", entryIn(t, newEntry, nil))
+	if r.code != http.StatusConflict || str(r.json(t), "error") != "store_db" {
+		t.Errorf("%d %s", r.code, r.body)
+	}
+}
+
+// A person's Confirm on an entry is the approve route with kind entry: one user: line, and the entry is verified on the next read.
+func TestApprovingAnEntryFromTheBrowserVerifiesItWithOneLine(t *testing.T) {
+	f := newFilesFix(t)
+	id := str(f.post("/entries", entryIn(t, newEntry, nil)).json(t), "entry_id")
+	if tier := str(f.get("/entries/"+id).json(t), "entry", "tier"); tier != "provisional" {
+		t.Fatalf("before: %s", tier)
+	}
+	if r := f.post("/documents/entry/"+id+"/approve", map[string]any{}); r.code != 200 {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	if tier := str(f.get("/entries/"+id).json(t), "entry", "tier"); tier != "verified" {
+		t.Errorf("after: %s", tier)
+	}
+	if lines := strings.Count(f.read(".trail/confirm/entry/"+id+".jsonl"), "\n"); lines != 1 || !strings.Contains(f.read(".trail/confirm/entry/"+id+".jsonl"), `"by":"user:`) {
+		t.Errorf("confirm file:\n%s", f.read(".trail/confirm/entry/"+id+".jsonl"))
+	}
+}

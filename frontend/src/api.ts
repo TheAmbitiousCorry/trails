@@ -128,6 +128,28 @@ export interface EntryResponse {
   backlinks: LinkRow[]
 }
 
+export interface NewEntry {
+  entry_id: string
+  tier: string
+  merged: boolean
+  private: boolean
+  base: string
+  /** The file written: under .trail/ in the checkout, or the absolute path in this machine's private folder. */
+  path: string
+}
+
+export interface PrivateNote {
+  id: string
+  kind: string
+  sign: string
+  title: string
+  read_when: string
+  body_markdown: string
+  tags: string[]
+  created: string
+  path: string
+}
+
 export interface Snippet {
   anchor_id: number
   path: string

@@ -140,7 +140,8 @@ func TestACheckoutThatSaysFilesTakesNoWriteIntoTheDatabase(t *testing.T) {
 
 func TestTheBrowserWritesNothingIntoAMovedProject(t *testing.T) {
 	_, _, _, addr, entry, st := movedProject(t)
-	for _, route := range []string{"/signs", "/entries/" + entry, "/entries/" + entry + "/confirm", "/entries/" + entry + "/supersede"} {
+	// POST /signs is not here: on a checkout that says files it writes map.md, see the web package's files tests.
+	for _, route := range []string{"/entries/" + entry, "/entries/" + entry + "/confirm", "/entries/" + entry + "/supersede"} {
 		req, _ := http.NewRequest("POST", "http://"+addr+"/api/p/"+st.ProjectID+route, bytes.NewReader([]byte(`{"parent_id":"root","title":"X","body":"y"}`)))
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := http.DefaultClient.Do(req)

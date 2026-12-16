@@ -224,19 +224,8 @@ type anchorIn struct {
 	SHA     string `json:"sha,omitempty" jsonschema:"commit sha for commit and produced_by"`
 }
 
-// toAnchor maps the tool's fields onto the column use described in the entries spec.
-func (a anchorIn) toAnchor() anchor.Anchor {
-	out := anchor.Anchor{Type: a.Type, PathOrURL: a.Path, RangeStart: a.Start, RangeEnd: a.End, Hash: a.SHA}
-	switch a.Type {
-	case "url":
-		out.PathOrURL = a.URL
-	case "produced_by":
-		out.PathOrURL = a.Command
-	case "transcript":
-		out.PathOrURL, out.Extra = "", a.Path
-	}
-	return out
-}
+// toAnchor maps the tool's fields onto the column use described in the entries spec; the browser's form maps the same way.
+func (a anchorIn) toAnchor() anchor.Anchor { return anchor.Input(a).ToAnchor() }
 
 type writeIn struct {
 	SessionID      string     `json:"session_id" jsonschema:"the id session_start returned"`

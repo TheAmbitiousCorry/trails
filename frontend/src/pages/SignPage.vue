@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { postJSON, useApi, type SignResponse, projectApi } from '../api'
+import { postJSON, useApi, type NewEntry, type PrivateNote, type SignResponse, projectApi } from '../api'
 import { refusal, type Refusal } from '../refusal'
 import { invalidate } from '../graph'
+import EntryForm from '../components/EntryForm.vue'
 import Load from '../components/Load.vue'
+import Markdown from '../components/Markdown.vue'
 import RefusalNotice from '../components/RefusalNotice.vue'
 import TierBadge from '../components/TierBadge.vue'
 import { tip } from '../tips'
+import { onFiles, refreshStatus } from '../status'
 
 const route = useRoute()
 const router = useRouter()
@@ -17,7 +20,25 @@ const newTitle = ref('')
 const moveIds = ref<string[]>([])
 const createError = ref<Refusal | null>(null)
 const creating = ref(false)
-watch(() => route.params.id, () => { newTitle.value = ''; createError.value = null; moveIds.value = [] })
+watch(() => route.params.id, () => { newTitle.value = ''; createError.value = null; moveIds.value = []; adding.value = false; savedHere.value = null })
+
+// A document is a file in the checkout; "keep on this machine" writes it to the Trails folder instead, and this page lists those for the sign.
+const adding = ref(false)
+const savedHere = ref<NewEntry | null>(null)
+const notes = useApi<{ notes: PrivateNote[] }>(() => (onFiles() ? projectApi('/private') : null))
+const mine = computed(() => (notes.data.value?.notes ?? []).filter((n) => n.sign === String(route.params.id)))
+
+async function created(out: NewEntry) {
+  adding.value = false
+  await refreshStatus()
+  await invalidate()
+  if (out.private) {
+    savedHere.value = out
+    notes.reload()
+    return
+  }
+  await router.push({ name: 'entry', params: { id: out.entry_id } })
+}
 
 const childSigns = computed(() => (data.value?.view.edges ?? []).filter((e) => e.type === 'sign' && e.id))
 const directEntries = computed(() => (data.value?.groups ?? []).flatMap((g) => g.entries))
@@ -33,6 +54,7 @@ async function createSign() {
   createError.value = null
   try {
     const out = await postJSON<{ sign_id: string }>(projectApi('/signs'), { parent_id: String(route.params.id), title: newTitle.value, move: moveIds.value })
+    await refreshStatus()
     await invalidate()
     await router.push({ name: 'sign', params: { id: out.sign_id } })
   } catch (e) {
@@ -72,6 +94,25 @@ async function createSign() {
             <span class="row-mark"><span class="sq" aria-hidden="true"></span></span>
             <RouterLink class="row-title" :to="{ name: 'sign', params: { id: c.id! } }">{{ c.title }}</RouterLink>
             <span v-if="c.read_when" class="row-line">{{ c.read_when }}</span>
+          </li>
+        </ul>
+      </section>
+
+      <section v-if="onFiles()" aria-labelledby="add-doc">
+        <h2 id="add-doc" class="section-label">New document</h2>
+        <p v-if="savedHere" class="notice" role="status">Kept on this machine as <code>{{ savedHere.path }}</code>. It is outside the repository: nothing to commit, and nobody else sees it.</p>
+        <EntryForm v-if="adding" :create="{ sign: data.view.sign_id, signPath: data.path.map((p) => p.title).join(' / ') }" @created="created" @cancel="adding = false" />
+        <p v-else class="actions"><button type="button" class="btn" @click="adding = true; savedHere = null">Add a document</button><span class="muted small">Written as a file under <code>.trail/entries/</code> for you to commit with the code.</span></p>
+      </section>
+
+      <section v-if="mine.length" aria-labelledby="kept">
+        <h2 id="kept" class="section-label">Kept on this machine</h2>
+        <ul class="rows">
+          <li v-for="n in mine" :key="n.id" class="row-item">
+            <span class="row-mark"><span class="sq" aria-hidden="true"></span></span>
+            <span class="row-head"><span class="row-title-plain">{{ n.title }}</span><span class="row-kind">{{ n.kind }}</span></span>
+            <span class="row-line"><span class="rw-label">read when</span> {{ n.read_when }}</span>
+            <span class="row-line"><details class="small"><summary>Read the note</summary><Markdown :source="n.body_markdown" /></details></span>
           </li>
         </ul>
       </section>
