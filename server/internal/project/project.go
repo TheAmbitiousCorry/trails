@@ -30,6 +30,10 @@ type Project struct {
 	idx indexes
 	// hookSeen holds the ids of the hook events recorded lately.
 	hookSeen seenIDs
+	// drainMu keeps two drains of the pending file from applying the same drain file at once.
+	drainMu sync.Mutex
+	// hookMu makes the check for a recorded hook event and its write one step.
+	hookMu sync.Mutex
 	// sweeping serialises the periodic sweep and a forced one.
 	sweeping sync.Mutex
 }

@@ -130,3 +130,51 @@ func TestThePendingFileIsDrainedOnceAndKeepsWhatItCouldNotApply(t *testing.T) {
 		t.Errorf("the waiting line was applied %d times", n)
 	}
 }
+
+// A server killed after it renamed the pending file and before it removed it leaves pending.ndjson.<number>. The next drain applies it.
+func TestADrainFileLeftByAKilledServerIsAppliedByTheNextDrain(t *testing.T) {
+	reg, p, home, _ := hookProject(t)
+	e := hookevent.New("hk", "", "rt-1", hookevent.Read, "left-behind")
+	e.Depth = "full"
+	line, _ := e.Line()
+	left := hookevent.PendingPath(home, "hk") + ".1797380000000000000"
+	if err := os.WriteFile(left, append(line, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reg.DrainPending(context.Background(), p)
+	if rows := eventRows(t, p); len(rows) != 1 || !strings.HasPrefix(rows[0], "read|left-behind|full") {
+		t.Errorf("rows after the drain: %q", rows)
+	}
+	if _, err := os.Stat(left); err == nil {
+		t.Error("the leftover file was not removed")
+	}
+}
+
+// The ids a project has seen live in memory, so the same line replayed after a restart must still count once.
+func TestAnEventReplayedAfterARestartCountsOnce(t *testing.T) {
+	reg, p, home, repo := hookProject(t)
+	ctx := context.Background()
+	e := hookevent.New("hk", "", "rt-1", hookevent.Read, "once")
+	e.Depth = "full"
+	if res, err := reg.ApplyHookEvent(ctx, e); err != nil || !res.Recorded {
+		t.Fatalf("%+v %v", res, err)
+	}
+	reg.Close()
+	// The server was killed before it removed the drain file that held this line; a new one starts on the same home.
+	line, _ := e.Line()
+	left := hookevent.PendingPath(home, "hk") + ".1797380000000000001"
+	if err := os.WriteFile(left, append(line, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reg2 := NewRegistry(home, 0)
+	t.Cleanup(func() { reg2.Close() })
+	p2, err := reg2.Open(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg2.DrainPending(ctx, p2)
+	if rows := eventRows(t, p2); len(rows) != 1 {
+		t.Errorf("the replayed event counts %d times: %q", len(rows), rows)
+	}
+	_ = p
+}

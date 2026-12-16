@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log"
 	"os"
-	"strconv"
 	"sync"
 	"time"
 
@@ -25,7 +24,13 @@ type seenIDs struct {
 
 const seenMax = 4096
 
-// add reports false when id was seen before.
+func (s *seenIDs) has(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.set[id]
+}
+
+// add remembers id; it is called after the event is recorded, so a failed write is not remembered as done.
 func (s *seenIDs) add(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -67,25 +72,35 @@ func (p *Project) applyHookEvent(ctx context.Context, e hookevent.Event) (hookev
 	if !found {
 		return hookevent.Result{Reason: "no_session"}, nil
 	}
-	if !p.hookSeen.add(e.ID) {
+	p.hookMu.Lock()
+	defer p.hookMu.Unlock()
+	if p.hookSeen.has(e.ID) {
 		return hookevent.Result{Recorded: true, SessionID: sid}, nil
 	}
-	if err := trail.RecordHookEvent(ctx, p.DB(), sid, e); err != nil {
+	// The ids in memory do not outlive the server; the rows do, so a line a killed server had applied and not yet removed counts once when it is replayed.
+	done, err := trail.HookEventRecorded(ctx, p.DB(), sid, e)
+	if err != nil {
 		return hookevent.Result{}, err
 	}
+	if !done {
+		if err := trail.RecordHookEvent(ctx, p.DB(), sid, e); err != nil {
+			return hookevent.Result{}, err
+		}
+	}
+	p.hookSeen.add(e.ID)
 	return hookevent.Result{Recorded: true, SessionID: sid}, nil
 }
 
-// DrainPending applies the lines of the project's pending file in order. It renames the file first, so a sender that appends meanwhile writes a new one and loses nothing, and puts back what it could not apply: a line for a session that is not open yet waits for it, up to seven days; a line that does not parse or is older is dropped and logged.
+// DrainPending applies the lines of the project's pending file, and of any drain file a killed server left, in order. hookevent.ClaimPending renames the file first, under the lock senders hold while they open and write, so a line is never written to a file already read; a sender that waits writes a new one. What it could not apply is put back: a line for a session that is not open yet waits for it, up to seven days; a line that does not parse or is older is dropped and logged. A drain file is removed only after its lines are applied, so a server killed before that replays it, and an event recorded already counts once.
 func (r *Registry) DrainPending(ctx context.Context, p *Project) {
-	path := hookevent.PendingPath(r.home, p.ID)
-	if _, err := os.Stat(path); err != nil {
-		return
+	p.drainMu.Lock()
+	defer p.drainMu.Unlock()
+	for _, work := range hookevent.ClaimPending(r.home, p.ID) {
+		r.applyPendingFile(ctx, p, work)
 	}
-	work := path + "." + strconv.FormatInt(time.Now().UnixNano(), 10)
-	if err := os.Rename(path, work); err != nil {
-		return
-	}
+}
+
+func (r *Registry) applyPendingFile(ctx context.Context, p *Project, work string) {
 	data, err := os.ReadFile(work)
 	if err != nil {
 		return

@@ -36,3 +36,10 @@ func RecordHookEvent(ctx context.Context, db *sql.DB, sessionID string, e hookev
 	_, err := db.ExecContext(ctx, `INSERT INTO events (session_id, at, tool, target, result, shown_json) VALUES (?, ?, 'off_trail', ?, ?, ?)`, sessionID, e.At, e.Target, result, string(b))
 	return err
 }
+
+// HookEventRecorded reports whether the session already holds this event: a row with the sender's time, the tool and the target. The sender's time has nanoseconds and the event was made once, so a row that matches is the same event replayed, after a restart emptied the server's memory of the ids it had seen.
+func HookEventRecorded(ctx context.Context, db *sql.DB, sessionID string, e hookevent.Event) (bool, error) {
+	var n int
+	err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND at = ? AND tool = ? AND target = ?`, sessionID, e.At, e.Event, e.Target).Scan(&n)
+	return n > 0, err
+}

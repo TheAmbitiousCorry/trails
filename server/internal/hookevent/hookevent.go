@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -127,6 +129,21 @@ func AppendPending(home string, e Event) error {
 		err = cerr
 	}
 	return err
+}
+
+// ClaimPending moves the project's pending file aside and returns every file now waiting to be applied: the one it just claimed and any pending.ndjson.<number> a server killed mid-drain left, oldest first. The caller removes each file when its lines are applied.
+func ClaimPending(home, project string) []string {
+	p := PendingPath(home, project)
+	dir := filepath.Dir(p)
+	if _, err := os.Stat(dir); err != nil {
+		return nil
+	}
+	if _, err := os.Stat(p); err == nil {
+		os.Rename(p, p+"."+strconv.FormatInt(time.Now().UnixNano(), 10))
+	}
+	files, _ := filepath.Glob(p + ".*")
+	sort.Strings(files)
+	return files
 }
 
 // Result is the server's reply to an event.
