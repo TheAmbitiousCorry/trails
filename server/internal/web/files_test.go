@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheAmbitiousCorry/trails/internal/mapwrite"
 	"github.com/TheAmbitiousCorry/trails/internal/mcp"
@@ -837,5 +838,14 @@ func TestACommentOnAnEntryAndOnADatabaseProject(t *testing.T) {
 	db := serveFiles(t, repo)
 	if r := db.post("/documents/plan/x/comments", map[string]any{"text": "x"}); r.code != http.StatusConflict || str(r.json(t), "error") != "store_db" {
 		t.Errorf("%d %s", r.code, r.body)
+	}
+}
+
+// updated_at is a time, not the file's hash: the page prints it as one.
+func TestAnEntryOnFilesReportsWhenItsFileChanged(t *testing.T) {
+	f := newFilesFix(t)
+	at := str(f.get("/entries/void-rules").json(t), "entry", "updated_at")
+	if _, err := time.Parse(time.RFC3339, at); err != nil {
+		t.Errorf("updated_at %q is not a time: %v", at, err)
 	}
 }

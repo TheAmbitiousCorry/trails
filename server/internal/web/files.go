@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/TheAmbitiousCorry/trails/internal/anchor"
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
@@ -61,6 +63,15 @@ func (a *api) problems(r *http.Request) (any, error) {
 	return out, nil
 }
 
+// modified is when the entry's file last changed on disk, as the other pages write a time; a file that cannot be read has none. The file's hash is the etag, not a time.
+func (a *api) modified(d *doc.Doc) string {
+	fi, err := os.Stat(filepath.Join(a.checkout, filepath.FromSlash(d.Path)))
+	if err != nil {
+		return ""
+	}
+	return fi.ModTime().UTC().Format(time.RFC3339)
+}
+
 func (a *api) reads30d(ctx context.Context, id string) int {
 	var n int
 	a.st.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE tool = 'read' AND result = 'ok' AND target = ? AND at >= ?`, id, since30()).Scan(&n)
@@ -75,7 +86,7 @@ func (a *api) signEntryOf(ctx context.Context, fr *filesview.Reader, d *doc.Doc)
 	}
 	tags := append([]string{}, d.Tags...)
 	return signEntry{ID: d.ID, Title: d.Title, Kind: d.Kind, Tier: fr.Tier(ctx, d), ReadWhen: d.ReadWhen, Tags: tags, Body: d.Body,
-		ChainLength: len(fr.Chain(d)), Anchors: all, Reads30d: a.reads30d(ctx, d.ID), UpdatedAt: d.Hash}
+		ChainLength: len(fr.Chain(d)), Anchors: all, Reads30d: a.reads30d(ctx, d.ID), UpdatedAt: a.modified(d)}
 }
 
 // mapFromFiles is the sign list and entry rows of the primary checkout for the map page.
