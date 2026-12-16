@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/TheAmbitiousCorry/trails/internal/mapwrite"
 )
 
 // newAgentRT is newAgentAt with the runtime's own session id, as a session-start hook passes it.
@@ -56,4 +58,42 @@ func TestSessionsOfOneRuntimeConfirmAsOne(t *testing.T) {
 	if got := sub.ok("confirm", map[string]any{"entry_id": id}); got["tier"] != "verified" || got["confirmed_by"] != float64(2) {
 		t.Fatalf("a subagent = %v, want verified by 2", got)
 	}
+}
+
+// In files mode the author is still the author after trails mv renames the entry, after its words become a conflict copy, and after write_sign moves it; and sessions of one runtime count once.
+func TestFilesModeSelfFollowsTheWordsAndOneRuntimeCountsOnce(t *testing.T) {
+	main, _, addr, _ := filesFixture(t)
+	a := newAgentRT(t, addr, main, "rt-1")
+	id := a.ok("write", roundingEntry())["entry_id"].(string)
+	again := newAgentRT(t, addr, main, "rt-1")
+	again.readFull(id)
+	again.refused("confirm", map[string]any{"entry_id": id}, "self")
+
+	// a rename by a person: no write event names the new id
+	if _, err := mapwrite.Move(context.Background(), mapwrite.Env{Top: main}, id, "rounding-rule"); err != nil {
+		t.Fatal(err)
+	}
+	id = "rounding-rule"
+	a.readFull(id)
+	a.refused("confirm", map[string]any{"entry_id": id}, "self")
+
+	// write_sign moves it under a new sign
+	newAgentRT(t, addr, main, "rt-3").ok("write_sign", map[string]any{"parent_sign_id": "billing", "title": "Totals", "move": []string{id}})
+	a.readFull(id)
+	a.refused("confirm", map[string]any{"entry_id": id}, "self")
+
+	b1, b2 := newAgentRT(t, addr, main, "rt-2"), newAgentRT(t, addr, main, "rt-2")
+	confirmed(t, b1, id, "provisional", 1)
+	confirmed(t, b2, id, "provisional", 1)
+	confirmed(t, newAgentRT(t, addr, main, "rt-2/agent-a"), id, "verified", 2)
+
+	// the author's change of the verified entry becomes a conflict copy, which is its words: renamed, still its own
+	r := a.ok("read", map[string]any{"entry_id": id, "depth": "full"})
+	a.refused("write", map[string]any{"entry_id": id, "base": r["base"], "body": "Totals round half up, once, at the end."}, "verified")
+	copyID := "rounding"
+	if _, err := mapwrite.Move(context.Background(), mapwrite.Env{Top: main}, copyID, "rounding-copy"); err != nil {
+		t.Fatal(err)
+	}
+	a.readFull("rounding-copy")
+	a.refused("confirm", map[string]any{"entry_id": "rounding-copy"}, "self")
 }

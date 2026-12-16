@@ -600,7 +600,7 @@ func (w *writer) store() (WriteResult, error) {
 	if err := w.files().apply("write", []change{{Path: w.rel, Base: base, Data: b}}); err != nil {
 		return refusedOr(err)
 	}
-	return WriteResult{EntryID: id, Tier: "provisional", Base: Hash(b), Private: w.priv != nil}, nil
+	return WriteResult{EntryID: id, Tier: "provisional", Base: Hash(b), Text: doc.UnitHash(d), Private: w.priv != nil}, nil
 }
 
 // conflictCopy stores an agent's update of a verified entry as a new provisional entry linked conflicts_with, leaving the verified file as it is.
@@ -626,7 +626,7 @@ func (w *writer) conflictCopy() (WriteResult, error) {
 	if err := w.h.apply("write", []change{{Path: rel, Base: "", Data: b}}); err != nil {
 		return refusedOr(err)
 	}
-	return WriteResult{EntryID: id, Tier: "provisional", Base: Hash(b),
+	return WriteResult{EntryID: id, Tier: "provisional", Base: Hash(b), Text: doc.UnitHash(d),
 		Refusal:  refusal("verified", "%s is verified and an agent cannot overwrite it; your text was written as provisional entry %s with a conflicts_with link, and a person resolves the pair", prevID, id),
 		Conflict: &ConflictOffer{VerifiedID: prevID, NewID: id}}, nil
 }

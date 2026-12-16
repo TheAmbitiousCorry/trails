@@ -91,7 +91,7 @@ func checkClean(t testing.TB, top string) {
 // fakeSession is a session whose writes and full reads the test sets.
 type fakeSession struct {
 	id    string
-	wrote map[string]bool   // units
+	wrote map[string]bool   // units, and "text:<hash>" for words
 	read  map[string]string // unit -> text read at full
 	peers []string          // other sessions of its runtime
 }
@@ -101,8 +101,8 @@ func newSession(id string) *fakeSession {
 }
 
 func (s *fakeSession) ID() string { return s.id }
-func (s *fakeSession) Wrote(_ context.Context, u doc.Unit) (bool, error) {
-	return s.wrote[u.String()], nil
+func (s *fakeSession) Wrote(_ context.Context, u doc.Unit, text string) (bool, error) {
+	return s.wrote[u.String()] || s.wrote["text:"+text], nil
 }
 func (s *fakeSession) Peers(context.Context) ([]string, error) {
 	return append([]string{s.id}, s.peers...), nil

@@ -58,8 +58,8 @@ func (s eventSession) Peers(ctx context.Context) ([]string, error) {
 	return trail.Peers(ctx, s.db, s.id)
 }
 
-// Wrote counts any write by this session or a session of its runtime that left the unit's file with its words: an accepted write, or a conflict copy, which a refused verified write leaves.
-func (s eventSession) Wrote(ctx context.Context, u doc.Unit) (bool, error) {
+// Wrote counts any write by this session or a session of its runtime that left a file with its words, an accepted write or the conflict copy a refused verified write leaves: one that targeted the unit's id, or one whose words (recorded as text:<hash> in shown_json) are the unit's words now, under whatever id trails mv or a conflict copy gave them.
+func (s eventSession) Wrote(ctx context.Context, u doc.Unit, text string) (bool, error) {
 	peers, err := s.Peers(ctx)
 	if err != nil {
 		return false, err
@@ -67,7 +67,7 @@ func (s eventSession) Wrote(ctx context.Context, u doc.Unit) (bool, error) {
 	b, _ := json.Marshal(peers)
 	var n int
 	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id IN (SELECT value FROM json_each(?)) AND tool = 'write' AND result IN ('ok', 'refused:verified')
-		AND target = ?`, string(b), unitTarget(u)).Scan(&n)
+		AND (target = ? OR instr(shown_json, ?) > 0)`, string(b), unitTarget(u), `"text:`+text+`"`).Scan(&n)
 	return n > 0, err
 }
 
@@ -96,6 +96,9 @@ func writeFiles(ctx context.Context, p *project.Project, in writeIn) (*sdk.CallT
 	}
 	if res.Conflict != nil || !res.Merged && res.Refusal == nil {
 		trail.SetTarget(ctx, res.EntryID)
+	}
+	if res.Text != "" {
+		trail.SetShown(ctx, []string{"text:" + res.Text})
 	}
 	if res.Refusal != nil {
 		return nil, writeOut{}, res.Refusal

@@ -95,7 +95,7 @@ func Confirm(ctx context.Context, env Env, s Session, ref string, retract bool) 
 		}
 		line.Retract = me
 	} else {
-		wrote, err := s.Wrote(ctx, u)
+		wrote, err := s.Wrote(ctx, u, text)
 		if err != nil {
 			return ConfirmResult{}, err
 		}
