@@ -4,13 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/TheAmbitiousCorry/trails/internal/anchor"
 	"github.com/TheAmbitiousCorry/trails/internal/store"
 )
 
-// agentPromotion is how many distinct sessions must confirm a provisional entry to verify it.
+// unreadFix names the only read that counts: a shell `trails read` clears the hooks' read gate but records no words, so it cannot back a confirmation.
+const unreadFix = "read it in this session with the MCP read tool at depth full (a trails read at the shell does not count for confirm), check it against its anchors, then confirm"
+
+// agentPromotion is how many distinct agents must confirm a provisional entry to verify it; sessions sharing a runtime id are one agent (see Peers).
 const agentPromotion = 2
 
 // ConfirmResult is the entry's tier after a confirm and how many distinct agent sessions have confirmed it.
@@ -32,7 +37,11 @@ func Confirm(ctx context.Context, db *sql.DB, c anchor.Checker, sessionID, entry
 	if err != nil {
 		return ConfirmResult{}, err
 	}
-	if author.String == sessionID {
+	peers, err := Peers(ctx, db, sessionID)
+	if err != nil {
+		return ConfirmResult{}, err
+	}
+	if slices.Contains(peers, author.String) {
 		return ConfirmResult{}, &Refusal{Rule: "self", Fix: "a session cannot confirm an entry it wrote; leave it for another session or a human"}
 	}
 	seen, err := ReadAtFull(ctx, db, sessionID, entryID)
@@ -40,7 +49,7 @@ func Confirm(ctx context.Context, db *sql.DB, c anchor.Checker, sessionID, entry
 		return ConfirmResult{}, err
 	}
 	if !seen {
-		return ConfirmResult{}, &Refusal{Rule: "unread", Fix: "read it at depth full first, check it against its anchors, then confirm"}
+		return ConfirmResult{}, &Refusal{Rule: "unread", Fix: unreadFix}
 	}
 	if err := reanchor(ctx, db, c, entryID); err != nil {
 		return ConfirmResult{}, err
@@ -48,11 +57,11 @@ func Confirm(ctx context.Context, db *sql.DB, c anchor.Checker, sessionID, entry
 	if tier, err = currentTier(ctx, db, entryID); err != nil {
 		return ConfirmResult{}, err
 	}
-	// The recorder marks this call's own event 'pending' until the handler returns, so the caller is added by hand.
+	// The recorder marks this call's own event 'pending' until the handler returns, so the caller is added by hand. Sessions of one runtime count as one agent.
 	var n int
-	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
-			SELECT session_id FROM events WHERE tool = 'confirm' AND target = ? AND result = 'ok' AND session_id != 'user'
-			UNION SELECT ?)`, entryID, sessionID).Scan(&n)
+	err = db.QueryRowContext(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM (
+			SELECT `+agentOf+` FROM events WHERE tool = 'confirm' AND target = ? AND result = 'ok' AND session_id != 'user'
+			UNION SELECT `+agentOf+`)`, "events.session_id", "events.session_id", "?", "?"), entryID, sessionID, sessionID).Scan(&n)
 	if err != nil {
 		return ConfirmResult{}, err
 	}

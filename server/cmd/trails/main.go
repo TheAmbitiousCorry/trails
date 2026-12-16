@@ -74,8 +74,14 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, []
 		return runExport(args, stdout, stderr), nil
 	case "init":
 		return runInit(args, stdout, stderr), nil
+	case "mv":
+		return runMv(args, stdout, stderr), nil
+	case "prune":
+		return runPrune(args, stdout, stderr), nil
+	case "sync":
+		return runSync(args, stdout, stderr), nil
 	}
-	fmt.Fprintf(stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read, search, look, hook, export or init\n", cmd)
+	fmt.Fprintf(stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read, search, look, hook, export, init, mv, prune or sync\n", cmd)
 	return 2, nil
 }
 
@@ -94,6 +100,9 @@ const usage = `usage: trails <command> [flags]
   hook      what a runtime's hook scripts run (session-start, pre-read, guard, edited, stop and more), payload on stdin
   init      make a repo ready to keep its map in files: id, README, index, merge rules, the block in CLAUDE.md and AGENTS.md
   export    write an old database out as files under .trail/ (a dry run; --apply writes; the server must be stopped)
+  mv        give an entry, plan, roadmap item or decision a new id and point every link at it
+  prune     list entries off their signs; --apply <id>... removes them (git keeps them)
+  sync      finish a change a crash left half done in .trail/
 
 Flags go after the command; each command takes --help.
 `

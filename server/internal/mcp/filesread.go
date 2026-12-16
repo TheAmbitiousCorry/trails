@@ -83,7 +83,7 @@ func (fr *filesReader) read(ctx context.Context, p *project.Project, in readIn) 
 		if err != nil {
 			return out, err
 		}
-		if err := trail.LogRead(ctx, p.DB(), in.SessionID, c.ID, "full"); err != nil {
+		if err := trail.LogReadShown(ctx, p.DB(), in.SessionID, c.ID, "full", shownText(c)); err != nil {
 			return out, err
 		}
 		out.Prerequisites = append(out.Prerequisites, pre)
@@ -97,6 +97,13 @@ func (fr *filesReader) read(ctx context.Context, p *project.Project, in readIn) 
 	out.Path = fr.path(d)
 	out.ID, out.Title, out.Kind, out.Tier, out.ReadWhen = main.ID, main.Title, main.Kind, main.Tier, main.ReadWhen
 	out.Tags, out.Anchors, out.Untrusted, out.Notice = main.Tags, main.Anchors, main.Untrusted, main.Notice
+	if sec == nil && doc.UnitOf(d).Kind != "" {
+		out.Base = d.Hash
+		trail.SetTarget(ctx, d.Ref())
+		if depth == "full" {
+			trail.SetShown(ctx, shownText(d))
+		}
+	}
 	return out, nil
 }
 

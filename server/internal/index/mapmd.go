@@ -7,15 +7,17 @@ import (
 	"strings"
 
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
+	"github.com/TheAmbitiousCorry/trails/internal/signs"
 )
 
 // readMap reads the sign tree of .trail/map.md the way the server's map reader does (a bullet under "# Signs", two spaces per level, its id doc.SignID of its title), but never stops at a fault: it returns the sign ids it found, nil when there is no "# Signs", and an error for a sign listed twice, which the server refuses to open. A merge of two branches that each added the same sign, or moved one, leaves exactly that.
 // It also returns each sign's parent and title, the first listing of a sign counting, for the path from the root to a sign.
-func readMap(root string) (map[string]bool, map[string]SignStep, []doc.Problem, []string, []Tag) {
+// lines is the map.md line of each sign, for a problem about it.
+func readMap(root string) (map[string]bool, map[string]SignStep, []doc.Problem, []string, []Tag, map[string]int) {
 	const rel = ".trail/map.md"
 	b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 	if err != nil {
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil
 	}
 	tree := map[string]SignStep{}
 	var signs map[string]bool
@@ -79,7 +81,7 @@ func readMap(root string) (map[string]bool, map[string]SignStep, []doc.Problem, 
 		order = append(order, id)
 		tree[id] = SignStep{ID: parent, Title: title}
 	}
-	return signs, tree, out, order, tags
+	return signs, tree, out, order, tags, first
 }
 
 // SignStep is one sign on a path from the root; in the tree readMap builds, ID holds the parent's id.
@@ -122,3 +124,88 @@ func (ix *Index) SignList() []SignInfo {
 
 // Tags is the vocabulary map.md defines, in file order.
 func (ix *Index) Tags() []Tag { return ix.tags }
+
+// SignParent is the parent id of a listed sign ("root" for a top bullet); false for the root and for a sign map.md does not list.
+func (ix *Index) SignParent(id string) (string, bool) {
+	st, ok := ix.signTree[id]
+	return st.ID, ok
+}
+
+// HasSign reports whether id names a sign: the root, or one map.md lists.
+func (ix *Index) HasSign(id string) bool {
+	_, ok := ix.signTree[id]
+	return id == "root" || ok
+}
+
+// Live reports whether an entry is on its sign: not dormant and not superseded by another entry. Dormant and superseded entries are off signs, as in the database.
+func (ix *Index) Live(d *doc.Doc) bool {
+	if d.Dir != "entries" || d.Dormant {
+		return false
+	}
+	for _, o := range ix.Docs() {
+		if o.Dir == "entries" && o.ID != d.ID && !o.Dormant {
+			for _, id := range o.Links["supersedes"] {
+				if id == d.ID {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// Tree is the sign tree of map.md and the live entries under it, for the fan-out cap the write path and check apply.
+func (ix *Index) Tree() *signs.FileTree {
+	sg := []signs.FileSign{{ID: "root", Title: "root"}}
+	for _, id := range ix.signOrder {
+		sg = append(sg, signs.FileSign{ID: id, Parent: ix.signTree[id].ID, Title: ix.signTree[id].Title})
+	}
+	superseded := map[string]bool{}
+	for _, d := range ix.Docs() {
+		if d.Dir == "entries" && !d.Dormant {
+			for _, id := range d.Links["supersedes"] {
+				superseded[id] = true
+			}
+		}
+	}
+	var es []signs.FileEntry
+	for _, d := range ix.Docs() {
+		if d.Dir != "entries" || d.Dormant || superseded[d.ID] || d.Kind == "" {
+			continue
+		}
+		sign := d.Sign
+		if sign == "" {
+			sign = "root"
+		}
+		es = append(es, signs.FileEntry{ID: d.ID, Sign: sign, Kind: d.Kind, Tags: d.Tags})
+	}
+	return signs.NewFileTree(sg, es)
+}
+
+// DefaultFanOutCap is the edges a sign may hold when settings.yml names no fan_out_cap.
+const DefaultFanOutCap = 8
+
+// FanOutCap is fan_out_cap from settings.yml, else DefaultFanOutCap.
+func (ix *Index) FanOutCap() int {
+	n := int(ix.Settings.Number("fan_out_cap", DefaultFanOutCap))
+	if n < 1 {
+		return DefaultFanOutCap
+	}
+	return n
+}
+
+// fanOutProblems warns of every sign over the fan-out cap. A write is refused before it gets there, so this is a merge of two branches that each stayed within it, or a hand edit.
+func (ix *Index) fanOutProblems() []doc.Problem {
+	if ix.signs == nil {
+		return nil
+	}
+	t, limit := ix.Tree(), ix.FanOutCap()
+	var out []doc.Problem
+	for _, id := range append([]string{"root"}, ix.signOrder...) {
+		if n := t.Edges(id); n > limit {
+			out = append(out, doc.Problem{Path: ".trail/map.md", Line: max(ix.signLine[id], 1), Rule: "fan_out", Severity: doc.Warning,
+				Msg: fmt.Sprintf("sign %s has %d edges and the cap is %d (fan_out_cap in settings.yml), often two branches that each added one: move some under a new sign (write_sign with move)", id, n, limit)})
+		}
+	}
+	return out
+}

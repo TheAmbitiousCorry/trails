@@ -45,6 +45,7 @@ type Index struct {
 	signTree    map[string]SignStep // each listed sign's parent id and title
 	signOrder   []string            // the sign ids in the order map.md lists them
 	tags        []Tag               // the tags map.md defines
+	signLine    map[string]int      // the map.md line of each listed sign
 	mapProblems []doc.Problem
 	cache       *view    // links and states across files, dropped when a refresh changes anything
 	format      int      // the format the files were parsed at; a change re-reads every file
@@ -186,7 +187,7 @@ func (ix *Index) Refresh() (int, error) {
 	}
 	if !ix.only {
 		ix.layout = layoutProblems(ix.Root)
-		ix.signs, ix.signTree, ix.mapProblems, ix.signOrder, ix.tags = readMap(ix.Root)
+		ix.signs, ix.signTree, ix.mapProblems, ix.signOrder, ix.tags, ix.signLine = readMap(ix.Root)
 	}
 	for _, dir := range st.Docs {
 		n, err := ix.refreshDocs(dir, realRoot, seen)
@@ -450,6 +451,9 @@ func (ix *Index) Docs() []*doc.Doc {
 func (ix *Index) Problems() []doc.Problem {
 	out := append(append(append([]doc.Problem(nil), ix.settings...), ix.layout...), ix.mapProblems...)
 	out = append(out, indexProblems(ix.Root)...)
+	if !ix.only {
+		out = append(out, ix.staleIndexProblems()...)
+	}
 	entries := map[string]bool{}
 	for _, f := range ix.files {
 		out = append(out, f.problems...)

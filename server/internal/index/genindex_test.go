@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/TheAmbitiousCorry/trails/internal/doc"
 )
 
 func genRepo(t *testing.T, n int) string {
@@ -95,5 +97,42 @@ func TestCheckReportsAnIndexOverTheCap(t *testing.T) {
 	}
 	if len(hit) != 1 || hit[0] != ".trail/index.md" {
 		t.Fatalf("index_too_big on %v", hit)
+	}
+}
+
+func staleIndex(t *testing.T, root string) []doc.Problem {
+	t.Helper()
+	var out []doc.Problem
+	for _, p := range load(t, root).Problems() {
+		if p.Rule == "stale_index" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// check reports an index that the documents have moved past, an error so CI fails a change that leaves it behind; a checkout with no index.md has nothing to keep current.
+func TestCheckReportsAStaleIndex(t *testing.T) {
+	root := genRepo(t, 2)
+	if ps := staleIndex(t, root); len(ps) != 0 {
+		t.Fatalf("no index.md, yet %v", ps)
+	}
+	for _, f := range Generate(load(t, root)) {
+		write(t, root, f.Path, f.Text)
+	}
+	if ps := staleIndex(t, root); len(ps) != 0 {
+		t.Fatalf("a fresh index is stale: %v", ps)
+	}
+	write(t, root, ".trail/entries/by-hand.md", "---\nkind: summary\nsign: alpha\ntitle: By hand\nread_when: you add one by hand\ncreated: 2026-10-01\n---\nBody.\n")
+	ps := staleIndex(t, root)
+	if len(ps) != 1 || ps[0].Path != ".trail/index.md" || ps[0].Severity != doc.Error || !strings.Contains(ps[0].Msg, "trails sync") {
+		t.Fatalf("after a hand-added entry: %v", ps)
+	}
+	for _, f := range Generate(load(t, root)) {
+		write(t, root, f.Path, f.Text)
+	}
+	write(t, root, ".trail/index/left-over.md", "x | y | z\n")
+	if ps := staleIndex(t, root); len(ps) != 1 {
+		t.Fatalf("an index file Generate no longer makes: %v", ps)
 	}
 }

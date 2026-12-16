@@ -19,6 +19,9 @@ import (
 // readOnlyTools are the tools that change no map table. A tool not named here is taken to write, and the test below demands that it refuse in a project that moved; naming a tool here is the claim that it never writes, which the map dump in the same test checks.
 var readOnlyTools = map[string]bool{"session_start": true, "read": true, "search": true, "look": true, "coverage": true, "session_end": true}
 
+// filesTools are the writing tools that, in a checkout on files, change that checkout's .trail/ files through internal/mapwrite instead of refusing. Naming a tool here is the claim that it writes no map table there: the test below checks the tables, and that an answer that is not a refusal says it went to the files.
+var filesTools = map[string]bool{"write": true, "write_sign": true, "confirm": true, "resolve_gap": true}
+
 // movedWith is a project with one entry, exported: main says files when mainFiles, else it is a branch from before the export; linked never does.
 func movedWith(t *testing.T, mainFiles bool) (main, linked, addr, entry string, st *store.Store) {
 	t.Helper()
@@ -36,7 +39,7 @@ func movedWith(t *testing.T, mainFiles bool) (main, linked, addr, entry string, 
 	return main, linked, addr, entry, st
 }
 
-// Every tool the server registers and every browser route that is not a GET refuses to change the map in a project that moved, in a checkout on files and in one from before the export. A tool or route added later without its guard fails here, because it answers.
+// Every tool the server registers and every browser route that is not a GET refuses to change the map in a project that moved, in a checkout from before the export; in a checkout on files a writing tool refuses too, unless it is one of filesTools, which write the checkout's files and no map table. A tool or route added later without its guard fails here, because it answers.
 func TestEveryWritingToolAndRouteRefusesInAMovedProject(t *testing.T) {
 	main, linked, addr, entry, st := movedWith(t, true)
 	args := map[string]any{"entry_id": entry, "parent_sign_id": "root", "title": "Another", "kind": "summary", "read_when": "never", "body": "Changed text.",
@@ -83,8 +86,15 @@ func TestEveryWritingToolAndRouteRefusesInAMovedProject(t *testing.T) {
 			switch {
 			case readOnlyTools[tool.Name] && refused:
 				t.Errorf("%s: read-only tool %s was refused: %s", name, tool.Name, text)
+			case name == "files" && filesTools[tool.Name]:
+				if refused {
+					t.Errorf("files: %s goes to the checkout's files and was refused with the store rule: %s", tool.Name, text)
+				}
+				if !res.IsError && !strings.Contains(text, `"store":"files: `) {
+					t.Errorf("files: %s answered without saying it wrote the checkout's files: %s", tool.Name, text)
+				}
 			case !readOnlyTools[tool.Name] && !refused:
-				t.Errorf("%s: %s is not in readOnlyTools and did not refuse with store_moved or store_files (answered %q); add the writeGuard, or list it as read-only if it changes no map table", name, tool.Name, text)
+				t.Errorf("%s: %s is not in readOnlyTools and did not refuse with store_moved or store_files (answered %q); add the writeGuard, list it as read-only if it changes no map table, or route it through internal/mapwrite in files mode and list it in filesTools", name, tool.Name, text)
 			}
 		}
 		if after := mapDump(t, st); after != before {

@@ -366,6 +366,9 @@ func TestSessionStartOnFilesAddsTheOrientLine(t *testing.T) {
 	if !strings.Contains(ctx[2], "`--session s`") && !strings.Contains(ctx[2], "--session s ") {
 		t.Errorf("orient does not say how a shell read counts for the session: %s", ctx[2])
 	}
+	if !strings.Contains(ctx[2], "confirm") || !strings.Contains(ctx[2], "MCP read tool") {
+		t.Errorf("orient does not say that a confirm needs a read with the MCP read tool: %s", ctx[2])
+	}
 	if strings.Contains(Notice([]string{"docs/context"}), "--session") {
 		t.Error("a subagent has no open session of its own, so it is not told to count its reads for one")
 	}
