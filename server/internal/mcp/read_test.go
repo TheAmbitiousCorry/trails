@@ -193,12 +193,12 @@ func TestWriteSignThroughTheRecorder(t *testing.T) {
 	}
 
 	call("session_end", map[string]any{"session_id": sid})
-	if res := call("write_sign", map[string]any{"session_id": sid, "parent_sign_id": "root", "title": "Late"}); !res.IsError {
-		t.Error("closed session accepted write_sign")
+	if res := call("write_sign", map[string]any{"session_id": sid, "parent_sign_id": "root", "title": "Late"}); res.IsError {
+		t.Error("an ended session was not opened again by write_sign")
 	}
 	st.DB.QueryRow(`SELECT result FROM events WHERE tool = 'write_sign' ORDER BY id DESC LIMIT 1`).Scan(&result)
-	if result != "refused:closed_session" {
-		t.Errorf("closed result = %q", result)
+	if result != "ok" {
+		t.Errorf("write_sign after the session ended: result = %q, want ok", result)
 	}
 }
 

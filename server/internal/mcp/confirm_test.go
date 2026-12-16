@@ -2,6 +2,7 @@ package mcp_test
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -246,16 +247,13 @@ func TestConfirmResolveGapSessionEnd(t *testing.T) {
 		t.Errorf("session row: ended_by %q runtime_session_id %q", endedBy, runtime)
 	}
 
-	// An ended session accepts no further call, whatever the tool.
-	for tool, args := range map[string]map[string]any{
-		"write":       {"parent_sign_id": "root", "kind": "decision", "title": "t", "read_when": "r", "body": "b"},
-		"confirm":     {"entry_id": id},
-		"resolve_gap": {"gap_id": gap, "action": "merge", "entry_id": id},
-		"read":        {"entry_id": id},
-		"look":        {"sign_id": "root"},
-		"session_end": {},
-	} {
-		a.refused(tool, args, "closed_session")
+	// A session that ended is opened again by the next call, whatever the tool.
+	a.ok("look", map[string]any{"sign_id": "root"})
+	var ended sql.NullString
+	var reopens int
+	st.DB.QueryRow(`SELECT ended_at, reopens FROM sessions WHERE id = ?`, a.sid).Scan(&ended, &reopens)
+	if ended.Valid || reopens != 1 {
+		t.Errorf("after a call: ended_at %v, reopens %d, want open and 1", ended, reopens)
 	}
 }
 

@@ -382,10 +382,20 @@ func (r *Registry) ByRuntime(ctx context.Context, runtimeID string) (*Project, s
 // Resolve places a call in its project: by the named project for session_start, else by session id.
 func (r *Registry) Resolve(ctx context.Context, c trail.Call) (*Project, *sql.DB, error) {
 	var p *Project
-	if c.Mint {
+	if c.Mint && c.Session == "" {
 		var err error
 		if p, err = r.forStart(c.Project, c.Hint, c.Runtime); err != nil {
 			return nil, nil, err
+		}
+	} else if c.Mint {
+		// A session_start that names its session goes to the project that issued it.
+		var ok bool
+		var err error
+		if p, ok, err = r.BySession(ctx, c.Session); err != nil {
+			return nil, nil, err
+		}
+		if !ok {
+			return nil, nil, &trail.Refusal{Rule: "unknown_session", Fix: "the session_id you passed is not one this server issued; omit it to start a new session"}
 		}
 	} else {
 		var ok bool

@@ -35,46 +35,24 @@ func maxVersion(t *testing.T, db *sql.DB) int {
 	return v
 }
 
-// Schema 11 exists so that a 0.9 program, which knows 10, refuses a database this version has opened. It changes nothing else, so taking its row out gives 0.9 back exactly the schema it knows.
+// Schema 11 exists so that a 0.9 program, which knows 10, refuses a database this version has opened. It changes nothing else: a database at 11 holds exactly the tables and settings of one at 10.
 func TestSchema11RaisesTheVersionAndChangesNothingElse(t *testing.T) {
-	home, repo := t.TempDir(), t.TempDir()
-	st, err := store.Open(home, repo)
-	if err != nil {
-		t.Fatal(err)
+	at := func(limit int) (string, int, int) {
+		st, err := store.OpenAtSchema(t.TempDir(), t.TempDir(), limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		var settings int
+		st.DB.QueryRow(`SELECT COUNT(*) FROM settings`).Scan(&settings)
+		return schemaOf(t, st.DB), settings, maxVersion(t, st.DB)
 	}
-	if v, _ := store.LatestSchema(); v != 11 {
-		t.Fatalf("latest schema = %d, want 11", v)
+	s10, n10, v10 := at(10)
+	s11, n11, v11 := at(11)
+	if v10 != 10 || v11 != 11 {
+		t.Fatalf("versions %d and %d, want 10 and 11", v10, v11)
 	}
-	if v := maxVersion(t, st.DB); v != 11 {
-		t.Fatalf("an opened database is at schema %d, want 11", v)
-	}
-	at11 := schemaOf(t, st.DB)
-	var settings int
-	st.DB.QueryRow(`SELECT COUNT(*) FROM settings`).Scan(&settings)
-
-	// The way back for a project that never moved: take the row out and the database is the schema 10 a 0.9 program opens.
-	if _, err := st.DB.Exec(`DELETE FROM schema_version WHERE version = 11`); err != nil {
-		t.Fatal(err)
-	}
-	if v := maxVersion(t, st.DB); v != 10 {
-		t.Fatalf("after the way back the database is at %d, want 10", v)
-	}
-	if got := schemaOf(t, st.DB); got != at11 {
-		t.Fatalf("schema 11 changed a table or index:\nat 11:\n%s\nat 10:\n%s", at11, got)
-	}
-	st.Close()
-
-	st, err = store.Open(home, repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	if v := maxVersion(t, st.DB); v != 11 {
-		t.Fatalf("reopening did not raise it again: %d", v)
-	}
-	var after int
-	st.DB.QueryRow(`SELECT COUNT(*) FROM settings`).Scan(&after)
-	if after != settings || schemaOf(t, st.DB) != at11 {
-		t.Fatal("raising the version again changed data or schema")
+	if s10 != s11 || n10 != n11 {
+		t.Fatalf("schema 11 changed a table or a setting:\nat 10:\n%s\nat 11:\n%s", s10, s11)
 	}
 }

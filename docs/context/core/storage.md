@@ -15,9 +15,11 @@ One SQLite database per project at `~/.trail/<project-id>/trail.db`, opened with
 - `anchors(id, entry_id, type, path_or_url, range_start, range_end, hash, fetched_at, last_checked_at, ok, extra)`
 - `links(from_id, to_id, relation)` with relation in `requires`, `see_also`, `supersedes`, `conflicts_with`; symmetric relations are stored once and queried both ways
 - `versions(id, entry_id, body_json, title, read_when, anchors_json, actor, created_at)`
-- `sessions(id, actor, task, task_type, runtime_session_id, blocks, started_at, ended_at, ended_by)`
-- `events(id, session_id, at, tool, target, depth, result, shown_json)`
-- `gaps(id, sign_id, session_id, query, paths_json, state, resolution, target_id, reason, opened_at, resolved_at, resolved_by)`
+- `sessions(id, actor, task, task_type, runtime_session_id, blocks, started_at, ended_at, ended_by, reports_compaction, reopens)`: one per agent, for as long as it lives; `task` and `blocks` are those of its first task and kept for old rows
+- `tasks(id, session_id, seq, task, task_type, started_at, ended_at, ended_by, settled, blocks)`: what `session_start` records, in order; schema 12 gave every earlier session one task
+- `marks(id, session_id, at, kind, recap_sent)`: a compaction or clear of the agent's context, at the time the hook sent it
+- `events(id, session_id, at, tool, target, depth, result, shown_json, task_id)`
+- `gaps(id, sign_id, session_id, query, paths_json, state, resolution, target_id, reason, opened_at, resolved_at, resolved_by, task_id, resolved_task_id)`
 - `tags(id, description, defined)`: the tag vocabulary; a tag written before it is defined has `defined = 0` and is absent from orient
 - `ids(id, freed_at)`: slugs of deleted entries, so an id is never reused
 - `settings(key, value)` for caps and thresholds: `fan_out_cap`, `search_threshold`, `duplicate_threshold`, `paraphrase_threshold`, `open_gap_cap`, `dismiss_cap`, `coverage_limit`, `coverage_limit_max`, `coverage_window_days`, `coverage_dir_max`, and an optional `cap_<kind>_words` per kind
