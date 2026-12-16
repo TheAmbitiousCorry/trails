@@ -22,11 +22,12 @@ type change struct {
 	Data []byte
 }
 
+// journalItem is one file of a journaled change. Data is the new bytes, kept exactly (encoding/json writes a []byte as base64, a string would lose bytes that are not UTF-8); nil removes the file.
 type journalItem struct {
-	Path string  `json:"path"`
-	From string  `json:"from"`
-	To   string  `json:"to"`
-	Data *string `json:"data,omitempty"`
+	Path string `json:"path"`
+	From string `json:"from"`
+	To   string `json:"to"`
+	Data []byte `json:"data,omitempty"`
 }
 
 type journal struct {
@@ -63,8 +64,7 @@ func (h *held) apply(op string, cs []change) error {
 	for _, c := range cs {
 		it := journalItem{Path: c.Path, From: c.Base}
 		if c.Data != nil {
-			s := string(c.Data)
-			it.Data, it.To = &s, Hash(c.Data)
+			it.Data, it.To = c.Data, Hash(c.Data)
 		}
 		j.Items = append(j.Items, it)
 	}
@@ -81,6 +81,11 @@ func (h *held) apply(op string, cs []change) error {
 
 // finish carries a journal through: each file already at its new state is left, each still at its old state is written, and one that is neither (somebody edited it after a crash) is left as it is and reported, so their text is not overwritten. Then the journal goes.
 func (h *held) finish(j journal, jhash string) error {
+	for _, it := range j.Items {
+		if (it.Data == nil) != (it.To == "") || it.Data != nil && Hash(it.Data) != it.To {
+			return fmt.Errorf("%s: the item for %s does not hash to what it records, so the journal is damaged; nothing is written until it is moved away", h.journalPath(), it.Path)
+		}
+	}
 	var kept []string
 	for _, it := range j.Items {
 		_, cur, _, err := h.fs.read(it.Path)
@@ -90,11 +95,7 @@ func (h *held) finish(j journal, jhash string) error {
 		switch cur {
 		case it.To:
 		case it.From:
-			var data []byte
-			if it.Data != nil {
-				data = []byte(*it.Data)
-			}
-			if err := h.fs.put(it.Path, it.From, data); err != nil {
+			if err := h.fs.put(it.Path, it.From, it.Data); err != nil {
 				return err
 			}
 		default:

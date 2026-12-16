@@ -72,7 +72,7 @@ func TestMvPruneAndSyncCommands(t *testing.T) {
 	// a journal and a temporary file left by a crash
 	data := "---\nkind: summary\nsign: billing\ntitle: Third\nread_when: you study a third\nanchors:\n  - file: src/a.go\n---\nThird.\n"
 	sum := sha256.Sum256([]byte(data))
-	quoted, _ := json.Marshal(data)
+	quoted, _ := json.Marshal([]byte(data))
 	j := `{"op":"write","items":[{"path":".trail/entries/third.md","from":"","to":"sha256:` + hex.EncodeToString(sum[:]) + `","data":` + string(quoted) + `}]}`
 	os.WriteFile(filepath.Join(dir, ".trail/.journal"), []byte(j), 0o644)
 	os.WriteFile(filepath.Join(dir, ".trail/entries/.third.md.0123456789abcdef.tmp"), []byte("partial"), 0o644)
