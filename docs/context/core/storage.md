@@ -5,7 +5,7 @@ last-verified: 2026-10-27
 
 # Storage
 
-One SQLite database per project at `~/.trail/<project-id>/trail.db`, opened with WAL mode, a 5-second busy timeout and immediate write transactions, by a pure-Go driver (no C toolchain). Concurrent writers queue on the database lock instead of failing with `SQLITE_BUSY`. The project id is a random slug stored in the repo at `.trail/id`, which is committed; a repo is a `--repo` flag value (the flag repeats), a path registered over HTTP, or a path remembered in `~/.trail/<id>/repo`, and anchors resolve against it. One server process serves many projects, one database each, see [Registry](#registry).
+One SQLite database per project at `~/.trail/<project-id>/trail.db`, opened with WAL mode, `synchronous(NORMAL)`, a 5-second busy timeout and immediate write transactions, by a pure-Go driver (no C toolchain). Concurrent writers queue on the database lock instead of failing with `SQLITE_BUSY`. A commit does not wait for the disk to flush: a crash of the program loses nothing, and a power cut can lose the last commits but not damage the file. The project id is a random slug stored in the repo at `.trail/id`, which is committed; a repo is a `--repo` flag value (the flag repeats), a path registered over HTTP, or a path remembered in `~/.trail/<id>/repo`, and anchors resolve against it. One server process serves many projects, one database each, see [Registry](#registry).
 
 ## Tables
 
