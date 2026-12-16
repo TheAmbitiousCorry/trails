@@ -1,6 +1,7 @@
 package mcp_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -8,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
 	"github.com/TheAmbitiousCorry/trails/internal/index"
@@ -154,4 +157,42 @@ func TestAReadFromFilesKeepsTheReadRules(t *testing.T) {
 		t.Errorf("a broken file's refusal does not name it: %q", fix)
 	}
 	a.refused("read", map[string]any{"entry_id": "nothing-here"}, "unknown_entry")
+}
+
+type countingFetcher struct{ calls atomic.Int32 }
+
+func (f *countingFetcher) GetBytes(ctx context.Context, url string) ([]byte, error) {
+	f.calls.Add(1)
+	select {
+	case <-ctx.Done():
+	case <-time.After(4 * time.Second):
+	}
+	return nil, ctx.Err()
+}
+
+// A url anchor needs the network, and a checkout's index is locked while a call is answered from it: no read from files may fetch, or one slow page would stall every call in that checkout.
+func TestAReadFromFilesNeverFetchesAUrlAnchor(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	writeRel(t, repo, ".trail/id", "uf\n")
+	setStoreFiles(t, repo)
+	writeRel(t, repo, ".trail/map.md", "# Signs\n\n- Billing\n")
+	writeRel(t, repo, ".trail/entries/ext.md", entryMD("billing", "External", "From a page.", "anchors:\n  - url: https://example.invalid/page\n    hash: "+sha("page")+"\n"))
+	reg, addr := serveHome(t, home, repo)
+	f := &countingFetcher{}
+	reg.List()[0].SetFetcher(f)
+	a := newAgentAt(t, addr, repo)
+
+	done := make(chan map[string]any, 1)
+	go func() { done <- a.ok("read", map[string]any{"entry_id": "ext", "depth": "full"}) }()
+	select {
+	case r := <-done:
+		if r["tier"] == "stale" {
+			t.Errorf("a url anchor that was not checked made the entry stale")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a read from files waited on a url anchor's fetch")
+	}
+	if n := f.calls.Load(); n != 0 {
+		t.Errorf("%d fetches in a read from files", n)
+	}
 }

@@ -145,7 +145,7 @@ func (fr filesReader) chain(d *doc.Doc) []*doc.Doc {
 	return out
 }
 
-// check is each anchor of d as read returns it, with whether it holds in this checkout now, and the ones that do not. An anchor with no hash (written by hand) or of a kind from a newer format is shown and not checked.
+// check is each anchor of d as read returns it, with whether it holds in this checkout now, and the ones that do not. An anchor with no hash (written by hand) or of a kind from a newer format is shown and not checked, and so is a url anchor: it needs the network, and this runs while the checkout's index is locked, so one slow page would stall every call in that checkout.
 func (fr filesReader) check(ctx context.Context, d *doc.Doc) ([]anchorOut, []anchor.Anchor) {
 	outs := []anchorOut{}
 	var failed []anchor.Anchor
@@ -153,7 +153,7 @@ func (fr filesReader) check(ctx context.Context, d *doc.Doc) ([]anchorOut, []anc
 		x := toCheck(a)
 		ok := true
 		_, hashed := doc.HashKinds[a.Type]
-		if !a.Unchecked && !(hashed && a.Hash == "") {
+		if !a.Unchecked && !(hashed && a.Hash == "") && a.Type != "url" {
 			held, err := fr.checker.Check(ctx, x)
 			ok = held && err == nil
 		}

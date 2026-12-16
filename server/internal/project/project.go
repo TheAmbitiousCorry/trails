@@ -84,3 +84,6 @@ func (p *Project) OpenSession(ctx context.Context, runtimeID string) (id, starte
 	}
 	return id, startedAt, err == nil, err
 }
+
+// SetFetcher replaces what url anchors are fetched with; tests use it to count and stall fetches.
+func (p *Project) SetFetcher(f anchor.Fetcher) { p.fetch = f }
