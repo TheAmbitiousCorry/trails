@@ -83,3 +83,32 @@ func runPrune(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, "Nothing is staged or committed: review with git status and commit the change.")
 	return 0
 }
+
+// runSync finishes a change a crash left half done and removes what it left behind.
+func runSync(args []string, stdout, stderr io.Writer) int {
+	repo, pos, ok := docFlags("sync", args, stderr, nil)
+	if !ok || len(pos) > 0 {
+		if ok {
+			fmt.Fprintln(stderr, "usage: trails sync [--repo R]")
+		}
+		return 2
+	}
+	top, err := findRepo(repo)
+	if err != nil {
+		fmt.Fprintln(stderr, "trails sync:", err)
+		return 2
+	}
+	r, err := mapwrite.Sync(mapwrite.Env{Top: top})
+	if err != nil {
+		fmt.Fprintln(stderr, "trails sync:", err)
+		return 1
+	}
+	switch {
+	case r.Finished != "":
+		fmt.Fprintf(stdout, "finished an interrupted %s; ", r.Finished)
+	default:
+		fmt.Fprint(stdout, "no interrupted change; ")
+	}
+	fmt.Fprintf(stdout, "%d temporary files removed\n", r.Swept)
+	return 0
+}

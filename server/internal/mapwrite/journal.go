@@ -120,13 +120,16 @@ func (h *held) recover() error {
 		if err := json.Unmarshal(b, &j); err != nil {
 			return fmt.Errorf("%s does not parse (%v): it is the record of an interrupted change; nothing is written until it is moved away", h.journalPath(), err)
 		}
+		h.report.Finished = j.Op
 		if err := h.finish(j, jhash); err != nil {
 			return err
 		}
 	}
-	if err := h.fs.sweepTmp(); err != nil {
+	n, err := h.fs.sweepTmp()
+	if err != nil {
 		return err
 	}
+	h.report.Swept = n
 	if h.fs.sub != ".trail" {
 		return nil
 	}

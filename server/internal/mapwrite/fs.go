@@ -258,17 +258,19 @@ func (f *fsys) syncDir(dir string) error {
 }
 
 // sweepTmp removes temporary files a killed change left in the folder: only names tmpName makes, only regular files.
-func (f *fsys) sweepTmp() error {
-	return fs.WalkDir(f.root.FS(), f.sub, func(p string, e fs.DirEntry, err error) error {
+func (f *fsys) sweepTmp() (int, error) {
+	n := 0
+	err := fs.WalkDir(f.root.FS(), f.sub, func(p string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		if e.Type()&fs.ModeSymlink != 0 {
 			return nil // never followed
 		}
-		if e.Type().IsRegular() && isTmp(e.Name()) {
-			f.root.Remove(p)
+		if e.Type().IsRegular() && isTmp(e.Name()) && f.root.Remove(p) == nil {
+			n++
 		}
 		return nil
 	})
+	return n, err
 }

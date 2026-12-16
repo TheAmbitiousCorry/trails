@@ -17,6 +17,8 @@ type held struct {
 	fs  *fsys
 	dir *os.File
 	mu  *sync.Mutex
+	// report is what recover found when the lock was taken
+	report SyncReport
 }
 
 // lock takes the checkout's lock: this process's mutex for it, then an exclusive flock on its .trail folder, which a second server or a CLI command takes too. A change a crash left half done is finished before anything else (see recover).

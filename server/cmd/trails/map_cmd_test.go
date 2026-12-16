@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,8 +43,8 @@ func runCLI(t *testing.T, args ...string) (int, string, string) {
 	return code, out.String(), errb.String()
 }
 
-// mv and prune change only .trail/ files and never stage or commit them.
-func TestMvAndPruneCommands(t *testing.T) {
+// mv, prune and sync change only .trail/ files and never stage or commit them.
+func TestMvPruneAndSyncCommands(t *testing.T) {
 	dir := mapRepo(t)
 	if code, out, errs := runCLI(t, "mv", "--repo", dir, "rule", "billing-rule"); code != 0 || !strings.Contains(out, "rule is now billing-rule") {
 		t.Fatalf("mv: %d %s %s", code, out, errs)
@@ -66,4 +69,22 @@ func TestMvAndPruneCommands(t *testing.T) {
 		t.Errorf("check: %d %s %s", code, out, errs)
 	}
 
+	// a journal and a temporary file left by a crash
+	data := "---\nkind: summary\nsign: billing\ntitle: Third\nread_when: you study a third\nanchors:\n  - file: src/a.go\n---\nThird.\n"
+	sum := sha256.Sum256([]byte(data))
+	quoted, _ := json.Marshal(data)
+	j := `{"op":"write","items":[{"path":".trail/entries/third.md","from":"","to":"sha256:` + hex.EncodeToString(sum[:]) + `","data":` + string(quoted) + `}]}`
+	os.WriteFile(filepath.Join(dir, ".trail/.journal"), []byte(j), 0o644)
+	os.WriteFile(filepath.Join(dir, ".trail/entries/.third.md.0123456789abcdef.tmp"), []byte("partial"), 0o644)
+	if code, out, errs := runCLI(t, "sync", "--repo", dir); code != 0 || out != "finished an interrupted write; 1 temporary files removed\n" {
+		t.Fatalf("sync: %d %q %s", code, out, errs)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, ".trail/entries/third.md")); string(b) != data {
+		t.Errorf("third.md = %q", b)
+	}
+	for _, gone := range []string{".trail/.journal", ".trail/entries/.third.md.0123456789abcdef.tmp"} {
+		if _, err := os.Stat(filepath.Join(dir, gone)); err == nil {
+			t.Errorf("%s left", gone)
+		}
+	}
 }
