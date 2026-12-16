@@ -242,10 +242,6 @@ func (s *Store) backupBefore(version, current int) error {
 	if _, err := os.Stat(fmt.Sprintf("%s.pre-%04d", s.Path, 11)); version == 12 && err == nil {
 		return nil
 	}
-	// Migration 11 changes nothing, so a database that has just been copied before it has nothing new to save before 12.
-	if _, err := os.Stat(fmt.Sprintf("%s.pre-%04d", s.Path, 11)); version == 12 && err == nil {
-		return nil
-	}
 	// VACUUM INTO writes a consistent copy that includes what is still in the WAL.
 	if _, err := s.DB.Exec(`VACUUM INTO ?`, dst); err != nil {
 		return fmt.Errorf("backup before migration %d: %w", version, err)

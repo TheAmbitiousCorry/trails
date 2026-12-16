@@ -91,12 +91,14 @@ func TestADatabaseAtSchema10IsCopiedBeforeTheFirstMigrationAndTheCopyIsTheWayBac
 	for _, suffix := range []string{"-wal", "-shm"} {
 		os.Remove(dbPath + suffix)
 	}
-	copyFile(t, copyPath, dbPath)
+	// The copy is moved, not copied: backupBefore keeps an existing one, so a copy left in place would be what the next way back restores.
+	if err := os.Rename(copyPath, dbPath); err != nil {
+		t.Fatal(err)
+	}
 	back, err := store.OpenAtSchema(home, repo, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer back.Close()
 	if v := maxVersion(t, back.DB); v != 10 {
 		t.Fatalf("after restoring, schema %d, want 10", v)
 	}
@@ -110,6 +112,30 @@ func TestADatabaseAtSchema10IsCopiedBeforeTheFirstMigrationAndTheCopyIsTheWayBac
 	}
 	if _, err := back.DB.Exec(`SELECT 1 FROM tasks`); err == nil {
 		t.Error("the restored database still has tasks: what the new version wrote after the copy should be gone")
+	}
+	if _, err := os.Stat(copyPath); err == nil {
+		t.Error("the copy is still beside the database after the way back")
+	}
+
+	// 0.9.1 is used for a while, then the new version comes again: its copy holds what was written in between, not the first day's data.
+	if _, err := back.DB.Exec(`INSERT INTO sessions (id, actor, task, task_type, started_at, runtime_session_id) VALUES ('s-between', 'agent', 'written by 0.9.1 after the way back', '', '2026-12-17T10:00:00Z', 'rt-between')`); err != nil {
+		t.Fatal(err)
+	}
+	back.Close()
+	again, err := store.Open(home, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again.Close()
+	second, err := sql.Open("sqlite", "file:"+copyPath+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	var between, before int
+	second.QueryRow(`SELECT (SELECT COUNT(*) FROM sessions WHERE id = 's-between'), (SELECT COUNT(*) FROM sessions WHERE id = 's-old')`).Scan(&between, &before)
+	if v := maxVersion(t, second); v != 10 || between != 1 || before != 1 {
+		t.Errorf("the second copy is at schema %d with %d sessions written in between and %d from before, want 10, 1 and 1", v, between, before)
 	}
 }
 
