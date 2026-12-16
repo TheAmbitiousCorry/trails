@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/TheAmbitiousCorry/trails/internal/mapwrite"
 )
@@ -111,6 +112,10 @@ func runSync(args []string, stdout, stderr io.Writer) int {
 	default:
 		fmt.Fprint(stdout, "no interrupted change; ")
 	}
-	fmt.Fprintf(stdout, "%d temporary files removed\n", r.Swept)
+	fmt.Fprintf(stdout, "%d temporary files removed", r.Swept)
+	if len(r.Reindexed) > 0 {
+		fmt.Fprintf(stdout, "; regenerated the index: %s", strings.Join(r.Reindexed, ", "))
+	}
+	fmt.Fprintln(stdout)
 	return 0
 }

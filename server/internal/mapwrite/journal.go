@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/TheAmbitiousCorry/trails/internal/index"
 	"github.com/TheAmbitiousCorry/trails/internal/trail"
 )
 
@@ -37,6 +38,8 @@ type journalItem struct {
 type journal struct {
 	Op    string        `json:"op"`
 	Items []journalItem `json:"items"`
+	// Reindex is set when the checkout keeps an index: it is regenerated from the documents before the journal goes, so a crash leaves it current with whichever state the documents end in
+	Reindex bool `json:"reindex,omitempty"`
 }
 
 // apply makes every change or none: each file must still be what its Base says. One file is swapped in place; several are written to the journal first and then one by one, so after a crash at any point the next lock finishes them (recover) and the files are the old state or the new one, never a mix.
@@ -70,7 +73,8 @@ func (h *held) apply(op string, cs []change) error {
 	if err := h.ensureIgnore(); err != nil {
 		return err
 	}
-	if len(cs) == 1 {
+	j.Reindex = op != "index" && h.hasIndex()
+	if len(cs) == 1 && !j.Reindex {
 		return h.fs.put(cs[0].Path, cs[0].Base, cs[0].Data)
 	}
 	b, err := json.Marshal(j)
@@ -82,6 +86,56 @@ func (h *held) apply(op string, cs []change) error {
 	}
 	step("journal-written")
 	return h.finish(j, Hash(b))
+}
+
+// hasIndex reports whether the checkout keeps a generated index, which only trails init starts.
+func (h *held) hasIndex() bool {
+	if h.fs.sub != ".trail" {
+		return false
+	}
+	_, _, exists, _ := h.fs.read(".trail/index.md")
+	return exists
+}
+
+// reindex brings .trail/index.md and .trail/index/ up to date with the documents as one change of its own, returning the files it wrote or removed; nothing when the checkout has no index.md. trails sync uses it after a hand edit or a merge.
+func (h *held) reindex() ([]string, error) {
+	cs, err := h.indexChanges()
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, c := range cs {
+		files = append(files, c.Path)
+	}
+	return files, h.apply("index", cs)
+}
+
+// indexChanges are the changes that bring the index up to date with the documents on disk (index.IndexChanges).
+func (h *held) indexChanges() ([]change, error) {
+	if !h.hasIndex() {
+		return nil, nil
+	}
+	ix, err := h.index()
+	if err != nil {
+		return nil, err
+	}
+	write, remove := index.IndexChanges(ix)
+	var cs []change
+	for _, f := range write {
+		_, cur, _, err := h.fs.read(f.Path)
+		if err != nil {
+			return nil, err
+		}
+		cs = append(cs, change{Path: f.Path, Base: cur, Data: []byte(f.Text)})
+	}
+	for _, rel := range remove {
+		_, cur, _, err := h.fs.read(rel)
+		if err != nil {
+			return nil, err
+		}
+		cs = append(cs, change{Path: rel, Base: cur})
+	}
+	return cs, nil
 }
 
 // finish carries a journal through. When every file is at its old state or its new one, each old one is written, so the change lands whole. When one is neither (somebody edited it after a crash, or while the change was being made), or an edit lands while it is written, the change is undone instead: each file already at its new state gets its old bytes back, the edited file keeps its edit, and the result is a stale_edit refusal naming it. Either way the journal goes, so nothing is left for the next call.
@@ -142,6 +196,22 @@ func (h *held) finish(j journal, jhash string) error {
 				}
 			}
 			step("item-undone:" + it.Path)
+		}
+	}
+	if j.Reindex {
+		// derived from the documents, so regenerating it again after a crash here gives the same bytes; a file someone edits meanwhile is left for check to report
+		cs, err := h.indexChanges()
+		if err != nil {
+			return err
+		}
+		for _, c := range cs {
+			if err := h.fs.put(c.Path, c.Base, c.Data); err != nil {
+				var r *trail.Refusal
+				if !errors.As(err, &r) {
+					return err
+				}
+			}
+			step("reindexed:" + c.Path)
 		}
 	}
 	if err := h.fs.put(h.journalPath(), jhash, nil); err != nil {

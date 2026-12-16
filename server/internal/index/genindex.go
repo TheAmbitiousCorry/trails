@@ -100,3 +100,42 @@ func indexProblems(root string) []doc.Problem {
 	}
 	return out
 }
+
+// IndexChanges compares the generated index with the files on disk: the files Generate makes whose bytes differ (or that are missing), and the .trail/index/*.md files it no longer makes. Both are empty when the checkout has no .trail/index.md, which only `trails init` creates: a checkout that never asked for an index gets none.
+func IndexChanges(ix *Index) (write []GeneratedFile, remove []string) {
+	if _, err := os.Lstat(filepath.Join(ix.Root, ".trail", "index.md")); err != nil {
+		return nil, nil
+	}
+	want := map[string]bool{}
+	for _, f := range Generate(ix) {
+		want[f.Path] = true
+		if b, err := os.ReadFile(filepath.Join(ix.Root, filepath.FromSlash(f.Path))); err != nil || string(b) != f.Text {
+			write = append(write, f)
+		}
+	}
+	old, _ := filepath.Glob(filepath.Join(ix.Root, ".trail", "index", "*.md"))
+	for _, p := range old {
+		rel, _ := filepath.Rel(ix.Root, p)
+		if rel = filepath.ToSlash(rel); !want[rel] {
+			remove = append(remove, rel)
+		}
+	}
+	return write, remove
+}
+
+// staleIndexProblems reports an index the documents have moved past. It is an error, so CI fails a change that leaves it behind; every write through Trails and `trails sync` regenerate it.
+func (ix *Index) staleIndexProblems() []doc.Problem {
+	write, remove := IndexChanges(ix)
+	if n := len(write) + len(remove); n > 0 {
+		return []doc.Problem{{Path: ".trail/index.md", Line: 1, Rule: "stale_index", Severity: doc.Error,
+			Msg: fmt.Sprintf("%s out of date with the documents (a hand edit, or a merge): run trails sync, which regenerates the index, and commit the result", plural(n, "index file is", "index files are"))}}
+	}
+	return nil
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}

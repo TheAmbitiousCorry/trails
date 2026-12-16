@@ -451,6 +451,9 @@ func (ix *Index) Docs() []*doc.Doc {
 func (ix *Index) Problems() []doc.Problem {
 	out := append(append(append([]doc.Problem(nil), ix.settings...), ix.layout...), ix.mapProblems...)
 	out = append(out, indexProblems(ix.Root)...)
+	if !ix.only {
+		out = append(out, ix.staleIndexProblems()...)
+	}
 	entries := map[string]bool{}
 	for _, f := range ix.files {
 		out = append(out, f.problems...)
