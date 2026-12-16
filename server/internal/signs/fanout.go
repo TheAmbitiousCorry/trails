@@ -64,7 +64,7 @@ func (p *project) unitsOf(kids []string, entries []*entryRow) []unit {
 		if k == "summary" && len(byKind[k]) < 2 {
 			continue
 		}
-		us = append(us, unit{name: k + " entries", entries: byKind[k]})
+		us = append(us, unit{name: kindName(k), entries: byKind[k]})
 	}
 	return us
 }
@@ -162,4 +162,12 @@ func (p *project) proposeSplit(us []unit, limit int, subject string) string {
 		parts = append(parts, fmt.Sprintf("%s (%s)", t, strings.Join(members, "; ")))
 	}
 	return head + "move edges under new signs grouped by tag: " + strings.Join(parts, " | ") + ". " + splitAction
+}
+
+// kindName is how an edge of one kind is called: "procedure entries", but "documents".
+func kindName(k string) string {
+	if k == DocumentsKind {
+		return k
+	}
+	return k + " entries"
 }

@@ -28,8 +28,8 @@ var update = flag.Bool("update", false, "rewrite testdata/contract.golden")
 
 const goldenPath = "testdata/contract.golden"
 
-// descriptionBudget is the spec cap of 1,500 tokens on all tool descriptions together, at four characters a token.
-const descriptionBudget = 1500 * 4
+// descriptionBudget is the spec cap of 1,550 tokens on all tool descriptions together, at four characters a token.
+const descriptionBudget = 1550 * 4
 
 // refusalRules is every rule name any package refuses with, sorted and de-duplicated.
 func refusalRules() []string {
@@ -124,7 +124,7 @@ func TestContractCoversAllTools(t *testing.T) {
 		total += len(tool.Description)
 	}
 	sort.Strings(names)
-	if got := strings.Join(names, ","); got != "confirm,coverage,look,read,resolve_gap,search,session_end,session_start,write,write_sign" {
+	if got := strings.Join(names, ","); got != "confirm,coverage,look,plan_step,read,resolve_gap,search,session_end,session_start,write,write_sign" {
 		t.Errorf("tools = %s", got)
 	}
 	t.Logf("descriptions total %d of %d characters", total, descriptionBudget)

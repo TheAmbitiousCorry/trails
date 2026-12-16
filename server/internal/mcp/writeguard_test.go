@@ -20,7 +20,7 @@ import (
 var readOnlyTools = map[string]bool{"session_start": true, "read": true, "search": true, "look": true, "coverage": true, "session_end": true}
 
 // filesTools are the writing tools that, in a checkout on files, change that checkout's .trail/ files through internal/mapwrite instead of refusing. Naming a tool here is the claim that it writes no map table there: the test below checks the tables, and that an answer that is not a refusal says it went to the files.
-var filesTools = map[string]bool{"write": true, "write_sign": true, "confirm": true, "resolve_gap": true}
+var filesTools = map[string]bool{"write": true, "write_sign": true, "confirm": true, "resolve_gap": true, "plan_step": true}
 
 // movedWith is a project with one entry, exported: main says files when mainFiles, else it is a branch from before the export; linked never does.
 func movedWith(t *testing.T, mainFiles bool) (main, linked, addr, entry string, st *store.Store) {
@@ -43,7 +43,7 @@ func movedWith(t *testing.T, mainFiles bool) (main, linked, addr, entry string, 
 func TestEveryWritingToolAndRouteRefusesInAMovedProject(t *testing.T) {
 	main, linked, addr, entry, st := movedWith(t, true)
 	args := map[string]any{"entry_id": entry, "parent_sign_id": "root", "title": "Another", "kind": "summary", "read_when": "never", "body": "Changed text.",
-		"gap_id": 1, "action": "fill", "move": []string{}}
+		"gap_id": 1, "action": "fill", "move": []string{}, "plan_id": "plan:nothing", "step": "nothing", "base": "sha256:00"}
 	for name, repo := range map[string]string{"files": main, "moved": linked} {
 		a := newAgentAt(t, addr, repo)
 		tools, err := a.sess.ListTools(context.Background(), nil)

@@ -149,8 +149,17 @@ func paragraphs(body string) string {
 	return strings.Join(out, "\n")
 }
 
-// Snapshot is the checkout's map as the signs package takes it.
+// Snapshot is the checkout's map as the signs package takes it: the signs and the live entries.
 func (fr *Reader) Snapshot(ctx context.Context) (signs.Snapshot, map[string]*doc.Doc) {
+	return fr.snapshot(ctx, false)
+}
+
+// SnapshotWithDocuments is Snapshot plus the live decisions, each as an entry of the kind signs.DocumentsKind under its sign and keyed by its ref (decision:<id>), so a sign shows them as one edge. Plans and roadmap items hang under no sign.
+func (fr *Reader) SnapshotWithDocuments(ctx context.Context) (signs.Snapshot, map[string]*doc.Doc) {
+	return fr.snapshot(ctx, true)
+}
+
+func (fr *Reader) snapshot(ctx context.Context, withDocs bool) (signs.Snapshot, map[string]*doc.Doc) {
 	s := signs.Snapshot{Signs: []signs.SignSpec{{ID: "root", Title: fr.Root}}}
 	known := map[string]bool{"root": true}
 	for _, si := range fr.Ix.SignList() {
@@ -165,6 +174,16 @@ func (fr *Reader) Snapshot(ctx context.Context) (signs.Snapshot, map[string]*doc
 		signOf[d.ID] = sign
 		s.Entries = append(s.Entries, signs.EntrySpec{ID: d.ID, SignID: sign, Kind: d.Kind, Title: d.Title, ReadWhen: d.ReadWhen,
 			Tags: append([]string{}, d.Tags...), Text: paragraphs(d.Body)})
+	}
+	if withDocs {
+		for _, d := range fr.Ix.Typed("decisions") {
+			if d.Broken || fr.Ix.State(d) != "live" {
+				continue
+			}
+			byID[d.Ref()] = d
+			s.Entries = append(s.Entries, signs.EntrySpec{ID: d.Ref(), SignID: fr.SignOf(d, known), Kind: signs.DocumentsKind, Title: d.Title, ReadWhen: d.ReadWhen,
+				Tags: []string{}, Text: paragraphs(d.Words)})
+		}
 	}
 	parent := map[string]string{}
 	for _, sp := range s.Signs {

@@ -27,6 +27,8 @@ An edge is one row per child showing:
 - for a child sign: its child count (signs and entries directly under it) and stale count (stale entries anywhere below it)
 - for an entry: its kind and word count
 
+A sign's decision documents (`.trail/decisions/` with `sign:`), and any other document that names a sign, count as one edge, "documents", however many there are, so the nine kinds of text fit the cap of eight: a lone one shows as its own edge, two or more as a `documents` group, `look(kind: documents, within: <sign>)` lists them, and `check` and the write path count the edge in the fan-out. Plans and roadmap items need no sign: they hang under two virtual roots, `plans` and `roadmap`, which `look` of the root lists as extra edges outside its edge count when the checkout has any, and `look(sign_id: plans)` or `look(sign_id: roadmap)` lists with each one's state (a sign of `map.md` with that id wins). `look(path: <file or folder>)` names the plans (live first, a finished or replaced one marked), decisions, entries and plain spec sections that name the path.
+
 A sign's entries of one kind show as one edge each when alone, and as one `group` edge naming the count when there are two or more; `look(kind, within)` lists the group.
 
 ## Fan-out cap

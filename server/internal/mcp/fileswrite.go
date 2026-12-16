@@ -138,3 +138,16 @@ func writeSignFiles(ctx context.Context, p *project.Project, in writeSignIn) (*s
 	out.Lines = countLines(out)
 	return nil, out, nil
 }
+
+// planStepFiles is plan_step for a checkout whose map is its own .trail/ files: one tick on one task line of a plan.
+func planStepFiles(ctx context.Context, p *project.Project, in planStepIn) (*sdk.CallToolResult, planStepOut, error) {
+	done := in.Done == nil || *in.Done
+	res, err := mapwrite.PlanStep(ctx, filesEnv(ctx, p), mapwrite.StepRequest{Plan: in.PlanID, Step: in.Step, Done: done, Base: in.Base})
+	if err != nil {
+		return nil, planStepOut{}, err
+	}
+	out := planStepOut{PlanID: res.Plan, Step: res.Step, Done: res.Done, Changed: res.Changed, Base: res.Base, StepsDone: res.DoneCount, StepsTotal: res.Total,
+		Next: res.Next, Status: res.Status, Store: noteFiles}
+	out.Lines = countLines(out)
+	return nil, out, nil
+}

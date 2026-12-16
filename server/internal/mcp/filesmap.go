@@ -33,12 +33,35 @@ func withFiles(ctx context.Context, p *project.Project, fn func(fr *filesReader)
 
 // lookFiles is look for a checkout whose map is its own files: the same view and rules as signs.Look, over map.md and the entry files.
 func lookFiles(ctx context.Context, p *project.Project, in lookIn) (any, error) {
+	if in.Path != "" {
+		var out pathOut
+		err := withFiles(ctx, p, func(fr *filesReader) error {
+			var err error
+			out, err = lookPath(ctx, fr, in.Path)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		out.Store = storeNote(ctx, p, true)
+		out.Lines = countLines(out)
+		return out, nil
+	}
 	var v signs.View
 	err := withFiles(ctx, p, func(fr *filesReader) error {
-		snap, _ := fr.Snapshot(ctx)
+		if virtual, ok := fr.virtualRoot(in); ok {
+			v = virtual
+			return nil
+		}
+		snap, _ := fr.SnapshotWithDocuments(ctx)
 		var err error
 		v, err = signs.LookFrom(signs.LookRequest{SignID: in.SignID, EntryID: in.EntryID, Tag: in.Tag, Kind: in.Kind,
 			Within: in.Within, Depth: in.Depth, TaskType: in.TaskType}, snap)
+		if err == nil && in.SignID == "" && in.EntryID == "" && in.Tag == "" && in.Kind == "" {
+			v.Edges = append(v.Edges, fr.virtualRootEdges()...)
+			v.Lines = 0
+			v = withLines(v)
+		}
 		return err
 	})
 	if err != nil {
@@ -52,10 +75,14 @@ func orientFiles(ctx context.Context, p *project.Project) (orient, error) {
 	o := orient{Tags: []tagDef{}, HowToWalk: howToWalk}
 	var problem string
 	err := withFiles(ctx, p, func(fr *filesReader) error {
-		snap, byID := fr.Snapshot(ctx)
+		snap, byID := fr.SnapshotWithDocuments(ctx)
 		o.RootSign = signRef{ID: "root", Title: fr.root}
 		o.EdgeCount = signs.EdgeCountFrom(snap, "root")
-		o.EntryCount = len(snap.Entries)
+		for _, e := range snap.Entries {
+			if e.Kind != signs.DocumentsKind {
+				o.EntryCount++
+			}
+		}
 		for _, t := range fr.ix.Tags() {
 			o.Tags = append(o.Tags, tagDef{ID: t.ID, Description: t.Description})
 		}
@@ -116,7 +143,9 @@ func searchFiles(ctx context.Context, p *project.Project, in searchIn, limit int
 		}
 		for _, h := range fr.SearchHits(ctx, in.Query, limit) {
 			hit := searchHit{Hit: h}
-			if d, _, err := fr.ix.Resolve(h.EntryID); err == nil && d.Dir == "entries" {
+			if d, _, err := fr.ix.Resolve(h.EntryID); err == nil && typedDir(d) {
+				hit.State, hit.Vouch = fr.ix.Label(d), fr.ix.Vouch(d)
+			} else if err == nil && d.Dir == "entries" {
 				for _, c := range fr.Chain(d) {
 					hit.Requires = append(hit.Requires, prereqRef{entryRef: entryRef{c.ID, c.Title, fr.Tier(ctx, c), c.ReadWhen}, Read: read[c.ID]})
 				}

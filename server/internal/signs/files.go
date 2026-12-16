@@ -2,6 +2,9 @@ package signs
 
 import "github.com/TheAmbitiousCorry/trails/internal/trail"
 
+// DocumentsKind is the one kind under which a sign's spec, plan, roadmap and decision documents count, so they are a single edge however many there are.
+const DocumentsKind = "documents"
+
 // FileSign is one sign of a checkout's .trail/map.md: its id, its parent's id ("" for the root) and its title.
 type FileSign struct{ ID, Parent, Title string }
 

@@ -65,3 +65,28 @@ func TestANegativeOrNonNumericSettingIsBad(t *testing.T) {
 		t.Errorf("cap %d, summary words %v", ix.FanOutCap(), ix.Settings.Number("cap_summary_words", 300))
 	}
 }
+
+// A sign's decisions, with every other kind of document, are one edge, "documents"; a decision that a later one supersedes is off the sign.
+func TestDocumentsAreOneEdgeOfTheirSign(t *testing.T) {
+	dec := func(title, extra string) string {
+		return "---\nkind: decision\nsign: billing\ntitle: " + title + "\nread_when: r\ndecided_by: c\ndecided_at: 2026-12-10\nwords: w\n" + extra + "---\n"
+	}
+	root := gitRepo(t, map[string]string{
+		".trail/id": "p\n", ".trail/settings.yml": "fan_out_cap: 3\n", ".trail/map.md": "# Signs\n\n- Billing\n",
+		".trail/entries/a.md":     entryFile("procedure", "billing", "A"),
+		".trail/entries/b.md":     entryFile("example", "billing", "B"),
+		".trail/decisions/d1.md":  dec("D one", ""),
+		".trail/decisions/d2.md":  dec("D two", ""),
+		".trail/decisions/old.md": dec("Old", ""),
+		".trail/decisions/new.md": dec("New", "supersedes: [decision:old]\n"),
+	})
+	ix := load(t, root)
+	if n := ix.Tree().Edges("billing"); n != 3 {
+		t.Fatalf("billing edges = %d, want 3: procedure, example and one documents edge however many decisions", n)
+	}
+	for _, p := range ix.Problems() {
+		if p.Rule == "fan_out" {
+			t.Fatalf("%s", p)
+		}
+	}
+}

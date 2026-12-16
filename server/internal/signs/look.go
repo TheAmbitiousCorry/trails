@@ -27,21 +27,23 @@ type LookRequest struct {
 
 // Edge is one row of a sign. Type is sign, entry, group (several entries of one kind) or folded.
 type Edge struct {
-	Type        string   `json:"type"`
-	ID          string   `json:"id,omitempty"`
-	Title       string   `json:"title"`
-	ReadWhen    string   `json:"read_when,omitempty"`
-	Scent       []string `json:"scent,omitempty"`
-	Tier        string   `json:"tier,omitempty"`
-	Kind        string   `json:"kind,omitempty"`
-	WordCount   int      `json:"word_count,omitempty"`
-	ChildCount  int      `json:"child_count,omitempty"`
-	StaleCount  int      `json:"stale_count,omitempty"`
-	MatchCount  int      `json:"match_count,omitempty"`
-	MemberCount int      `json:"member_count,omitempty"`
-	Folded      bool     `json:"folded,omitempty"`
-	FoldedCount int      `json:"folded_count,omitempty"`
-	Children    *View    `json:"children,omitempty"`
+	Type     string   `json:"type"`
+	ID       string   `json:"id,omitempty"`
+	Title    string   `json:"title"`
+	ReadWhen string   `json:"read_when,omitempty"`
+	Scent    []string `json:"scent,omitempty"`
+	Tier     string   `json:"tier,omitempty"`
+	Kind     string   `json:"kind,omitempty"`
+	// State is where a plan, roadmap item or decision stands: live, finished, "now #10"; empty for an entry.
+	State       string `json:"state,omitempty"`
+	WordCount   int    `json:"word_count,omitempty"`
+	ChildCount  int    `json:"child_count,omitempty"`
+	StaleCount  int    `json:"stale_count,omitempty"`
+	MatchCount  int    `json:"match_count,omitempty"`
+	MemberCount int    `json:"member_count,omitempty"`
+	Folded      bool   `json:"folded,omitempty"`
+	FoldedCount int    `json:"folded_count,omitempty"`
+	Children    *View  `json:"children,omitempty"`
 }
 
 // View is a sign as an agent sees it. Lines is set on the top-level view only.
@@ -247,7 +249,7 @@ func (p *project) view(signID string, depth int, taskType string) View {
 			continue
 		}
 		cands = append(cands, candidate{Edge{
-			Type: "group", Kind: kind, Title: fmt.Sprintf("%d %s entries", len(ms), kind),
+			Type: "group", Kind: kind, Title: fmt.Sprintf("%d %s", len(ms), kindName(kind)),
 			ReadWhen: fmt.Sprintf("look(kind: %s, within: %s) lists them", kind, signID),
 			Scent:    p.scent(ms), MemberCount: len(ms),
 		}, ms})

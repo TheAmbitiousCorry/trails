@@ -1,4 +1,4 @@
-contract 8
+contract 9
 
 tool confirm
 description: Vouch for a provisional entry after you read it at depth full and checked it against its anchors. Two distinct sessions confirming verify it; a human confirming verifies it alone. You cannot confirm an entry you wrote. Where the map is .trail/ files, it confirms the words you read at depth full, and retract withdraws your own confirmation. Returns the entry's tier and how many sessions have confirmed it.
@@ -65,6 +65,10 @@ input_schema: {
       "description": "gather every entry of this kind into a virtual sign",
       "type": "string"
     },
+    "path": {
+      "description": "where the map is .trail/ files: a file or folder of the checkout; returns the plans, decisions, entries and spec sections that name it",
+      "type": "string"
+    },
     "session_id": {
       "description": "the id session_start returned",
       "type": "string"
@@ -87,6 +91,43 @@ input_schema: {
   },
   "required": [
     "session_id"
+  ],
+  "type": "object"
+}
+
+tool plan_step
+description: Tick (done false clears) one step of a plan under .trail/plans/, when its check passed. step is the id a read of the plan lists; base is required: the base that read or the last plan_step returned.
+input_schema: {
+  "additionalProperties": false,
+  "properties": {
+    "base": {
+      "description": "the base a read of the plan at depth full returned, or the last plan_step answer; required, so a tick never lands on a plan that changed since you read it",
+      "type": "string"
+    },
+    "done": {
+      "description": "true (the default) ticks the step, false clears the tick",
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "plan_id": {
+      "description": "the plan, plan:\u003cid\u003e or the bare id",
+      "type": "string"
+    },
+    "session_id": {
+      "description": "the id session_start returned",
+      "type": "string"
+    },
+    "step": {
+      "description": "the step's id: the slug of its text, as a read of the plan lists it",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "plan_id",
+    "step"
   ],
   "type": "object"
 }
@@ -453,6 +494,7 @@ refusal rules
 - unknown_gap
 - unknown_session
 - unknown_sign
+- unknown_step
 - unreachable
 - unread
 - unsafe_path

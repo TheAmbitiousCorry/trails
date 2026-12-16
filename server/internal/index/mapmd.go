@@ -179,7 +179,21 @@ func (ix *Index) Tree() *signs.FileTree {
 		}
 		es = append(es, signs.FileEntry{ID: d.ID, Sign: sign, Kind: d.Kind, Tags: d.Tags})
 	}
+	for _, d := range ix.Typed("decisions") {
+		if d.Broken || ix.State(d) != "live" {
+			continue
+		}
+		es = append(es, signs.FileEntry{ID: d.Ref(), Sign: ix.SignOrRoot(d.Sign), Kind: signs.DocumentsKind})
+	}
 	return signs.NewFileTree(sg, es)
+}
+
+// SignOrRoot is sign when map.md lists it, else the root: a document on a sign no one listed hangs under the root, and check reports unknown_sign.
+func (ix *Index) SignOrRoot(sign string) string {
+	if sign == "" || !ix.HasSign(sign) {
+		return "root"
+	}
+	return sign
 }
 
 // DefaultFanOutCap is the edges a sign may hold when settings.yml names no fan_out_cap.

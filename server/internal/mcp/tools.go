@@ -23,7 +23,7 @@ import (
 )
 
 // Contract is the tool-surface version returned by session_start.
-const Contract = 8
+const Contract = 9
 
 // sessionNote is returned by every session_start: the session is the agent's for as long as it works, and each task is recorded in it.
 const sessionNote = "This session is yours until you stop working. Keep session_id and pass it on every call; start each next task with session_start, which records it in this same session (pass session_id again if you have no runtime_session_id). session_end ends the task, never the session."
@@ -74,7 +74,7 @@ type sessionStartOut struct {
 	// SessionNote says what to do with session_id; it is the same sentence on every reply.
 	SessionNote string `json:"session_note"`
 	Contract    int    `json:"contract"`
-	Orient    orient `json:"orient"`
+	Orient      orient `json:"orient"`
 	// Recap is what the agent had read before the runtime compacted or cleared its context, once per compaction; absent otherwise.
 	Recap string `json:"recap,omitempty"`
 	// Store says where the answer came from when the project has moved its map to files; absent for a project that never moved.
@@ -169,10 +169,12 @@ type readOut struct {
 	Tier             string           `json:"tier"`
 	Tags             []string         `json:"tags"`
 	Anchors          []anchorOut      `json:"anchors"`
-	ReadWhen         string           `json:"read_when"`
-	Untrusted        untrusted        `json:"untrusted"`
-	Notice           string           `json:"notice,omitempty"`
-	Staged           string           `json:"staged,omitempty"`
+	// Document is where a plan, roadmap item or decision stands, with its steps and typed links; absent for an entry and a spec.
+	Document  *documentOut `json:"document,omitempty"`
+	ReadWhen  string       `json:"read_when"`
+	Untrusted untrusted    `json:"untrusted"`
+	Notice    string       `json:"notice,omitempty"`
+	Staged    string       `json:"staged,omitempty"`
 	// Store says where the answer came from when the project has moved its map to files; absent for a project that never moved.
 	Store string `json:"store,omitempty"`
 	// Base is the hash of the file as read, which a write of it passes back, where the map is .trail/ files and the whole file was read.
@@ -189,11 +191,14 @@ type lookIn struct {
 	Within    string `json:"within,omitempty" jsonschema:"limit a tag or kind query to this sign's subtree"`
 	Depth     int    `json:"depth,omitempty" jsonschema:"1 to 3; default 1"`
 	TaskType  string `json:"task_type,omitempty" jsonschema:"fold edges that hold nothing tagged with this task type"`
+	Path      string `json:"path,omitempty" jsonschema:"where the map is .trail/ files: a file or folder of the checkout; returns the plans, decisions, entries and spec sections that name it"`
 }
 
 func (l lookIn) Call() trail.Call {
 	target := l.SignID
 	switch {
+	case l.Path != "":
+		target = "path:" + safeTarget(l.Path)
 	case l.Tag != "" || l.Kind != "":
 		target = strings.TrimSpace("tag:" + l.Tag + " kind:" + l.Kind)
 	case target == "":
@@ -274,6 +279,40 @@ type writeOut struct {
 	Lines   int    `json:"lines"`
 }
 
+type planStepIn struct {
+	SessionID string `json:"session_id" jsonschema:"the id session_start returned"`
+	PlanID    string `json:"plan_id" jsonschema:"the plan, plan:<id> or the bare id"`
+	Step      string `json:"step" jsonschema:"the step's id: the slug of its text, as a read of the plan lists it"`
+	Done      *bool  `json:"done,omitempty" jsonschema:"true (the default) ticks the step, false clears the tick"`
+	Base      string `json:"base,omitempty" jsonschema:"the base a read of the plan at depth full returned, or the last plan_step answer; required, so a tick never lands on a plan that changed since you read it"`
+}
+
+// Call logs the step as plan:<id>#<step>, so the events of a step read by the id it has now.
+func (p planStepIn) Call() trail.Call {
+	ref := strings.TrimSpace(p.PlanID)
+	if !strings.Contains(ref, ":") {
+		ref = "plan:" + ref
+	}
+	return trail.Call{SessionID: p.SessionID, Target: safeTarget(ref + "#" + strings.TrimSpace(p.Step))}
+}
+
+type planStepOut struct {
+	PlanID string `json:"plan_id"`
+	Step   string `json:"step"`
+	// Done is the step's state now; Changed is false when it already was as asked.
+	Done    bool `json:"done"`
+	Changed bool `json:"changed"`
+	// Base is the plan file's hash now, for the next call.
+	Base       string `json:"base"`
+	StepsDone  int    `json:"steps_done"`
+	StepsTotal int    `json:"steps_total"`
+	// Next is the first step still open; absent when every step is done.
+	Next   string `json:"next,omitempty"`
+	Status string `json:"status"`
+	Store  string `json:"store,omitempty"`
+	Lines  int    `json:"lines"`
+}
+
 type writeSignIn struct {
 	SessionID    string   `json:"session_id" jsonschema:"the id session_start returned"`
 	ParentSignID string   `json:"parent_sign_id" jsonschema:"the sign the new sign hangs under"`
@@ -311,6 +350,9 @@ func (s searchIn) Call() trail.Call { return trail.Call{SessionID: s.SessionID, 
 // searchHit is a hit with its prerequisite chain, earliest first, each marked read or unread for this session. It wraps search.Hit because search cannot import entries.
 type searchHit struct {
 	search.Hit
+	// State says where a plan, roadmap item or decision stands ("live", "finished", "next #20"); Vouch that no owner confirmed a decision.
+	State    string      `json:"state,omitempty"`
+	Vouch    string      `json:"vouch,omitempty"`
 	Requires []prereqRef `json:"requires,omitempty"`
 	Staged   string      `json:"staged,omitempty"`
 }
@@ -376,8 +418,8 @@ type sessionEndOut struct {
 	Task     int    `json:"task"`
 	Session  string `json:"session"`
 	Reads    int    `json:"reads"`
-	Writes   int  `json:"writes"`
-	Confirms int  `json:"confirms"`
+	Writes   int    `json:"writes"`
+	Confirms int    `json:"confirms"`
 	// Store says where the answer came from when the project has moved its map to files; absent for a project that never moved.
 	Store string `json:"store,omitempty"`
 	Lines int    `json:"lines"`
@@ -580,6 +622,19 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 		out := confirmOut{EntryID: in.EntryID, Tier: res.Tier, ConfirmedBy: res.Confirmed}
 		out.Lines = countLines(out)
 		return nil, out, nil
+	}))
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "plan_step",
+		Description: "Tick (done false clears) one step of a plan under .trail/plans/, when its check passed. step is the id a read of the plan lists; base is required: the base that read or the last plan_step returned.",
+	}, trail.Record(reg, "plan_step", func(ctx context.Context, _ *sdk.CallToolRequest, in planStepIn, p *project.Project) (*sdk.CallToolResult, planStepOut, error) {
+		if view.From(ctx).Store != view.StoreFiles {
+			if err := writeGuard(ctx); err != nil {
+				return nil, planStepOut{}, err
+			}
+			return nil, planStepOut{}, &trail.Refusal{Rule: "unknown_entry", Fix: "plans are files under .trail/plans/ and this project keeps its map in the database, so it has none: trails export moves it to files"}
+		}
+		return planStepFiles(ctx, p, in)
 	}))
 
 	sdk.AddTool(srv, &sdk.Tool{
