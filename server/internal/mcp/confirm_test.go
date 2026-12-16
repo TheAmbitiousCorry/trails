@@ -242,18 +242,13 @@ func TestConfirmResolveGapSessionEnd(t *testing.T) {
 		t.Errorf("session_end = %v", end)
 	}
 	var endedBy, runtime string
-	st.DB.QueryRow(`SELECT ended_by, runtime_session_id FROM sessions WHERE id = ?`, a.sid).Scan(&endedBy, &runtime)
-	if endedBy != "agent" || runtime != "runtime-42" {
-		t.Errorf("session row: ended_by %q runtime_session_id %q", endedBy, runtime)
+	var sessionEnded sql.NullString
+	st.DB.QueryRow(`SELECT t.ended_by, s.runtime_session_id, s.ended_at FROM tasks t JOIN sessions s ON s.id = t.session_id WHERE s.id = ?`, a.sid).Scan(&endedBy, &runtime, &sessionEnded)
+	if endedBy != "agent" || runtime != "runtime-42" || sessionEnded.Valid || end["task"] != float64(1) {
+		t.Errorf("task ended_by %q, runtime_session_id %q, session ended %v: want the task ended by the agent and the session open", endedBy, runtime, sessionEnded)
 	}
-
-	// A session that ended is opened again by the next call, whatever the tool.
-	a.ok("look", map[string]any{"sign_id": "root"})
-	var ended sql.NullString
-	var reopens int
-	st.DB.QueryRow(`SELECT ended_at, reopens FROM sessions WHERE id = ?`, a.sid).Scan(&ended, &reopens)
-	if ended.Valid || reopens != 1 {
-		t.Errorf("after a call: ended_at %v, reopens %d, want open and 1", ended, reopens)
+	if note, _ := end["session"].(string); !strings.Contains(note, "open") {
+		t.Errorf("session_end does not say the session stays open: %v", end)
 	}
 }
 

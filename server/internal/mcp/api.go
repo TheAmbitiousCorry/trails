@@ -477,36 +477,23 @@ type editRef struct {
 	Path string `json:"path"`
 }
 
+// stopCheck answers the runtime's stop hook for the session's current task. The task is open while session_end has not closed it, or while it holds gaps or edited entries that nobody settled; the hook may hold a turn at most twice, and the third call closes the task as forced: its gaps stay in the queue and the next task does not inherit them. The session is never closed here.
 func stopCheck(ctx context.Context, st *project.Project, sid string, in map[string]any) (any, error) {
+	cur, err := trail.CurrentTask(ctx, st.DB(), sid)
+	if err != nil {
+		return nil, err
+	}
 	var blocks int
 	var task string
-	err := st.DB().QueryRowContext(ctx, `UPDATE sessions SET blocks = blocks + 1 WHERE id = ? RETURNING blocks, task`, sid).Scan(&blocks, &task)
-	if err != nil {
-		return nil, err
-	}
-	if blocks >= forceAfter {
-		if _, err := st.DB().ExecContext(ctx, `UPDATE sessions SET ended_at = ?, ended_by = 'forced' WHERE id = ? AND ended_at IS NULL`, store.Now(), sid); err != nil {
-			return nil, err
-		}
-		return stopReply{SessionID: sid, Task: task, Blocks: blocks, Forced: true, Gaps: []gapRef{}, Edits: []editRef{}}, nil
-	}
-	rows, err := st.DB().QueryContext(ctx, `SELECT id, COALESCE(query, paths_json, '') FROM gaps WHERE session_id = ? AND state = 'open' ORDER BY id`, sid)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	gaps := []gapRef{}
-	for rows.Next() {
-		var g gapRef
-		if err := rows.Scan(&g.ID, &g.Query); err != nil {
-			return nil, err
-		}
-		gaps = append(gaps, g)
-	}
-	if err := rows.Err(); err != nil {
+	var ended sql.NullString
+	if err := st.DB().QueryRowContext(ctx, `SELECT blocks, task, ended_at FROM tasks WHERE id = ?`, cur).Scan(&blocks, &task, &ended); err != nil {
 		return nil, err
 	}
 	scope, err := coverScope(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	found, err := trail.OpenGaps(ctx, st.DB(), sid)
 	if err != nil {
 		return nil, err
 	}
@@ -514,9 +501,27 @@ func stopCheck(ctx context.Context, st *project.Project, sid string, in map[stri
 	if err != nil {
 		return nil, err
 	}
-	edits := []editRef{}
+	gaps, edits := []gapRef{}, []editRef{}
+	for _, g := range found {
+		gaps = append(gaps, gapRef{g.ID, g.Query})
+	}
 	for _, e := range pending {
 		edits = append(edits, editRef{e.ID, e.Path})
+	}
+	if ended.Valid && len(gaps) == 0 && len(edits) == 0 {
+		return stopReply{SessionID: sid, Task: task, Blocks: blocks, Gaps: gaps, Edits: edits}, nil
+	}
+	if blocks >= forceAfter {
+		return stopReply{SessionID: sid, Task: task, Blocks: blocks, Forced: true, Gaps: []gapRef{}, Edits: []editRef{}}, nil
+	}
+	if err := st.DB().QueryRowContext(ctx, `UPDATE tasks SET blocks = blocks + 1 WHERE id = ? RETURNING blocks`, cur).Scan(&blocks); err != nil {
+		return nil, err
+	}
+	if blocks >= forceAfter {
+		if _, err := trail.CloseTask(ctx, st.DB(), sid, "forced"); err != nil {
+			return nil, err
+		}
+		return stopReply{SessionID: sid, Task: task, Blocks: blocks, Forced: true, Gaps: []gapRef{}, Edits: []editRef{}}, nil
 	}
 	return stopReply{Open: true, SessionID: sid, Task: task, Blocks: blocks, Gaps: gaps, Edits: edits}, nil
 }

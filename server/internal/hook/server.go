@@ -456,11 +456,11 @@ func stop(stdin []byte, env Env) string {
 	var reason string
 	switch {
 	case edits != "" && n > 0:
-		reason = "Trails session " + r.SessionID + " (" + r.Task + ") still open with " + strconv.Itoa(n) + " gaps: call session_end, resolve each gap with resolve_gap, then stop. Trails: entries anchored to files you edited, not yet updated or confirmed: " + edits
+		reason = "Trails task (" + r.Task + ") of session " + r.SessionID + " is still open with " + strconv.Itoa(n) + " gaps: resolve each gap with resolve_gap, then call session_end to end the task (the session stays open), then stop. Trails: entries anchored to files you edited, not yet updated or confirmed: " + edits
 	case edits != "":
-		reason = "Trails: entries anchored to files you edited, not yet updated or confirmed for session " + r.SessionID + ": " + edits
+		reason = "Trails: entries anchored to files you edited, not yet updated or confirmed for this task of session " + r.SessionID + ": " + edits
 	default:
-		reason = "Trails session " + r.SessionID + " (" + r.Task + ") still open with " + strconv.Itoa(n) + " gaps: call session_end, resolve each gap with resolve_gap, then stop"
+		reason = "Trails task (" + r.Task + ") of session " + r.SessionID + " is still open with " + strconv.Itoa(n) + " gaps: resolve each gap with resolve_gap, then call session_end to end the task (the session stays open), then stop"
 	}
 	switch env.getenv("TRAILS_BLOCK_FORMAT") {
 	case "deny":

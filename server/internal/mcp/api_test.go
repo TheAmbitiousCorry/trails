@@ -1,6 +1,7 @@
 package mcp_test
 
 import (
+	"database/sql"
 	"bytes"
 	"encoding/json"
 	"net/http"
@@ -115,9 +116,11 @@ func TestStopCheckBlocksThenForces(t *testing.T) {
 		t.Fatalf("third call: %v", got)
 	}
 	var endedBy string
-	st.DB.QueryRow(`SELECT ended_by FROM sessions WHERE id = ?`, a.sid).Scan(&endedBy)
-	if endedBy != "forced" {
-		t.Errorf("ended_by = %q", endedBy)
+	var sessionEnded sql.NullString
+	st.DB.QueryRow(`SELECT ended_by FROM tasks WHERE session_id = ?`, a.sid).Scan(&endedBy)
+	st.DB.QueryRow(`SELECT ended_at FROM sessions WHERE id = ?`, a.sid).Scan(&sessionEnded)
+	if endedBy != "forced" || sessionEnded.Valid {
+		t.Errorf("task ended_by = %q, session ended = %v: want the task forced and the session open", endedBy, sessionEnded)
 	}
 	if got := postAPI(t, addr, "/api/stop-check", map[string]any{"runtime_session_id": "rt-2"}); got["open"] != false {
 		t.Errorf("after forced: %v", got)

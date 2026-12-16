@@ -455,7 +455,7 @@ func TestGraphSessionRoute(t *testing.T) {
 	f := seed(t)
 	_, m := f.get("/api/graph?session=" + f.session)
 	sess := m["session"].(map[string]any)
-	if sess["id"] != f.session || sess["task"] != "write the invoice report" || sess["ended_by"] == "" {
+	if sess["id"] != f.session || sess["task"] != "write the invoice report" {
 		t.Errorf("session = %v", sess)
 	}
 	var read, query bool

@@ -69,20 +69,28 @@ func ResolveGap(ctx context.Context, db *sql.DB, sessionID string, r Resolution)
 		if err != nil {
 			return err
 		}
+		cur, err := CurrentTask(ctx, db, sessionID)
+		if err != nil {
+			return err
+		}
 		var n int
-		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gaps WHERE session_id = ? AND resolution = 'dismiss'`, sessionID).Scan(&n); err != nil {
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gaps WHERE resolved_by = ? AND resolution = 'dismiss' AND resolved_task_id = ?`, sessionID, cur).Scan(&n); err != nil {
 			return err
 		}
 		if float64(n) >= limit {
-			return &Refusal{Rule: "dismiss_cap", Fix: "this session has used its dismissals; fill or merge the gap, or leave it open for a human"}
+			return &Refusal{Rule: "dismiss_cap", Fix: "this task has used its dismissals; fill or merge the gap, or leave it open for a human"}
 		}
 		target = ""
 	default:
 		return &Refusal{Rule: "action", Fix: "action is fill, merge or dismiss"}
 	}
 
-	_, err = db.ExecContext(ctx, `UPDATE gaps SET state = 'resolved', resolution = ?, target_id = NULLIF(?,''), reason = NULLIF(?,''), resolved_at = ?, resolved_by = ? WHERE id = ?`,
-		r.Action, target, reason, store.Now(), sessionID, r.GapID)
+	cur, err := CurrentTask(ctx, db, sessionID)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `UPDATE gaps SET state = 'resolved', resolution = ?, target_id = NULLIF(?,''), reason = NULLIF(?,''), resolved_at = ?, resolved_by = ?, resolved_task_id = ? WHERE id = ?`,
+		r.Action, target, reason, store.Now(), sessionID, cur, r.GapID)
 	return err
 }
 
@@ -106,11 +114,15 @@ func checkForeign(ctx context.Context, db *sql.DB, sessionID, target, query stri
 	if err != nil {
 		return err
 	}
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gaps WHERE resolved_by = ? AND session_id != ?`, sessionID, sessionID).Scan(&n); err != nil {
+	cur, err := CurrentTask(ctx, db, sessionID)
+	if err != nil {
+		return err
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gaps WHERE resolved_by = ? AND session_id != ? AND resolved_task_id = ?`, sessionID, sessionID, cur).Scan(&n); err != nil {
 		return err
 	}
 	if float64(n) >= limit {
-		return &Refusal{Rule: "gap_close_cap", Fix: "this session has closed as many of other sessions' gaps as it may; leave the rest for the next session"}
+		return &Refusal{Rule: "gap_close_cap", Fix: "this task has closed as many of other sessions' gaps as it may; leave the rest for the next session"}
 	}
 	return nil
 }

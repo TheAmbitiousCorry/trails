@@ -369,8 +369,11 @@ type sessionEndIn struct {
 func (s sessionEndIn) Call() trail.Call { return trail.Call{SessionID: s.SessionID} }
 
 type sessionEndOut struct {
-	Closed   bool `json:"closed"`
-	Reads    int  `json:"reads"`
+	// Closed is true when the task was closed; the session stays open and Session says so.
+	Closed   bool   `json:"closed"`
+	Task     int    `json:"task"`
+	Session  string `json:"session"`
+	Reads    int    `json:"reads"`
 	Writes   int  `json:"writes"`
 	Confirms int  `json:"confirms"`
 	// Store says where the answer came from when the project has moved its map to files; absent for a project that never moved.
@@ -382,7 +385,7 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 	sdk.AddTool(srv, &sdk.Tool{
 		Name: "session_start",
 		Description: "Call this first, before reading project files, with project: the id in the repo's .trail/id (omit when the server holds one project, or when you pass the runtime_session_id the session-start hook printed, which the hook registered). Returns session_id, which every later call must carry, task (its number) and " +
-			"contract and orient: the root sign with its edge and entry counts, the defined tags and a how-to-walk block. You have one session for as long as you work; call this again at the start of each new task and it is recorded in the same session (pass your runtime_session_id, or with none the session_id of your last call).",
+			"contract and orient: the root sign with its edge and entry counts, the defined tags and a how-to-walk block. You have one session for as long as you work; call this again for each new task, with the same runtime_session_id or, with none, your session_id.",
 	}, trail.Record(reg, "session_start", func(ctx context.Context, _ *sdk.CallToolRequest, in sessionStartIn, p *project.Project) (*sdk.CallToolResult, sessionStartOut, error) {
 		id := trail.SessionID(ctx)
 		task, err := trail.StartTask(ctx, p.DB(), id, "agent", in.Task, in.TaskType, in.RuntimeSessionID, false)
@@ -612,8 +615,8 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 
 	sdk.AddTool(srv, &sdk.Tool{
 		Name: "session_end",
-		Description: "End the session when the task is done. Refuses while the session has open gaps or entries anchored to files you edited and lists them; resolve each gap with resolve_gap, write or confirm each entry, then call again. " +
-			"Returns closed and the counts of reads, writes and confirms.",
+		Description: "End the current task when it is done; the session stays open. Refuses while the task has open gaps or entries anchored to files you edited and lists them; resolve each gap with resolve_gap, write or confirm each entry, then call again. " +
+			"Returns closed (the task), its number and the counts.",
 	}, trail.Record(reg, "session_end", func(ctx context.Context, _ *sdk.CallToolRequest, in sessionEndIn, p *project.Project) (*sdk.CallToolResult, sessionEndOut, error) {
 		scope, err := coverScope(ctx, p)
 		if err != nil {
@@ -621,15 +624,15 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 		}
 		var c trail.EndCounts
 		if view.From(ctx).Writable() {
-			c, err = trail.EndSession(ctx, p.DB(), scope, in.SessionID)
+			c, err = trail.EndTask(ctx, p.DB(), scope, in.SessionID)
 		} else {
 			// Open gaps and edited entries are settled by writes, which this checkout refuses; holding the session open for them would only strand it.
-			c, err = trail.CloseSession(ctx, p.DB(), in.SessionID)
+			c, err = trail.CloseTask(ctx, p.DB(), in.SessionID, "agent")
 		}
 		if err != nil {
 			return nil, sessionEndOut{}, err
 		}
-		out := sessionEndOut{Closed: true, Reads: c.Reads, Writes: c.Writes, Confirms: c.Confirms, Store: storeNote(ctx, p, false)}
+		out := sessionEndOut{Closed: true, Task: c.Task, Session: "open: start your next task with session_start", Reads: c.Reads, Writes: c.Writes, Confirms: c.Confirms, Store: storeNote(ctx, p, false)}
 		out.Lines = countLines(out)
 		return nil, out, nil
 	}))

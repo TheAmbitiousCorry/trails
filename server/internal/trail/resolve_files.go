@@ -54,12 +54,16 @@ func ResolveGapFiles(ctx context.Context, db *sql.DB, sessionID string, r Resolu
 		if err != nil {
 			return err
 		}
+		cur, err := CurrentTask(ctx, db, sessionID)
+		if err != nil {
+			return err
+		}
 		var n int
-		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gaps WHERE resolved_by = ? AND session_id != ?`, sessionID, sessionID).Scan(&n); err != nil {
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gaps WHERE resolved_by = ? AND session_id != ? AND resolved_task_id = ?`, sessionID, sessionID, cur).Scan(&n); err != nil {
 			return err
 		}
 		if float64(n) >= limit {
-			return &Refusal{Rule: "gap_close_cap", Fix: "this session has closed as many of other sessions' gaps as it may; leave the rest for the next session"}
+			return &Refusal{Rule: "gap_close_cap", Fix: "this task has closed as many of other sessions' gaps as it may; leave the rest for the next session"}
 		}
 	}
 	if r.Action == "fill" {
@@ -73,7 +77,11 @@ func ResolveGapFiles(ctx context.Context, db *sql.DB, sessionID string, r Resolu
 	} else if err := f.AddAlias(ctx, target, query.String); err != nil {
 		return err
 	}
-	_, err = db.ExecContext(ctx, `UPDATE gaps SET state = 'resolved', resolution = ?, target_id = NULLIF(?,''), reason = NULL, resolved_at = ?, resolved_by = ? WHERE id = ?`,
-		r.Action, target, store.Now(), sessionID, r.GapID)
+	cur, err := CurrentTask(ctx, db, sessionID)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `UPDATE gaps SET state = 'resolved', resolution = ?, target_id = NULLIF(?,''), reason = NULL, resolved_at = ?, resolved_by = ?, resolved_task_id = ? WHERE id = ?`,
+		r.Action, target, store.Now(), sessionID, cur, r.GapID)
 	return err
 }

@@ -118,3 +118,77 @@ func TestTwentyConcurrentSessionStartsMakeOneSession(t *testing.T) {
 		t.Errorf("%d tasks, want 1: the same words are one task", n)
 	}
 }
+
+func missingGaps(t *testing.T, st *store.Store, a *agent, queries ...string) []int64 {
+	t.Helper()
+	var ids []int64
+	for _, q := range queries {
+		a.ok("search", map[string]any{"query": q})
+		var id int64
+		if err := st.DB.QueryRow(`SELECT MAX(id) FROM gaps WHERE session_id = ?`, a.sid).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// session_end closes the task, never the session; a task started before the last one passed its check inherits what is open.
+func TestSessionEndClosesTheTaskAndAnUncheckedTaskIsInherited(t *testing.T) {
+	st, addr := startServer(t)
+	a := newAgent(t, addr, "rt-tasks")
+	gaps := missingGaps(t, st, a, "quokka migration paths")
+	a.refused("session_end", map[string]any{}, "gaps_open")
+	// the agent starts its next task without settling the first: the check still sees the gap
+	a.ok("session_start", map[string]any{"task": "second task", "runtime_session_id": "rt-tasks"})
+	a.refused("session_end", map[string]any{}, "gaps_open")
+	a.ok("resolve_gap", map[string]any{"gap_id": gaps[0], "action": "dismiss", "reason": "not needed"})
+	end := a.ok("session_end", map[string]any{})
+	if end["closed"] != true || end["task"] != float64(2) {
+		t.Fatalf("session_end = %v, want task 2 closed", end)
+	}
+	if n := countRows(t, st, `SELECT COUNT(*) FROM sessions WHERE id = ? AND ended_at IS NULL`, a.sid); n != 1 {
+		t.Error("session_end closed the session")
+	}
+	// a third task starts clean
+	a.ok("session_start", map[string]any{"task": "third task", "runtime_session_id": "rt-tasks"})
+	a.ok("session_end", map[string]any{})
+}
+
+// The stop hook holds a turn twice, then closes the task as forced; its gaps stay in the queue and the next task does not inherit them.
+func TestAForcedTaskLeavesItsGapsToTheQueueAndNobodyInheritsThem(t *testing.T) {
+	st, addr := startServer(t)
+	a := newAgent(t, addr, "rt-forced")
+	gaps := missingGaps(t, st, a, "wombat census forms")
+	for want := 1; want <= 2; want++ {
+		got := postAPI(t, addr, "/api/stop-check", map[string]any{"runtime_session_id": "rt-forced"})
+		if got["open"] != true || got["blocks"] != float64(want) {
+			t.Fatalf("stop-check %d = %v", want, got)
+		}
+	}
+	if got := postAPI(t, addr, "/api/stop-check", map[string]any{"runtime_session_id": "rt-forced"}); got["forced"] != true || got["open"] != false {
+		t.Fatalf("third stop-check = %v, want forced", got)
+	}
+	a.ok("session_start", map[string]any{"task": "after the force", "runtime_session_id": "rt-forced"})
+	a.ok("session_end", map[string]any{})
+	var state string
+	st.DB.QueryRow(`SELECT state FROM gaps WHERE id = ?`, gaps[0]).Scan(&state)
+	if state != "open" {
+		t.Errorf("the forced task's gap is %q, want open in the queue", state)
+	}
+}
+
+// dismiss_cap and gap_close_cap count per task: a new task has its dismissals back.
+func TestDismissCapCountsPerTask(t *testing.T) {
+	st, addr := startServer(t)
+	a := newAgent(t, addr, "rt-caps")
+	first := missingGaps(t, st, a, "alpaca shearing rota", "pangolin tracking logs", "tapir habitat survey", "numbat feeding times")
+	for _, g := range first[:3] {
+		a.ok("resolve_gap", map[string]any{"gap_id": g, "action": "dismiss", "reason": "no use"})
+	}
+	a.refused("resolve_gap", map[string]any{"gap_id": first[3], "action": "dismiss", "reason": "no use"}, "dismiss_cap")
+	// ending the task and starting the next gives the dismissals back
+	a.refused("session_end", map[string]any{}, "gaps_open")
+	a.ok("session_start", map[string]any{"task": "second task", "runtime_session_id": "rt-caps"})
+	a.ok("resolve_gap", map[string]any{"gap_id": first[3], "action": "dismiss", "reason": "no use"})
+}

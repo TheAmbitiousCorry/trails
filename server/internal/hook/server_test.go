@@ -201,22 +201,22 @@ func TestStopBlocksWhileTheSessionIsOpenInEachRuntimesForm(t *testing.T) {
 	f.reply["stop-check"] = `{"open":true,"session_id":"S1","task":"hook test","gaps":[],"edits":[]}`
 	in := map[string]any{"session_id": "rt"}
 	out := run(t, "stop", srvEnv(root, f, nil), in)
-	if out != `{"decision":"block","reason":"Trails session S1 (hook test) still open with 0 gaps: call session_end, resolve each gap with resolve_gap, then stop"}` {
+	if out != `{"decision":"block","reason":"Trails task (hook test) of session S1 is still open with 0 gaps: resolve each gap with resolve_gap, then call session_end to end the task (the session stays open), then stop"}` {
 		t.Errorf("block: %s", out)
 	}
-	if out := run(t, "stop", srvEnv(root, f, map[string]string{"TRAILS_BLOCK_FORMAT": "deny"}), in); !strings.HasPrefix(out, `{"decision":"deny","reason":"Trails session S1`) {
+	if out := run(t, "stop", srvEnv(root, f, map[string]string{"TRAILS_BLOCK_FORMAT": "deny"}), in); !strings.HasPrefix(out, `{"decision":"deny","reason":"Trails task (hook test) of session S1`) {
 		t.Errorf("deny: %s", out)
 	}
-	if out := run(t, "stop", srvEnv(root, f, map[string]string{"TRAILS_BLOCK_FORMAT": "cursor"}), in); !strings.HasPrefix(out, `{"followup_message":"Trails session S1`) {
+	if out := run(t, "stop", srvEnv(root, f, map[string]string{"TRAILS_BLOCK_FORMAT": "cursor"}), in); !strings.HasPrefix(out, `{"followup_message":"Trails task (hook test) of session S1`) {
 		t.Errorf("cursor: %s", out)
 	}
 	f.reply["stop-check"] = `{"open":true,"session_id":"S1","task":"t","gaps":[{"id":"g"}],"edits":[{"id":"e1","path":"src/a.go"}]}`
 	out = run(t, "stop", srvEnv(root, f, nil), in)
-	if !strings.Contains(out, "still open with 1 gaps: call session_end, resolve each gap with resolve_gap, then stop. Trails: entries anchored to files you edited, not yet updated or confirmed: e1 (src/a.go)") {
+	if !strings.Contains(out, "is still open with 1 gaps: resolve each gap with resolve_gap, then call session_end to end the task (the session stays open), then stop. Trails: entries anchored to files you edited, not yet updated or confirmed: e1 (src/a.go)") {
 		t.Errorf("gaps and edits: %s", out)
 	}
 	f.reply["stop-check"] = `{"open":true,"session_id":"S1","task":"t","gaps":[],"edits":[{"id":"e1","path":"src/a.go"}]}`
-	if out := run(t, "stop", srvEnv(root, f, nil), in); !strings.Contains(out, "Trails: entries anchored to files you edited, not yet updated or confirmed for session S1: e1 (src/a.go)") {
+	if out := run(t, "stop", srvEnv(root, f, nil), in); !strings.Contains(out, "Trails: entries anchored to files you edited, not yet updated or confirmed for this task of session S1: e1 (src/a.go)") {
 		t.Errorf("edits only: %s", out)
 	}
 	f.reply["stop-check"] = `{"open":false}`
