@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -315,5 +316,53 @@ func TestTrailsHomeMovesTheServerFileLookup(t *testing.T) {
 	}
 	if trailsHome() != scratch {
 		t.Fatalf("trailsHome %q", trailsHome())
+	}
+}
+
+// An address that comes only from TRAILS_PORT or TRAILS_ADDR belongs to whatever server the shell was set up for, which may hold another home than TRAILS_HOME names. Register writes to a server, so with a home that is not ~/.trail it posts only when that home's own server file names the address; --addr says the caller means it.
+func TestRegisterRefusesAnAddressThatIsNotTheNamedHomesServer(t *testing.T) {
+	var posts int
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/projects", func(w http.ResponseWriter, r *http.Request) {
+		posts++
+		w.Write([]byte(`{"id":"abc","title":"Demo"}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	_, port, _ := strings.Cut(addr, ":")
+	home := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TRAILS_HOME", home)
+	t.Setenv("TRAILS_PORT", port)
+
+	repo := t.TempDir()
+	var out, errb bytes.Buffer
+	if code := runRegister([]string{"--repo", repo}, &out, &errb); code != 1 || posts != 0 {
+		t.Fatalf("code %d, posts %d, err %q", code, posts, errb.String())
+	}
+	if !strings.Contains(errb.String(), "TRAILS_PORT") || !strings.Contains(errb.String(), home) || !strings.Contains(errb.String(), "--addr") {
+		t.Fatalf("the refusal does not say what to do: %q", errb.String())
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".trail", "id")); !os.IsNotExist(err) {
+		t.Fatal("a refused register left an id file")
+	}
+
+	// the home's own server file names the address and a live pid: the address is that home's server
+	os.WriteFile(filepath.Join(home, "server"), []byte(addr+" "+strconv.Itoa(os.Getpid())+"\n"), 0o600)
+	out.Reset()
+	errb.Reset()
+	if code := runRegister([]string{"--repo", repo}, &out, &errb); code != 0 || posts != 1 {
+		t.Fatalf("with the server file: code %d, posts %d, err %q", code, posts, errb.String())
+	}
+
+	// an explicit --addr is the caller's word, and so is a home that is the default one
+	os.Remove(filepath.Join(home, "server"))
+	if code := runRegister([]string{"--repo", t.TempDir(), "--addr", addr}, &out, &errb); code != 0 || posts != 2 {
+		t.Fatalf("--addr: code %d, posts %d", code, posts)
+	}
+	t.Setenv("TRAILS_HOME", "")
+	if code := runRegister([]string{"--repo", t.TempDir()}, &out, &errb); code != 0 || posts != 3 {
+		t.Fatalf("default home: code %d, posts %d", code, posts)
 	}
 }

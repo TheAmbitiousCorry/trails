@@ -34,6 +34,21 @@ func envAddr() string {
 	return ""
 }
 
+// foreignAddr explains why addr, taken from TRAILS_PORT or TRAILS_ADDR and not from --addr, is not the server of the home TRAILS_HOME names: that home's own server file does not name it. "" when it may be used. The default home ~/.trail is never checked, since a shell set up for the machine's server names that one.
+func foreignAddr(addr string, given bool) string {
+	home := os.Getenv("TRAILS_HOME")
+	if given || home == "" || envAddr() != addr {
+		return ""
+	}
+	if def, err := os.UserHomeDir(); err == nil && filepath.Clean(home) == filepath.Join(def, ".trail") {
+		return ""
+	}
+	if got, _, ok := readServerFile(home); ok && got == addr {
+		return ""
+	}
+	return fmt.Sprintf("%s comes from TRAILS_PORT or TRAILS_ADDR, and the server of TRAILS_HOME=%s does not run there (its server file does not name it), so it is another home's server: start one for this home, or pass --addr %s to say you mean it", addr, home, addr)
+}
+
 // defaultAddr is the server address when --addr is not given: the environment, else the addr in <home>/server while its pid is alive, else fallbackAddr.
 func defaultAddr() string {
 	if a := envAddr(); a != "" {
@@ -305,6 +320,11 @@ func runRegister(args []string, stdout, stderr io.Writer) int {
 	abs, err := filepath.Abs(*repo)
 	if err != nil {
 		return fail(stderr, err)
+	}
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "addr" })
+	if msg := foreignAddr(*addr, given); msg != "" {
+		return fail(stderr, errors.New(msg))
 	}
 	if _, err := store.EnsureID(abs); err != nil {
 		return fail(stderr, err)
