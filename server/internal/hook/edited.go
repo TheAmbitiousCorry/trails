@@ -53,7 +53,7 @@ func filesEdited(h hookIn, env Env, path string, st index.Settings) string {
 		first := strings.TrimLeft(strings.TrimSpace(strings.SplitN(c.text, "\n", 2)[0]), "# ")
 		lines = append(lines, fmt.Sprintf("%s (%s)", c.ref, first))
 		firstRef = append(firstRef, c.ref)
-		if !strings.Contains(c.ref, "#") && !strings.HasSuffix(c.ref, ".md") {
+		if c.entry && len(fix) == 0 {
 			fix = append(fix, "write(entry_id: "+c.ref+")")
 		}
 	}
@@ -62,7 +62,7 @@ func filesEdited(h hookIn, env Env, path string, st index.Settings) string {
 	}
 	note := "Trails: written rules name " + rel + ", which you edited: " + strings.Join(lines, "; ") + ". Print one with `trails read " + doc.ShellQuote(firstRef[0]) + "`. If your edit means one no longer matches the file, fix it in this turn:"
 	if len(fix) > 0 {
-		note += " update an entry with " + strings.Join(fix, " or ") + " through the MCP;"
+		note += " update an entry with " + fix[0] + " (its own id) through the MCP;"
 	}
 	note += " change a section of a plain file by editing that file."
 	return env.context("PostToolUse", note)
