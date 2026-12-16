@@ -39,6 +39,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/.trail/hooks/trails-hook-guard.sh\"",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUse": [

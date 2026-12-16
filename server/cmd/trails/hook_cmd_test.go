@@ -97,3 +97,19 @@ func TestHookGateOffAndTheGateEnvironment(t *testing.T) {
 		t.Fatalf("gate on: %d %q", code, out)
 	}
 }
+
+func TestHookGuardRefusesAWriteToTheTrustFilesAndKeepsNoState(t *testing.T) {
+	root, home := hookRepo(t)
+	os.WriteFile(filepath.Join(root, ".trail/settings.yml"), []byte("store: files\n"), 0o644)
+	t.Setenv("TRAILS_GATE", "off")
+	in := `{"session_id":"s","agent_id":"ag","cwd":"` + root + `","tool_name":"Bash","tool_input":{"command":"echo x >> .trail/exports.jsonl"}}`
+	for i := 0; i < 2; i++ {
+		code, out, errs := runHookCmd(t, in, "guard")
+		if code != 0 || errs != "" || !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "trails export") {
+			t.Fatalf("time %d: code %d out %q err %q", i, code, out, errs)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, "hookcmd0001")); err == nil {
+		t.Fatal("the guard wrote state")
+	}
+}

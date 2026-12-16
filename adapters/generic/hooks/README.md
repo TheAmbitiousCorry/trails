@@ -23,3 +23,9 @@ Environment, set in the hook command:
 | `TRAILS_CONTEXT_FORMAT` | `plain` | `plain` prints text, `hook-json` prints `hookSpecificOutput.additionalContext`, `cursor` prints `additional_context`. |
 | `TRAILS_EVENT` | per script | `hookEventName` in the `hook-json` form, for runtimes that name the event differently (Gemini CLI `AfterTool`). |
 | `TRAILS_BLOCK_FORMAT` | `block` | `block` prints `{"decision":"block"}`, `deny` prints `{"decision":"deny"}`, `cursor` prints `followup_message`. |
+
+## Hooks that read the files
+
+Four stubs, `trails-hook-subagent-start.sh`, `trails-hook-pre-read.sh`, `trails-hook-bash-read.sh` and `trails-hook-guard.sh`, run `trails hook <event>`, which answers from the checkout's files with no server, `curl` or `jq`. A missing, old or failing `trails` prints nothing and exits 0.
+
+`trails-hook-guard.sh` refuses an edit, write or shell command that changes `.trail/confirm/` or `.trail/exports.jsonl`, in a checkout on files (or one that already has either), with the reason `confirm(entry_id) through the MCP` or `trails export`. `TRAILS_GATE=off` does not lift it. It reads the command text and is a net with holes: a script run by name (`bash forge.sh`), what git does on a branch switch or merge, a folder above `.trail` (`rm -rf .`), a path built at run time (`read p; echo x >> $p`), a link the same command makes, a tool other than Edit, Write, MultiEdit, NotebookEdit and Bash. The full list and what it refuses are in [adapters](../../../docs/context/core/adapters.md#the-guard).

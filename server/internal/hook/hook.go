@@ -43,9 +43,9 @@ func (in input) str(key string) string {
 // Run handles one hook event (subagent-start, pre-read or bash-read) with the JSON Claude Code sent on stdin. It returns the JSON to print, empty to print nothing. An error means the hook could not read its input or does not know the event; the caller prints nothing and lets the call through.
 func Run(event string, stdin []byte, env Env) (string, error) {
 	switch event {
-	case "subagent-start", "pre-read", "bash-read":
+	case "subagent-start", "pre-read", "bash-read", "guard":
 	default:
-		return "", fmt.Errorf("unknown hook event %q: want subagent-start, pre-read or bash-read", event)
+		return "", fmt.Errorf("unknown hook event %q: want subagent-start, pre-read, bash-read or guard", event)
 	}
 	var in input
 	if err := json.Unmarshal(stdin, &in); err != nil {
@@ -56,6 +56,9 @@ func Run(event string, stdin []byte, env Env) (string, error) {
 		return "", nil
 	}
 	st, _ := index.LoadSettings(root)
+	if event == "guard" { // not the read gate: TRAILS_GATE=off does not reach it
+		return runGuard(in, env, root, st.Store), nil
+	}
 	if event == "subagent-start" {
 		var folders []string
 		for _, d := range st.Docs {

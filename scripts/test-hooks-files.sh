@@ -67,7 +67,7 @@ printf '#!/bin/sh\nexit 2\n' > "$tmp/bad/trails"
 printf '#!/bin/sh\necho %s\nexit 2\n' "'{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"x\"}}'" > "$tmp/bad/trails-prints"
 chmod +x "$tmp/bad/trails" "$tmp/bad/trails-prints"
 for bin in "$tmp/bad/trails" "$tmp/bad/trails-prints" "$tmp/nonexistent"; do
-  for stub in subagent-start pre-read bash-read; do
+  for stub in subagent-start pre-read bash-read guard; do
     set +e
     out=$(payload_read ag-9 "$repo/src/a.go" | TRAILS_BIN=$bin "$hooks/trails-hook-$stub.sh")
     code=$?
@@ -76,6 +76,33 @@ for bin in "$tmp/bad/trails" "$tmp/bad/trails-prints" "$tmp/nonexistent"; do
     expect_empty "$stub with $bin" "$out"
   done
 done
+
+# Guard: in a checkout on files, an edit, a write or a shell command that changes .trail/confirm/ or .trail/exports.jsonl is refused every time, with the two ways out; reading, git add and commit pass; a repo that never moved passes everything.
+grepo=$tmp/grepo
+mkdir -p "$grepo/.trail/confirm/entry" "$grepo/src"
+echo guardfiles01 > "$grepo/.trail/id"
+printf 'format: 1\nstore: files\n' > "$grepo/.trail/settings.yml"
+echo '{}' > "$grepo/.trail/confirm/entry/a.jsonl"; echo '{}' > "$grepo/.trail/exports.jsonl"
+payload_gbash() { jq -cn --arg c "$1" --arg d "$grepo" '{session_id: "s1", agent_id: "g1", cwd: $d, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}}'; }
+payload_gedit() { jq -cn --arg t "$1" --arg f "$2" --arg d "$grepo" '{session_id: "s1", agent_id: "g1", cwd: $d, hook_event_name: "PreToolUse", tool_name: $t, tool_input: {file_path: $f}}'; }
+for cmd in 'echo x >> .trail/exports.jsonl' 'cd .trail/confirm/entry && echo x > a.jsonl' 'sed -i s/a/b/ .trail/exports.jsonl' 'git checkout -- .trail/exports.jsonl' 'rm -rf .trail/confirm'; do
+  for again in 1 2; do
+    out=$(CLAUDE_PROJECT_DIR=$grepo payload_gbash "$cmd" | CLAUDE_PROJECT_DIR=$grepo "$hooks/trails-hook-guard.sh")
+    expect "guard refuses ($again): $cmd" '.hookSpecificOutput.permissionDecision == "deny" and (.hookSpecificOutput.permissionDecisionReason | startswith("Bash command refused because") and contains("confirm(entry_id) through the MCP") and contains("trails export"))' "$out"
+  done
+done
+for t in Edit Write; do
+  out=$(CLAUDE_PROJECT_DIR=$grepo payload_gedit $t "$grepo/.trail/confirm/entry/new.jsonl" | CLAUDE_PROJECT_DIR=$grepo "$hooks/trails-hook-guard.sh")
+  expect "guard $t" '.hookSpecificOutput.permissionDecision == "deny"' "$out"
+done
+for cmd in 'cat .trail/exports.jsonl' 'git add .trail && git commit -m x' 'trails export' 'echo x > src/a.go'; do
+  out=$(CLAUDE_PROJECT_DIR=$grepo payload_gbash "$cmd" | CLAUDE_PROJECT_DIR=$grepo "$hooks/trails-hook-guard.sh")
+  expect_empty "guard allows: $cmd" "$out"
+done
+out=$(CLAUDE_PROJECT_DIR=$grepo payload_gbash 'rm .trail/exports.jsonl' | CLAUDE_PROJECT_DIR=$grepo TRAILS_GATE=off "$hooks/trails-hook-guard.sh")
+expect "TRAILS_GATE=off leaves the guard" '.hookSpecificOutput.permissionDecision == "deny"' "$out"
+out=$(payload_bash g-legacy 'echo x >> .trail/exports.jsonl' | "$hooks/trails-hook-guard.sh")
+expect_empty "guard in a repo that never moved" "$out"
 
 # Two hooks at once for one agent and one document: one refusal.
 rm -f "$tmp/par".*
