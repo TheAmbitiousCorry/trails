@@ -139,10 +139,17 @@ export interface SessionRow {
   ended_by: string
   counts: { looks: number; searches: number; reads: number; writes: number; confirms: number; off_trail: number; misses: number }
   open_gaps: number
+  tasks: number
+  marks: number
+  reopens: number
 }
+
+export interface TaskRow { seq: number; task: string; task_type: string; started_at: string; ended_at: string; ended_by: string; open_gaps: number }
+export interface MarkRow { at: string; kind: 'compact' | 'clear' }
 
 export interface RouteStep {
   n: number
+  task: number
   at: string
   tool: string
   target: string
@@ -160,6 +167,8 @@ export interface RouteStep {
 
 export interface SessionResponse {
   session: SessionRow
+  tasks: TaskRow[]
+  marks: MarkRow[]
   route: RouteStep[]
   off_trail: { at: string; path: string; result: string; entry_id: string; title: string }[]
   touched: { id: string; title: string; tier: Tier; how: 'wrote' | 'confirmed'; at: string }[]
@@ -255,7 +264,7 @@ export interface GraphResponse {
 
 const verbs: Record<string, string> = {
   look: 'looked at', search: 'searched', read: 'read', write: 'wrote under', confirm: 'confirmed',
-  resolve_gap: 'resolved gap', session_end: 'ended the session',
+  resolve_gap: 'resolved gap', session_end: 'ended the task',
 }
 
 export function hopVerb(tool: string, depth?: string): string {

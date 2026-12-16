@@ -28,20 +28,26 @@ type sessionRow struct {
 		Misses   int `json:"misses"`
 	} `json:"counts"`
 	OpenGaps int `json:"open_gaps"`
+	// Tasks is how many tasks the session holds and Marks how many times its context was compacted or cleared.
+	Tasks int `json:"tasks"`
+	Marks int `json:"marks"`
+	// Reopens counts the calls that opened the session again after idle time or the runtime's end.
+	Reopens int `json:"reopens"`
 }
 
 const sessionSelect = `SELECT s.id, s.actor, s.task, s.task_type, s.started_at, COALESCE(s.ended_at, ''), COALESCE(s.ended_by, ''),
 	COALESCE(SUM(e.tool = 'look'), 0), COALESCE(SUM(e.tool = 'search'), 0), COALESCE(SUM(e.tool = 'read' AND e.result = 'ok'), 0),
 	COALESCE(SUM(e.tool = 'write'), 0), COALESCE(SUM(e.tool = 'confirm' AND e.result = 'ok'), 0),
 	COALESCE(SUM(e.tool = 'off_trail'), 0), COALESCE(SUM(e.result = 'miss'), 0),
-	(SELECT COUNT(*) FROM gaps g WHERE g.session_id = s.id AND g.state = 'open')
+	(SELECT COUNT(*) FROM gaps g WHERE g.session_id = s.id AND g.state = 'open'),
+	(SELECT COUNT(*) FROM tasks t WHERE t.session_id = s.id), (SELECT COUNT(*) FROM marks m WHERE m.session_id = s.id), s.reopens
 	FROM sessions s LEFT JOIN events e ON e.session_id = s.id`
 
 func scanSession(rs *sql.Rows) (sessionRow, error) {
 	var s sessionRow
 	c := &s.Counts
 	err := rs.Scan(&s.ID, &s.Actor, &s.Task, &s.TaskType, &s.StartedAt, &s.EndedAt, &s.EndedBy,
-		&c.Looks, &c.Searches, &c.Reads, &c.Writes, &c.Confirms, &c.OffTrail, &c.Misses, &s.OpenGaps)
+		&c.Looks, &c.Searches, &c.Reads, &c.Writes, &c.Confirms, &c.OffTrail, &c.Misses, &s.OpenGaps, &s.Tasks, &s.Marks, &s.Reopens)
 	return s, err
 }
 
@@ -50,8 +56,27 @@ func (a *api) sessions(r *http.Request) (any, error) {
 	return map[string]any{"sessions": list}, err
 }
 
+// taskRow is one task of a session as the browser lists it; its steps are the route rows whose Task is Seq.
+type taskRow struct {
+	Seq       int    `json:"seq"`
+	Task      string `json:"task"`
+	TaskType  string `json:"task_type"`
+	StartedAt string `json:"started_at"`
+	EndedAt   string `json:"ended_at"`
+	// EndedBy is agent or forced; empty while the task is open.
+	EndedBy  string `json:"ended_by"`
+	OpenGaps int    `json:"open_gaps"`
+}
+
+// markRow is where the runtime compacted or cleared the agent's context.
+type markRow struct {
+	At   string `json:"at"`
+	Kind string `json:"kind"`
+}
+
 type routeStep struct {
 	N        int        `json:"n"`
+	Task     int        `json:"task"`
 	At       string     `json:"at"`
 	Tool     string     `json:"tool"`
 	Target   string     `json:"target"`
@@ -85,6 +110,7 @@ type touchedEntry struct {
 
 type rawEvent struct {
 	at, tool, target, depth, result, shown string
+	task                                   int
 }
 
 func (a *api) session(r *http.Request) (any, error) {
@@ -102,8 +128,27 @@ func (a *api) session(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	tasks, err := collect(ctx, db, `SELECT t.seq, t.task, t.task_type, t.started_at, COALESCE(t.ended_at, ''), COALESCE(t.ended_by, ''),
+		(SELECT COUNT(*) FROM gaps g WHERE g.task_id = t.id AND g.state = 'open') FROM tasks t WHERE t.session_id = ? ORDER BY t.id`, []any{id},
+		func(rs *sql.Rows) (taskRow, error) {
+			var t taskRow
+			return t, rs.Scan(&t.Seq, &t.Task, &t.TaskType, &t.StartedAt, &t.EndedAt, &t.EndedBy, &t.OpenGaps)
+		})
+	if err != nil {
+		return nil, err
+	}
+	marks, err := collect(ctx, db, `SELECT at, kind FROM marks WHERE session_id = ? ORDER BY id`, []any{id},
+		func(rs *sql.Rows) (markRow, error) {
+			var m markRow
+			return m, rs.Scan(&m.At, &m.Kind)
+		})
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"session":   list[0],
+		"tasks":     tasks,
+		"marks":     marks,
 		"route":     route,
 		"off_trail": offTrail,
 		"touched":   touched,
@@ -112,10 +157,10 @@ func (a *api) session(r *http.Request) (any, error) {
 
 // buildRoute returns a session's hops in order, its off-trail reads, and the entries it wrote or confirmed.
 func buildRoute(ctx context.Context, db *sql.DB, id string) (route []routeStep, offTrail []offTrailRow, touched []touchedEntry, err error) {
-	events, err := collect(ctx, db, `SELECT at, tool, target, depth, result, shown_json FROM events WHERE session_id = ? ORDER BY id`, []any{id},
+	events, err := collect(ctx, db, `SELECT at, tool, target, depth, result, shown_json, COALESCE((SELECT seq FROM tasks t WHERE t.id = events.task_id), 0) FROM events WHERE session_id = ? ORDER BY id`, []any{id},
 		func(rs *sql.Rows) (rawEvent, error) {
 			var e rawEvent
-			return e, rs.Scan(&e.at, &e.tool, &e.target, &e.depth, &e.result, &e.shown)
+			return e, rs.Scan(&e.at, &e.tool, &e.target, &e.depth, &e.result, &e.shown, &e.task)
 		})
 	if err != nil {
 		return nil, nil, nil, err
@@ -211,7 +256,7 @@ func buildRoute(ctx context.Context, db *sql.DB, id string) (route []routeStep, 
 			continue
 		}
 		title, kind := titleOf(ev.target)
-		s := routeStep{N: len(route) + 1, At: ev.at, Tool: ev.tool, Target: ev.target, Title: title, Kind: kind, Depth: ev.depth,
+		s := routeStep{N: len(route) + 1, Task: ev.task, At: ev.at, Tool: ev.tool, Target: ev.target, Title: title, Kind: kind, Depth: ev.depth,
 			Result: ev.result, Miss: ev.result == "miss", Chain: []pathStep{}, Shown: []pathStep{}, Touched: isTouched[ev.target]}
 		if s.Miss {
 			s.GapID = gapIDs[ev.target]

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { hopVerb, useApi, when, type EntryResponse, type GraphResponse, type RouteStep, type SessionResponse, projectApi } from '../api'
+import { hopVerb, useApi, when, type EntryResponse, type GraphResponse, type MarkRow, type RouteStep, type SessionResponse, projectApi } from '../api'
 import LayoutSwitch from '../components/LayoutSwitch.vue'
 import Load from '../components/Load.vue'
 import Markdown from '../components/Markdown.vue'
@@ -17,6 +17,27 @@ const id = computed(() => encodeURIComponent(String(route.params.id)))
 const { data, error, loading } = useApi<SessionResponse>(() => projectApi(`/sessions/${id.value}`))
 const walk = useApi<GraphResponse>(() => projectApi(`/graph?session=${id.value}`))
 const { layout, choose } = useLayout()
+
+// The route cut by task, in order, with each compaction mark placed among the steps by its time.
+interface GroupItem { key: string; step?: RouteStep; mark?: MarkRow }
+const groups = computed(() => {
+  const d = data.value
+  if (!d) return []
+  const t = (x: string) => new Date(x).getTime()
+  return d.tasks.map((task, i) => {
+    const from = t(task.started_at)
+    const to = i + 1 < d.tasks.length ? t(d.tasks[i + 1].started_at) : Infinity
+    const steps = d.route.filter((s) => s.task === task.seq || (s.task === 0 && i === 0))
+    const marks = d.marks.filter((m) => t(m.at) >= from && t(m.at) < to)
+    const items: GroupItem[] = steps.map((step) => ({ key: `s${step.n}`, step }))
+    for (const mark of marks) {
+      const at = items.findIndex((it) => it.step && t(it.step.at) > t(mark.at))
+      const item = { key: `m${mark.at}`, mark }
+      if (at < 0) items.push(item); else items.splice(at, 0, item)
+    }
+    return { task, items }
+  })
+})
 
 const turnedBack = computed(() => (data.value?.off_trail ?? []).filter((o) => o.result === 'turned_back'))
 const otherReads = computed(() => (data.value?.off_trail ?? []).filter((o) => o.result !== 'turned_back'))
@@ -88,9 +109,9 @@ const open = (nodeId: string) => {
   <Load :ready="!!data" :loading="loading" :error="error">
     <template v-if="data">
       <p class="crumbs"><RouterLink :to="{ name: 'sessions' }">Sessions</RouterLink></p>
-      <h1 class="task">{{ data.session.task }}</h1>
+      <h1 class="task">{{ data.tasks.length > 1 ? `${data.tasks.length} tasks, from: ${data.session.task}` : data.session.task }}</h1>
       <p class="muted">
-        {{ data.session.actor }}, {{ data.session.task_type }}, started {{ when(data.session.started_at) }},
+        {{ data.session.actor }}, started {{ when(data.session.started_at) }}, {{ data.tasks.length }} {{ data.tasks.length === 1 ? 'task' : 'tasks' }}<template v-if="data.marks.length">, context compacted {{ data.marks.length }} {{ data.marks.length === 1 ? 'time' : 'times' }}</template>,
         <template v-if="data.session.ended_by">ended by {{ data.session.ended_by }}</template><template v-else>still open</template>
       </p>
 
@@ -112,7 +133,7 @@ const open = (nodeId: string) => {
             <p v-if="!step" class="muted">Move the slider or press Play to walk the route from the trailhead.</p>
             <template v-else>
               <p class="muted small">Hop {{ step.n }}: {{ verb(step) }}</p>
-              <p v-if="step.tool === 'session_end'">The session ended{{ data?.session.ended_by ? `, by ${data.session.ended_by}` : '' }}.</p>
+              <p v-if="step.tool === 'session_end'">The task ended.</p>
               <template v-else-if="step.kind === 'query'">
                 <p class="hop-title">Search text</p>
                 <p><q>{{ step.target }}</q></p>
@@ -139,34 +160,51 @@ const open = (nodeId: string) => {
         <section aria-labelledby="route-h">
           <h2 id="route-h">Route</h2>
           <p v-if="!data.route.length" class="muted">This session made no calls after it started.</p>
-          <ol class="timeline">
-            <li v-for="s in data.route" :key="s.n" class="step" :class="{ current: at === s.n, ahead: s.n > at, touched: s.touched, miss: s.miss, 'turn-back': s.turn_back }">
-              <span class="marker" aria-hidden="true"></span>
-              <div class="step-body">
-                <p class="step-line">
-                  <button type="button" class="hop-select" :aria-current="at === s.n ? 'step' : undefined" @click="select(s.n)"><span class="muted small">{{ s.n }}.</span> {{ verb(s) }}</button>
-                  <RouterLink v-if="s.kind === 'sign'" :to="{ name: 'sign', params: { id: s.target } }">{{ s.title }}</RouterLink>
-                  <RouterLink v-else-if="s.kind === 'entry'" :to="{ name: 'entry', params: { id: s.target } }">{{ s.title }}</RouterLink>
-                  <q v-else-if="s.target">{{ s.target }}</q>
-                </p>
-                <p class="badges">
-                  <span v-if="s.turn_back" class="chip chip-turn">turned back</span>
-                  <span v-if="s.miss" class="chip chip-stale">miss</span>
-                  <RouterLink v-if="s.miss && s.gap_id" class="chip chip-gap" :to="{ name: 'gaps' }">gap {{ s.gap_id }}</RouterLink>
-                  <span v-if="s.result.startsWith('refused')" class="chip chip-stale">{{ s.result }}</span>
-                  <template v-if="s.touched"><span v-for="h in how.get(s.target)" :key="h" class="chip chip-touched">{{ h }} by this session</span></template>
-                  <span class="muted small">{{ when(s.at) }}</span>
-                </p>
-                <p v-if="s.prerequisites.length" class="small">
-                  Chain: also served
-                  <template v-for="(p, i) in s.prerequisites" :key="p.id"><template v-if="i">, </template><RouterLink :to="{ name: 'entry', params: { id: p.id } }">{{ p.title }}</RouterLink></template>
-                </p>
-                <ul v-if="s.shown.length" class="plain small">
-                  <li v-for="p in s.shown" :key="p.id">returned <RouterLink :to="{ name: 'entry', params: { id: p.id } }">{{ p.title }}</RouterLink></li>
-                </ul>
-              </div>
-            </li>
-          </ol>
+          <section v-for="g in groups" :key="g.task.seq" class="task-group" :aria-labelledby="`task-${g.task.seq}`">
+            <h3 :id="`task-${g.task.seq}`" class="task-head" data-testid="task-head">
+              <span class="muted small">Task {{ g.task.seq }}</span> {{ g.task.task }}
+            </h3>
+            <p class="muted small">
+              <template v-if="g.task.task_type">{{ g.task.task_type }}, </template>started {{ when(g.task.started_at) }},
+              <template v-if="g.task.ended_by">ended by {{ g.task.ended_by }}</template><template v-else>not ended</template>
+              <template v-if="g.task.open_gaps">, {{ g.task.open_gaps }} {{ g.task.open_gaps === 1 ? 'gap' : 'gaps' }} open</template>
+            </p>
+            <p v-if="!g.items.length" class="muted small">No calls in this task.</p>
+            <ol class="timeline">
+              <template v-for="it in g.items" :key="it.key">
+                <li v-if="it.mark" class="step mark" data-testid="mark">
+                  <span class="marker" aria-hidden="true"></span>
+                  <div class="step-body"><p class="step-line"><span class="chip chip-kind">context {{ it.mark.kind === 'clear' ? 'cleared' : 'compacted' }}</span> <span class="muted small">{{ when(it.mark.at) }}; reads before this no longer count</span></p></div>
+                </li>
+                <li v-else-if="it.step" class="step" :class="{ current: at === it.step.n, ahead: it.step.n > at, touched: it.step.touched, miss: it.step.miss, 'turn-back': it.step.turn_back }">
+                  <span class="marker" aria-hidden="true"></span>
+                  <div class="step-body">
+                    <p class="step-line">
+                      <button type="button" class="hop-select" :aria-current="at === it.step.n ? 'step' : undefined" @click="select(it.step.n)"><span class="muted small">{{ it.step.n }}.</span> {{ verb(it.step) }}</button>
+                      <RouterLink v-if="it.step.kind === 'sign'" :to="{ name: 'sign', params: { id: it.step.target } }">{{ it.step.title }}</RouterLink>
+                      <RouterLink v-else-if="it.step.kind === 'entry'" :to="{ name: 'entry', params: { id: it.step.target } }">{{ it.step.title }}</RouterLink>
+                      <q v-else-if="it.step.target">{{ it.step.target }}</q>
+                    </p>
+                    <p class="badges">
+                      <span v-if="it.step.turn_back" class="chip chip-turn">turned back</span>
+                      <span v-if="it.step.miss" class="chip chip-stale">miss</span>
+                      <RouterLink v-if="it.step.miss && it.step.gap_id" class="chip chip-gap" :to="{ name: 'gaps' }">gap {{ it.step.gap_id }}</RouterLink>
+                      <span v-if="it.step.result.startsWith('refused')" class="chip chip-stale">{{ it.step.result }}</span>
+                      <template v-if="it.step.touched"><span v-for="h in how.get(it.step.target)" :key="h" class="chip chip-touched">{{ h }} by this session</span></template>
+                      <span class="muted small">{{ when(it.step.at) }}</span>
+                    </p>
+                    <p v-if="it.step.prerequisites.length" class="small">
+                      Chain: also served
+                      <template v-for="(p, i) in it.step.prerequisites" :key="p.id"><template v-if="i">, </template><RouterLink :to="{ name: 'entry', params: { id: p.id } }">{{ p.title }}</RouterLink></template>
+                    </p>
+                    <ul v-if="it.step.shown.length" class="plain small">
+                      <li v-for="p in it.step.shown" :key="p.id">returned <RouterLink :to="{ name: 'entry', params: { id: p.id } }">{{ p.title }}</RouterLink></li>
+                    </ul>
+                  </div>
+                </li>
+              </template>
+            </ol>
+          </section>
         </section>
 
         <aside aria-labelledby="side-h">
@@ -227,4 +265,7 @@ const open = (nodeId: string) => {
 .step :deep(a) { position: relative; z-index: 1; }
 .step.current { outline: 2px solid var(--accent); outline-offset: -2px; }
 .step.ahead .step-line { opacity: 0.6; }
+.task-group { margin: 0 0 1.6rem; }
+.task-head { margin: 0 0 0.2rem; font-size: 1.05rem; overflow-wrap: anywhere; }
+.step.mark .marker { background: var(--accent); }
 </style>
