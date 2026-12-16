@@ -5,7 +5,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
@@ -79,10 +78,7 @@ func (p *Project) StoreOf(checkout string) string {
 	return view.StoreDB
 }
 
-// lateTools are the tools whose ok events change the map: the agent tools and the browser's writes.
-var lateTools = []string{"write", "write_sign", "confirm", "edit", "supersede", "promote"}
-
-// countLate counts the map writes the database took after the export the marker names. This version takes none into a moved project, so each came from a program that does not know the move, such as a 0.9 server started in the gap between the export and this version's first start; they are only in the database, and `trails export` lists and writes them.
+// countLate counts the entries the database took a change to after the export the marker names: a row created or changed, or a version written, after it. This version takes none into a moved project, so each came from a program that does not know the move, such as a 0.9 server started in the gap between the export and this version's first start; they are only in the database, and `trails export` lists and writes them. The event log is no evidence: a project on files logs ok write events too.
 func (p *Project) countLate(ctx context.Context) {
 	since, moved := p.Moved()
 	if !moved || since == "" {
@@ -92,36 +88,36 @@ func (p *Project) countLate(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	marks := strings.TrimSuffix(strings.Repeat("?,", len(lateTools)), ",")
-	args := []any{at.UTC().Format("2006-01-02T15:04:05")}
-	for _, t := range lateTools {
-		args = append(args, t)
-	}
-	rows, err := p.DB().QueryContext(ctx, `SELECT at FROM events WHERE at >= ? AND result = 'ok' AND tool IN (`+marks+`)`, args...)
+	floor := at.UTC().Format("2006-01-02T15:04:05")
+	rows, err := p.DB().QueryContext(ctx, `SELECT id, created_at, updated_at FROM entries WHERE created_at >= ?1 OR updated_at >= ?1
+		UNION SELECT e.id, v.created_at, v.created_at FROM versions v JOIN entries e ON e.id = v.entry_id WHERE v.created_at >= ?1`, floor)
 	if err != nil {
 		log.Printf("trails: %s: counting writes after the export: %v", p.ID, err)
 		return
 	}
 	defer rows.Close()
-	n := 0
+	late := map[string]bool{}
 	for rows.Next() {
-		var s string
-		if rows.Scan(&s) != nil {
+		var id, c, u string
+		if rows.Scan(&id, &c, &u) != nil {
 			continue
 		}
-		if t, err := time.Parse(time.RFC3339Nano, s); err == nil && t.After(at) {
-			n++
+		for _, s := range []string{c, u} {
+			if t, err := time.Parse(time.RFC3339Nano, s); err == nil && t.After(at) {
+				late[id] = true
+			}
 		}
 	}
+	n := len(late)
 	p.mu.Lock()
 	p.late, p.lateSince = n, since
 	p.mu.Unlock()
 	if n > 0 {
-		log.Printf("trails: %s: the database took map writes after the export of %s (%d), from a program that does not know the move; the files do not hold them: trails export lists them", p.ID, since, n)
+		log.Printf("trails: %s: the database took changes to %d entries after the export of %s, from a program that does not know the move; the files do not hold them: trails export lists them", p.ID, n, since)
 	}
 }
 
-// LateWrites is the last count of map writes the database took after the export, and that export's time.
+// LateWrites is the last count of entries the database took a change to after the export, and that export's time.
 func (p *Project) LateWrites() (int, string) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()

@@ -241,6 +241,11 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 	}
 	_, flipNeeded := withStoreFiles(sf)
 	rep.StoreAlready = !flipNeeded
+	if since, moved := store.Moved(o.Home, id); o.Apply && moved {
+		if back := putBack(src, rep.Written, since); len(back) > 0 || planned.Changed {
+			return nil, fmt.Errorf("nothing is written: this project's map moved to files at %s and its files have moved on. Applying would put back %d entries the files no longer have (%s) and %d signs or tags map.md no longer names, which could undo a prune, a rename or a deletion made since. Only entries the database took after that time may come back; copy what you need from the dry run by hand", since, len(back), strings.Join(back, ", "), planned.NewSigns+planned.NewTags)
+		}
+	}
 	if !o.Apply || rep.Blocked() {
 		return rep, nil
 	}
@@ -709,4 +714,31 @@ func (r *Report) Print(w io.Writer) {
 	case !r.Applied && !r.Blocked():
 		fmt.Fprintln(w, "run again with --apply to back the database up and write these files")
 	}
+}
+
+// putBack is the entries among written whose files are gone although the database took no change to them after the export at since: they are there because the files dropped them, not because a program that did not know the move wrote them.
+func putBack(src *Source, written []string, since string) []string {
+	at, err := time.Parse(time.RFC3339Nano, since)
+	if err != nil {
+		return written
+	}
+	after := func(s string) bool { t, err := time.Parse(time.RFC3339Nano, s); return err == nil && t.After(at) }
+	late := map[string]bool{}
+	for _, e := range src.Entries {
+		if after(e.CreatedAt) || after(e.UpdatedAt) {
+			late[e.ID] = true
+		}
+		for _, v := range e.Versions {
+			if after(v.At) {
+				late[e.ID] = true
+			}
+		}
+	}
+	var out []string
+	for _, id := range written {
+		if !late[id] {
+			out = append(out, id)
+		}
+	}
+	return out
 }

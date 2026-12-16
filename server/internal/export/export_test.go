@@ -182,10 +182,9 @@ func TestExistingEntriesAreMergedById(t *testing.T) {
 	f.standard()
 	run(t, f, true)
 	ents := filepath.Join(f.repo, ".trail", "entries")
-	os.Remove(filepath.Join(ents, "no-anchor.md"))
 	os.WriteFile(filepath.Join(ents, "ref-url.md"), []byte("---\nkind: reference\nsign: arch\ntitle: edited by a teammate\nread_when: x\n---\nhi\n"), 0o644)
 	rep := run(t, f, true)
-	if len(rep.Written) != 1 || rep.Written[0] != "no-anchor" || len(rep.Differs) != 1 || rep.Differs[0] != "ref-url" || rep.Present != 8 {
+	if len(rep.Written) != 0 || len(rep.Differs) != 1 || rep.Differs[0] != "ref-url" || rep.Present != 9 {
 		t.Fatalf("merge: written %v differs %v present %d", rep.Written, rep.Differs, rep.Present)
 	}
 	b, _ := os.ReadFile(filepath.Join(ents, "ref-url.md"))
@@ -404,5 +403,44 @@ func TestMarkerFollowsTheStoreLine(t *testing.T) {
 	}
 	if _, ok := store.Moved(f.home, f.id); !ok {
 		t.Fatal("no marker")
+	}
+}
+
+// An export applied after the files have moved on puts back only what the database took after the first export. Entry files that were pruned, renamed or deleted since would come back from the database's old copy, so the run refuses and writes nothing.
+func TestApplyAfterTheFilesMovedOnRefusesToPutBackWhatTheyDropped(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	run(t, f, true)
+	gone := filepath.Join(f.repo, ".trail", "entries", "dec-user.md")
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Run(context.Background(), Options{Repo: f.repo, Home: f.home, Apply: true, Now: func() time.Time { return time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC) }})
+	if err == nil || !strings.Contains(err.Error(), "moved on") || !strings.Contains(err.Error(), "dec-user") {
+		t.Fatalf("the export did not refuse: %v", err)
+	}
+	if _, err := os.Stat(gone); !os.IsNotExist(err) {
+		t.Fatal("the refused export put the file back")
+	}
+	if since, _ := store.Moved(f.home, f.id); since != "2026-12-16T09:00:00Z" {
+		t.Errorf("the refused export moved the marker: %q", since)
+	}
+	if rep := run(t, f, false); len(rep.Written) != 1 || rep.Written[0] != "dec-user" {
+		t.Errorf("a dry run still says what it would write: %v", rep.Written)
+	}
+}
+
+// What a program that did not know the move wrote into the database after the export is exactly what the command is for: a new entry still comes in.
+func TestApplyAfterTheExportStillBringsInWhatTheDatabaseTookLater(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	run(t, f, true)
+	f.add(ent{id: "late-one", kind: "summary", tier: "provisional", created: "2026-12-16T09:30:00Z"})
+	rep, err := Run(context.Background(), Options{Repo: f.repo, Home: f.home, Apply: true, Now: func() time.Time { return time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC) }})
+	if err != nil || len(rep.Written) != 1 || rep.Written[0] != "late-one" {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.repo, ".trail", "entries", "late-one.md")); err != nil {
+		t.Fatal(err)
 	}
 }

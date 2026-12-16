@@ -33,9 +33,9 @@ func storeNote(ctx context.Context, p *project.Project, fromFiles bool) string {
 		}
 	}
 	if n, since := p.LateWrites(); n > 0 {
-		what := fmt.Sprintf("%d map writes", n)
+		what := fmt.Sprintf("changes to %d entries", n)
 		if n == 1 {
-			what = "1 map write"
+			what = "a change to 1 entry"
 		}
 		note += fmt.Sprintf("; the database took %s after the export of %s from a program that does not know the move, and the files do not hold them: trails export lists them", what, since)
 	}

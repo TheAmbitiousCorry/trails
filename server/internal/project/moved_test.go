@@ -56,30 +56,69 @@ func TestTheSweepOfAMovedProjectTouchesOnlySessions(t *testing.T) {
 	}
 }
 
-// A write that reached the database after the export came from a program that does not know the move; the sweep counts it so every answer can say so.
-func TestWritesAfterTheExportAreCounted(t *testing.T) {
+// What the database took after the export is counted from its rows, not from its event log: a project on files logs ok write events too, and none of them is a database write.
+func lateFixture(t *testing.T) (*Registry, *Project, time.Time) {
 	reg, p, home := movedRepo(t)
 	since := time.Now().Add(-time.Hour).UTC()
-	store.MarkMoved(home, p.ID, since.Format(time.RFC3339))
-	before := since.Add(-time.Minute).Format(time.RFC3339Nano)
+	old := since.Add(-24 * time.Hour).Format(time.RFC3339Nano)
+	for _, q := range []string{`UPDATE entries SET created_at = '` + old + `', updated_at = '` + old + `'`, `UPDATE versions SET created_at = '` + old + `'`} {
+		if _, err := p.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.MarkMoved(home, p.ID, since.Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	return reg, p, since
+}
+
+func TestMapWritesLoggedAfterTheExportAreNotDatabaseWrites(t *testing.T) {
+	reg, p, since := lateFixture(t)
 	after := since.Add(time.Minute).Format(time.RFC3339Nano)
-	for _, row := range [][]string{
-		{"s-1", before, "write", "ok"},
-		{"s-1", after, "write", "ok"},
-		{"s-1", after, "confirm", "ok"},
-		{"s-1", after, "write", "refused:store_moved"},
-		{"s-1", after, "read", "ok"},
-		{"user", after, "edit", "ok"},
-	} {
-		if _, err := p.DB().Exec(`INSERT INTO events (session_id, at, tool, target, result) VALUES (?, ?, ?, 'x', ?)`, row[0], row[1], row[2], row[3]); err != nil {
+	for _, row := range [][]string{{"s-1", "write", "ok"}, {"s-1", "write", "ok"}, {"s-2", "confirm", "ok"}, {"user", "edit", "ok"}} {
+		if _, err := p.DB().Exec(`INSERT INTO events (session_id, at, tool, target, result) VALUES (?, ?, ?, 'x', ?)`, row[0], after, row[1], row[2]); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if _, err := reg.Sweep(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
-	if n, s := p.LateWrites(); n != 3 || s != since.Format(time.RFC3339) {
-		t.Fatalf("late writes = %d since %q, want 3", n, s)
+	if n, _ := p.LateWrites(); n != 0 {
+		t.Fatalf("late writes = %d: events of writes that went to the files are not writes the database took", n)
+	}
+}
+
+// A row the database created or changed after the export is a late write: an entry changed, or a version written, whether or not an event says so.
+func TestRowsTheDatabaseTookAfterTheExportAreCounted(t *testing.T) {
+	reg, p, since := lateFixture(t)
+	after := since.Add(time.Minute).Format(time.RFC3339Nano)
+	before := since.Add(-time.Minute).Format(time.RFC3339Nano)
+	var id string
+	p.DB().QueryRow(`SELECT id FROM entries LIMIT 1`).Scan(&id)
+	ins := func(id string) {
+		if _, err := p.DB().Exec(`INSERT INTO entries (id, sign_id, kind, title, read_when, body_json, body_schema, tags_json, tier, created_at, updated_at)
+			SELECT ?, sign_id, kind, 'Late', read_when, body_json, body_schema, tags_json, tier, ?, ? FROM entries LIMIT 1`, id, before, before); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ins("changed-late")
+	ins("versioned-late")
+	ins("untouched")
+	for _, q := range []string{
+		`UPDATE entries SET updated_at = '` + after + `' WHERE id = 'changed-late'`,
+		`INSERT INTO versions (entry_id, body_json, title, read_when, anchors_json, actor, created_at) VALUES ('versioned-late', '{}', 't', 'r', '[]', 'agent', '` + after + `')`,
+		`INSERT INTO versions (entry_id, body_json, title, read_when, anchors_json, actor, created_at) VALUES ('versioned-late', '{}', 't', 'r', '[]', 'agent', '` + after + `')`,
+	} {
+		if _, err := p.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = id
+	if _, err := reg.Sweep(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if n, s := p.LateWrites(); n != 2 || s != since.Format(time.RFC3339) {
+		t.Fatalf("late entries = %d since %q, want 2: the entry changed late and the one with new versions, each once", n, s)
 	}
 }
 
