@@ -25,6 +25,7 @@ func filesEdited(h hookIn, env Env, path string, st index.Settings) string {
 	if rel == "" {
 		return ""
 	}
+	report(env, h.root, h.project, h.id, "edit", rel, "", nil)
 	ix := index.New(h.root).Only(rel)
 	if _, err := ix.Refresh(); err != nil {
 		return ""

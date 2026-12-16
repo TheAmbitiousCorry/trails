@@ -172,6 +172,9 @@ func Run(event string, stdin []byte, env Env) (string, error) {
 			use = append(use, c)
 		}
 	}
+	if st.Store == "files" {
+		report(env, root, project, env.runtimeID(parsePayload(stdin)), "off_trail", rels[0], "turned_back", entryIDs(use))
+	}
 	return encode(map[string]any{"hookSpecificOutput": map[string]any{
 		"hookEventName":            "PreToolUse",
 		"permissionDecision":       "deny",

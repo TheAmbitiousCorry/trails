@@ -601,7 +601,7 @@ func sessionStart(stdin []byte, env Env) string {
 	if h.id != "" {
 		text = append(text, "Trails runtime_session_id: "+h.id)
 	}
-	if line := orient(h.root); line != "" {
+	if line := orient(h.root, h.id); line != "" {
 		text = append(text, line)
 	}
 	if len(text) == 0 {

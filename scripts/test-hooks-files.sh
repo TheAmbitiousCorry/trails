@@ -8,6 +8,8 @@ tmp=$(mktemp -d)
 cleanup() { rm -rf "$tmp"; }
 trap cleanup EXIT
 unset CLAUDE_PROJECT_DIR TRAILS_PORT TRAILS_URL TRAILS_ADDR TRAILS_GATE
+# Nothing listens here: a hook that reports to the server queues the event in the scratch home instead of reaching a real server.
+export TRAILS_URL=http://127.0.0.1:7826
 # build with the real module cache, then run everything else under a scratch HOME
 (cd server && go build -o "$tmp/trails" ./cmd/trails)
 export HOME=$tmp/home TRAILS_HOME=$tmp/trailshome
@@ -176,4 +178,7 @@ done
 median=$(sort -n "$tmp/times" | sed -n 10p)
 echo "trails hook bash-read median wall time over 20 runs: $median ms (2,000 entries, 50 plain files)"
 [ "$median" -le 150 ] || fail "median wall time $median ms is over the 150 ms budget"
+# nothing listens at TRAILS_URL, so the edit on files waits in the pending file, one line, as the format says
+[ "$(grep -c '"event":"edit"' "$TRAILS_HOME/guardfiles01/pending.ndjson")" -ge 1 ] || fail "an edit on files queued no event"
+[ ! -e "$TRAILS_HOME/filestest01/pending.ndjson" ] || fail "a repo that never moved queued an event"
 echo "files hooks ok"

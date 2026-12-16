@@ -363,7 +363,13 @@ func TestSessionStartOnFilesAddsTheOrientLine(t *testing.T) {
 			t.Errorf("orient lacks %q: %s", want, ctx[2])
 		}
 	}
-	if len(ctx[2]) > 700 {
+	if !strings.Contains(ctx[2], "`--session s`") && !strings.Contains(ctx[2], "--session s ") {
+		t.Errorf("orient does not say how a shell read counts for the session: %s", ctx[2])
+	}
+	if strings.Contains(Notice([]string{"docs/context"}), "--session") {
+		t.Error("a subagent has no open session of its own, so it is not told to count its reads for one")
+	}
+	if len(ctx[2]) > 800 {
 		t.Errorf("orient is %d characters", len(ctx[2]))
 	}
 }
@@ -414,5 +420,53 @@ func TestTheProjectIsFoundFromASubfolder(t *testing.T) {
 	}
 	if b := f.bodies("projects"); len(b) != 1 || b[0]["repo"] != root {
 		t.Errorf("registered %v, want the folder that holds .trail/id", b)
+	}
+}
+
+func TestFilesHooksTellTheServerWhatTheyDid(t *testing.T) {
+	f := newFake(t)
+	f.reply["hook-event"] = `{"recorded":true,"session_id":"S"}`
+	root, _ := repo(t)
+	env := srvEnv(root, f, map[string]string{"TRAILS_HOME": t.TempDir()})
+	env.Home = t.TempDir()
+	in := map[string]any{"session_id": "rt-1", "agent_id": "ag-1", "cwd": root, "tool_name": "Read", "tool_input": map[string]any{"file_path": filepath.Join(root, "src/b.go")}}
+	// a repo that never moved sends nothing
+	if run(t, "pre-read", env, in) == "" || len(f.bodies("hook-event")) != 0 {
+		t.Fatalf("legacy: events %v", f.bodies("hook-event"))
+	}
+	put(t, root, ".trail/settings.yml", "docs: [docs/context]\nstore: files\n")
+	in["agent_id"] = "ag-2"
+	if run(t, "pre-read", env, in) == "" {
+		t.Fatal("no refusal")
+	}
+	got := f.bodies("hook-event")
+	if len(got) != 1 {
+		t.Fatalf("events %v", got)
+	}
+	e := got[0]
+	if e["event"] != "off_trail" || e["result"] != "turned_back" || e["target"] != "src/b.go" || e["runtime_session_id"] != "rt-1/ag-2" || e["project"] != "hooktest001" || e["checkout"] != root || e["v"] != float64(1) {
+		t.Errorf("event %v", e)
+	}
+	if s, _ := e["shown"].([]any); len(s) != 1 || s[0] != "b-note" {
+		t.Errorf("shown %v", e["shown"])
+	}
+	run(t, "edited", envWith(env, map[string]string{"TRAILS_URL": f.URL}), edit(root, "src/b.go", "ag-3"))
+	got = f.bodies("hook-event")
+	if len(got) != 2 || got[1]["event"] != "edit" || got[1]["target"] != "src/b.go" {
+		t.Errorf("edit event %v", got)
+	}
+}
+
+func TestAnEventTheServerCannotTakeWaitsInThePendingFile(t *testing.T) {
+	root, env := repo(t)
+	put(t, root, ".trail/settings.yml", "docs: [docs/context]\nstore: files\n")
+	env.Getenv = func(k string) string { return map[string]string{"TRAILS_URL": "http://127.0.0.1:1"}[k] }
+	run(t, "pre-read", env, map[string]any{"session_id": "rt-1", "cwd": root, "tool_input": map[string]any{"file_path": filepath.Join(root, "src/b.go")}})
+	b, err := os.ReadFile(filepath.Join(env.Home, "hooktest001", "pending.ndjson"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(b)), "\n"); len(lines) != 1 || !strings.Contains(lines[0], `"event":"off_trail"`) || !strings.Contains(lines[0], `"result":"turned_back"`) {
+		t.Errorf("pending: %s", b)
 	}
 }
