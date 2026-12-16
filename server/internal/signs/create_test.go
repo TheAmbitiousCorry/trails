@@ -216,7 +216,11 @@ func TestSplitProposalNamesSignIDs(t *testing.T) {
 	for i := 1; i <= 7; i++ {
 		id := fmt.Sprintf("s%d", i)
 		addSign(t, db, id, "fork")
-		addEntry(t, db, "x"+id, id, "reference", "text", "billing")
+		tag := "billing"
+		if i > 3 {
+			tag = "deploy"
+		}
+		addEntry(t, db, "x"+id, id, "reference", "text", tag)
 	}
 	err := signs.CheckFanOut(ctx, db, "fork")
 	var ref *trail.Refusal

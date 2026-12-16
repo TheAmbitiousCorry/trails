@@ -109,7 +109,7 @@ func (u unit) describe() string {
 	return u.name + ": " + strings.Join(ids, ", ")
 }
 
-// proposeSplit assigns each edge to the most common tag among its siblings and names the groups of two or more, with the ids to move in each. subject opens the sentence that states the count.
+// proposeSplit assigns each edge to the most common tag among its siblings, leaving out a tag that more than half of the edges carry, and names the groups of two or more, with the ids to move in each. subject opens the sentence that states the count.
 func (p *project) proposeSplit(us []unit, limit int, subject string) string {
 	freq := map[string]int{}
 	for _, u := range us {
@@ -128,6 +128,9 @@ func (p *project) proposeSplit(us []unit, limit int, subject string) string {
 		best := ""
 		for _, e := range u.entries {
 			for _, t := range e.Tags {
+				if freq[t]*2 > len(us) {
+					continue // a tag most edges carry names the project, not a subject
+				}
 				if best == "" || freq[t] > freq[best] || (freq[t] == freq[best] && t < best) {
 					best = t
 				}
@@ -145,7 +148,7 @@ func (p *project) proposeSplit(us []unit, limit int, subject string) string {
 	}
 	head := fmt.Sprintf("%s %d edges and the cap is %d (the project setting fan_out_cap); ", subject, len(us), limit)
 	if len(tags) == 0 {
-		return head + "no tag is shared by two edges, so tag the existing edges, then group them under new signs; " + splitAction
+		return head + "no grouping is proposed: no tag singles out two edges (a tag most edges carry groups unrelated subjects), so the sign is full. Decide which edges share a subject, tag them so, and then group them under new signs; " + splitAction
 	}
 	sort.Slice(tags, func(i, j int) bool {
 		if len(groups[tags[i]]) != len(groups[tags[j]]) {

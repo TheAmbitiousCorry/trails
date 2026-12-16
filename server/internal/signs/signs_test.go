@@ -275,3 +275,30 @@ func TestPathToRunsFromRootToHomeSign(t *testing.T) {
 		t.Errorf("summaries = %q, %q", got[1].Summary, got[2].Summary)
 	}
 }
+
+// A tag that most edges carry names the project, not a subject: grouping by it mixes unrelated signs. The proposal ignores a tag on more than half of the edges, and when nothing else singles out two edges it proposes nothing and says the sign is full.
+func TestAProposalIgnoresATagMostEdgesCarry(t *testing.T) {
+	db := open(t)
+	db.Exec(`UPDATE settings SET value = '7' WHERE key = 'fan_out_cap'`)
+	ctx := context.Background()
+	for i := 1; i <= 7; i++ {
+		addSign(t, db, fmt.Sprintf("c%d", i), "root")
+		tags := []string{"backend"}
+		if i <= 2 {
+			tags = append(tags, "billing")
+		}
+		addEntry(t, db, fmt.Sprintf("e%d", i), fmt.Sprintf("c%d", i), "reference", "pointer", tags...)
+	}
+	addSign(t, db, "c8", "root")
+	addEntry(t, db, "e8", "c8", "reference", "pointer", "backend")
+	var ref *trail.Refusal
+	err := signs.CheckFanOut(ctx, db, "root")
+	if !errorsAs(err, &ref) || strings.Contains(ref.Fix, "backend (") || !strings.Contains(ref.Fix, "billing (") {
+		t.Fatalf("a tag on every edge must not be a group, and the one that is not must be: %v", err)
+	}
+	db.Exec(`UPDATE entries SET tags_json = '["backend"]'`)
+	err = signs.CheckFanOut(ctx, db, "root")
+	if !errorsAs(err, &ref) || strings.Contains(ref.Fix, "backend (") || !strings.Contains(ref.Fix, "no grouping is proposed") || !strings.Contains(ref.Fix, "full") {
+		t.Fatalf("nothing singles out two edges, so propose nothing: %v", err)
+	}
+}
