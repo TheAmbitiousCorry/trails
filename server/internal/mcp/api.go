@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/TheAmbitiousCorry/trails/internal/anchor"
+	"github.com/TheAmbitiousCorry/trails/internal/hookevent"
+	"github.com/TheAmbitiousCorry/trails/internal/index"
 	"github.com/TheAmbitiousCorry/trails/internal/project"
 	"github.com/TheAmbitiousCorry/trails/internal/search"
 	"github.com/TheAmbitiousCorry/trails/internal/store"
@@ -38,6 +40,7 @@ func registerAPI(mux *http.ServeMux, reg *project.Registry, addr string) {
 		writeJSON(w, http.StatusOK, map[string]any{"projects": out})
 	})))
 	mux.Handle("POST /api/projects", guard(addr, registerProject(reg)))
+	mux.Handle("POST /api/hook-event", guard(addr, hookEvent(reg)))
 	mux.Handle("/api/pre-read", guard(addr, hookJSONMiss(reg, preReadReply{Decision: decisionUnmapped}, preRead, preReadMiss)))
 	mux.Handle("/api/off-trail", guard(addr, hookJSON(reg, struct{}{}, offTrail)))
 	mux.Handle("/api/edited", guard(addr, hookJSON(reg, editedReply{Entries: []signpost{}}, edited)))
@@ -67,6 +70,18 @@ func rowOf(ctx context.Context, p *project.Project) (projectRow, error) {
 		(SELECT COUNT(*) FROM entries WHERE tier != 'dormant'),
 		(SELECT COUNT(*) FROM sessions WHERE ended_at IS NULL),
 		(SELECT COUNT(*) FROM gaps WHERE state = 'open')`).Scan(&row.Entries, &row.OpenSessions, &row.OpenGaps)
+	if err == nil && p.StoreOf("") == view.StoreFiles {
+		// The primary checkout keeps its map in files: its entries are the files' (trails status counts them).
+		err = p.Index("", func(ix *index.Index) error {
+			row.Entries = 0
+			for _, d := range ix.Docs() {
+				if d.Dir == "entries" && !d.Broken && !d.Dormant {
+					row.Entries++
+				}
+			}
+			return nil
+		})
+	}
 	return row, err
 }
 
@@ -167,7 +182,9 @@ func hookJSONMiss(reg *project.Registry, empty any, h func(context.Context, *pro
 		case miss != nil:
 			mctx := r.Context()
 			if p != nil {
-				mctx = view.With(mctx, p.BaseViewer(mctx))
+				bv := p.BaseViewer(mctx)
+				bv.Store = p.StoreOf("")
+				mctx = view.With(mctx, bv)
 			}
 			out, err = miss(mctx, p, in)
 		}
@@ -225,7 +242,7 @@ func preRead(ctx context.Context, st *project.Project, sid string, in map[string
 	if err != nil {
 		return nil, err
 	}
-	anchors, err := anchoringEntries(ctx, st.DB(), scope, rel)
+	anchors, err := anchoringFor(ctx, st, scope, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +295,7 @@ func preReadMiss(ctx context.Context, p *project.Project, in map[string]any) (an
 	if err != nil {
 		return nil, err
 	}
-	anchors, err := anchoringEntries(ctx, p.DB(), scope, repoRelative(p.Paths(), path))
+	anchors, err := anchoringFor(ctx, p, scope, repoRelative(p.Paths(), path))
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +324,7 @@ func offTrail(ctx context.Context, st *project.Project, sid string, in map[strin
 	if err != nil {
 		return nil, err
 	}
-	sp, found, err := anchoredEntry(ctx, st.DB(), scope, rel)
+	sp, found, err := anchoredFor(ctx, st, scope, rel)
 	if err != nil || !found {
 		return struct{}{}, err
 	}
@@ -333,7 +350,7 @@ func edited(ctx context.Context, st *project.Project, sid string, in map[string]
 	if err != nil {
 		return nil, err
 	}
-	all, err := anchoringEntries(ctx, st.DB(), scope, rel)
+	all, err := anchoringFor(ctx, st, scope, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -360,6 +377,22 @@ func anchoringEntries(ctx context.Context, db *sql.DB, scope anchor.Scope, rel s
 	if err != nil {
 		return nil, err
 	}
+	return coveringOf(live, scope, rel), nil
+}
+
+// anchoringFor is anchoringEntries for the call's own map: the checkout's files when it keeps its map there, else the database.
+func anchoringFor(ctx context.Context, p *project.Project, scope anchor.Scope, rel string) ([]signpost, error) {
+	if !onFiles(ctx) {
+		return anchoringEntries(ctx, p.DB(), scope, rel)
+	}
+	var live []anchor.Live
+	if err := withFiles(ctx, p, func(fr *filesReader) error { live = fr.coverSource(ctx, false).live; return nil }); err != nil {
+		return nil, err
+	}
+	return coveringOf(live, scope, rel), nil
+}
+
+func coveringOf(live []anchor.Live, scope anchor.Scope, rel string) []signpost {
 	seen := map[string]bool{}
 	var out []signpost
 	for _, a := range live {
@@ -368,7 +401,7 @@ func anchoringEntries(ctx context.Context, db *sql.DB, scope anchor.Scope, rel s
 			out = append(out, signpost{a.EntryID, a.ReadWhen})
 		}
 	}
-	return out, nil
+	return out
 }
 
 // repoRelative reports p relative to the first bound checkout that contains it, else as given.
@@ -390,6 +423,24 @@ func anchoredEntry(ctx context.Context, db *sql.DB, scope anchor.Scope, rel stri
 	if err != nil {
 		return signpost{}, false, err
 	}
+	sp, ok := deepestCover(live, scope, rel)
+	return sp, ok, nil
+}
+
+// anchoredFor is anchoredEntry for the call's own map, see anchoringFor.
+func anchoredFor(ctx context.Context, p *project.Project, scope anchor.Scope, rel string) (signpost, bool, error) {
+	if !onFiles(ctx) {
+		return anchoredEntry(ctx, p.DB(), scope, rel)
+	}
+	var live []anchor.Live
+	if err := withFiles(ctx, p, func(fr *filesReader) error { live = fr.coverSource(ctx, false).live; return nil }); err != nil {
+		return signpost{}, false, err
+	}
+	sp, ok := deepestCover(live, scope, rel)
+	return sp, ok, nil
+}
+
+func deepestCover(live []anchor.Live, scope anchor.Scope, rel string) (signpost, bool) {
 	var best signpost
 	bestLen := -1
 	for _, a := range live {
@@ -397,13 +448,13 @@ func anchoredEntry(ctx context.Context, db *sql.DB, scope anchor.Scope, rel stri
 			continue
 		}
 		if a.Type != "dir" {
-			return signpost{a.EntryID, a.ReadWhen}, true, nil
+			return signpost{a.EntryID, a.ReadWhen}, true
 		}
 		if len(a.Path) > bestLen {
 			best, bestLen = signpost{a.EntryID, a.ReadWhen}, len(a.Path)
 		}
 	}
-	return best, bestLen >= 0, nil
+	return best, bestLen >= 0
 }
 
 type gapRef struct {
@@ -468,4 +519,29 @@ func stopCheck(ctx context.Context, st *project.Project, sid string, in map[stri
 		edits = append(edits, editRef{e.ID, e.Path})
 	}
 	return stopReply{Open: true, SessionID: sid, Task: task, Blocks: blocks, Gaps: gaps, Edits: edits}, nil
+}
+
+// hookEvent records one event of `trails hook` or the CLI's read; the format is in adapters.md.
+func hookEvent(reg *project.Registry) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var e hookevent.Event
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, hookevent.MaxBytes)).Decode(&e); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_event", "fix": "the body must be one JSON object, see adapters.md"})
+			return
+		}
+		if err := e.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_event", "fix": err.Error()})
+			return
+		}
+		res, err := reg.ApplyHookEvent(r.Context(), e)
+		if errors.Is(err, project.ErrProjectUnknown) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "project_unknown", "fix": "run trails register in the repo"})
+			return
+		}
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
 }

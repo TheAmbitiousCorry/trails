@@ -71,44 +71,125 @@ func Look(ctx context.Context, db *sql.DB, req LookRequest) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	var v View
-	switch {
-	case req.Tag != "" || req.Kind != "":
-		v, err = p.virtual(req, limit)
-	default:
-		id := req.SignID
-		if id == "" && req.EntryID != "" {
-			for _, e := range p.entries {
-				if e.ID == req.EntryID {
-					id = e.SignID
-				}
-			}
-			if id == "" {
-				return View{}, &trail.Refusal{Rule: "unknown_entry", Fix: "entry ids come from a sign; check the id"}
-			}
-		}
-		if id == "" {
-			for sid, s := range p.signs {
-				if s.ParentID == "" {
-					id = sid
-					break
-				}
-			}
-		}
-		if p.signs[id] == nil {
-			return View{}, &trail.Refusal{Rule: "unknown_sign", Fix: "sign ids come from the orient view or a sign's edges; check the id"}
-		}
-		v = p.view(id, req.Depth, req.TaskType)
-	}
+	v, err := p.look(req, limit)
 	if err != nil {
 		return View{}, err
 	}
-	if err := fillStale(ctx, db, &v); err != nil {
+	if err := fillStale(&v, func(sign string) (int, error) { return anchor.StaleCount(ctx, db, sign) }); err != nil {
 		return View{}, err
 	}
+	return sized(v), nil
+}
+
+// SignSpec is a sign of a map that does not live in the database; the first one with no parent is the root.
+type SignSpec struct{ ID, ParentID, Title string }
+
+// EntrySpec is a live entry of such a map. Text is its plain text, one paragraph a line.
+type EntrySpec struct {
+	ID, SignID, Kind, Title, ReadWhen string
+	Tags                              []string
+	Text                              string
+}
+
+// Snapshot is a whole map handed over in memory, for a checkout whose map is its own .trail/ files. Tier and Stale are asked only for what the view shows: Tier for an entry shown as an edge, Stale for a sign shown as an edge, so a call pays for the anchors it displays.
+type Snapshot struct {
+	Signs   []SignSpec
+	Entries []EntrySpec
+	Cap     int
+	Tier    func(entryID string) string
+	Stale   func(signID string) int
+}
+
+// LookFrom is Look over a snapshot, with the same view, rules and refusals.
+func LookFrom(req LookRequest, s Snapshot) (View, error) {
+	if req.Depth == 0 {
+		req.Depth = 1
+	}
+	if req.Depth < 1 || req.Depth > MaxDepth {
+		return View{}, &trail.Refusal{Rule: "depth_cap", Fix: "depth is 1 to 3; look at one sign, then descend"}
+	}
+	p := &project{signs: map[string]*signRow{}, kids: map[string][]string{}, bySign: map[string][]*entryRow{}, df: map[string]int{}}
+	for _, sp := range s.Signs {
+		p.signs[sp.ID] = &signRow{sp.ID, sp.ParentID, sp.Title}
+		if sp.ParentID != "" {
+			p.kids[sp.ParentID] = append(p.kids[sp.ParentID], sp.ID)
+		}
+	}
+	for _, es := range s.Entries {
+		e := &entryRow{ID: es.ID, SignID: es.SignID, Kind: es.Kind, Title: es.Title, ReadWhen: es.ReadWhen, Tags: es.Tags, Text: es.Text}
+		e.Words = len(strings.Fields(e.Text))
+		e.terms = countTerms(e.Text)
+		for t := range e.terms {
+			p.df[t]++
+		}
+		p.entries = append(p.entries, e)
+		p.bySign[e.SignID] = append(p.bySign[e.SignID], e)
+	}
+	p.tier = s.Tier
+	limit := s.Cap
+	if limit < 1 {
+		limit = defaultFanOutCap
+	}
+	v, err := p.look(req, limit)
+	if err != nil {
+		return View{}, err
+	}
+	if err := fillStale(&v, func(sign string) (int, error) { return s.Stale(sign), nil }); err != nil {
+		return View{}, err
+	}
+	return sized(v), nil
+}
+
+// EdgeCountFrom is the number of edges signID holds for the cap in a snapshot.
+func EdgeCountFrom(s Snapshot, signID string) int {
+	p := &project{signs: map[string]*signRow{}, kids: map[string][]string{}, bySign: map[string][]*entryRow{}}
+	for _, sp := range s.Signs {
+		p.signs[sp.ID] = &signRow{sp.ID, sp.ParentID, sp.Title}
+		if sp.ParentID != "" {
+			p.kids[sp.ParentID] = append(p.kids[sp.ParentID], sp.ID)
+		}
+	}
+	for _, es := range s.Entries {
+		e := &entryRow{ID: es.ID, SignID: es.SignID, Kind: es.Kind, Title: es.Title, Tags: es.Tags}
+		p.bySign[e.SignID] = append(p.bySign[e.SignID], e)
+	}
+	return len(p.units(signID))
+}
+
+func sized(v View) View {
 	b, _ := json.MarshalIndent(v, "", "  ")
 	v.Lines = strings.Count(string(b), "\n") + 1
-	return v, nil
+	return v
+}
+
+// look resolves the request against the tree in memory.
+func (p *project) look(req LookRequest, limit int) (View, error) {
+	if req.Tag != "" || req.Kind != "" {
+		return p.virtual(req, limit)
+	}
+	id := req.SignID
+	if id == "" && req.EntryID != "" {
+		for _, e := range p.entries {
+			if e.ID == req.EntryID {
+				id = e.SignID
+			}
+		}
+		if id == "" {
+			return View{}, &trail.Refusal{Rule: "unknown_entry", Fix: "entry ids come from a sign; check the id"}
+		}
+	}
+	if id == "" {
+		for sid, s := range p.signs {
+			if s.ParentID == "" {
+				id = sid
+				break
+			}
+		}
+	}
+	if p.signs[id] == nil {
+		return View{}, &trail.Refusal{Rule: "unknown_sign", Fix: "sign ids come from the orient view or a sign's edges; check the id"}
+	}
+	return p.view(id, req.Depth, req.TaskType), nil
 }
 
 // summaryLine is the first paragraph of the summary entry directly under the sign, else the sign's title.
@@ -190,18 +271,18 @@ func (p *project) view(signID string, depth int, taskType string) View {
 }
 
 // fillStale sets every sign edge's stale count from the anchor package, the one owner of what stale means.
-func fillStale(ctx context.Context, db *sql.DB, v *View) error {
+func fillStale(v *View, count func(sign string) (int, error)) error {
 	for i := range v.Edges {
 		e := &v.Edges[i]
 		if e.Type == "sign" {
-			n, err := anchor.StaleCount(ctx, db, e.ID)
+			n, err := count(e.ID)
 			if err != nil {
 				return err
 			}
 			e.StaleCount = n
 		}
 		if e.Children != nil {
-			if err := fillStale(ctx, db, e.Children); err != nil {
+			if err := fillStale(e.Children, count); err != nil {
 				return err
 			}
 		}
@@ -220,7 +301,7 @@ func anyTagged(es []*entryRow, tag string) bool {
 
 func entryEdge(p *project, e *entryRow) Edge {
 	return Edge{Type: "entry", ID: e.ID, Title: e.Title, ReadWhen: e.ReadWhen, Scent: p.scent([]*entryRow{e}),
-		Tier: e.Tier, Kind: e.Kind, WordCount: e.Words}
+		Tier: p.tierOf(e), Kind: e.Kind, WordCount: e.Words}
 }
 
 func (p *project) signEdge(id string) Edge {
@@ -228,7 +309,7 @@ func (p *project) signEdge(id string) Edge {
 	e := Edge{Type: "sign", ID: id, Title: p.signs[id].Title, Scent: p.scent(sub),
 		ChildCount: len(p.kids[id]) + len(p.bySign[id])}
 	if _, sum := p.summaryLine(id); sum != nil {
-		e.Tier, e.ReadWhen = sum.Tier, sum.ReadWhen
+		e.Tier, e.ReadWhen = p.tierOf(sum), sum.ReadWhen
 	}
 	return e
 }

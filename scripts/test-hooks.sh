@@ -10,7 +10,7 @@ pid2=
 cleanup() { [ -z "$pid" ] || kill "$pid" 2>/dev/null || true; [ -z "$pid2" ] || kill "$pid2" 2>/dev/null || true; rm -rf "$tmp"; }
 trap cleanup EXIT
 # The hooks read these; a developer shell inside Claude Code sets them.
-unset CLAUDE_PROJECT_DIR TRAILS_PORT TRAILS_URL TRAILS_ADDR
+unset CLAUDE_PROJECT_DIR TRAILS_PORT TRAILS_URL TRAILS_ADDR TRAILS_HOME TRAILS_GATE
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 # expect LABEL JQ_FILTER OUTPUT: the filter must print true on the JSON output.
@@ -18,12 +18,19 @@ expect() { [ "$(printf '%s' "$3" | jq -r "$2" 2>/dev/null)" = true ] || fail "$1
 expect_empty() { [ -z "$2" ] || fail "$1: expected no output, got '$2'"; }
 
 (cd server && go build -o "$tmp/trails" ./cmd/trails)
-# The binary the hooks find; a test that needs it missing overrides this.
+# The binary the hooks find; a test that needs it missing overrides this. Everything from here runs under a scratch HOME and TRAILS_HOME, so nothing reads or writes the real ~/.trail.
 export TRAILS_BIN=$tmp/trails
+export HOME=$tmp/home0 TRAILS_HOME=$tmp/trailshome0
+mkdir -p "$HOME"
 mkdir -p "$tmp/repo/src"
 echo 'package a' > "$tmp/repo/src/a.go"
 
-port=$(( 20000 + $(od -An -N2 -tu2 /dev/urandom | tr -d ' ') % 30000 ))
+# Four consecutive scratch ports (the server, the autostarted one, two racing starts). They sit below the kernel's ephemeral range (from 32768), where every curl in this script and every other process on the machine takes its client ports, and each is checked free: a port taken that way makes a server fail to bind and looks like a start-up fault.
+port_busy() { command -v ss >/dev/null 2>&1 && [ -n "$(ss -H -tan "sport = :$1" 2>/dev/null)" ]; }
+while :; do
+  port=$(( 20000 + $(od -An -N2 -tu2 /dev/urandom | tr -d ' ') % 12000 ))
+  port_busy "$port" || port_busy $((port + 1)) || port_busy $((port + 2)) || port_busy $((port + 3)) || break
+done
 url=http://127.0.0.1:$port
 "$tmp/trails" serve --repo "$tmp/repo" --home "$tmp/home" --addr "127.0.0.1:$port" >"$tmp/server.log" 2>&1 &
 pid=$!
@@ -144,9 +151,11 @@ mkdir -p "$fakehome" "$tmp/auto/.trail" "$tmp/noid" "$tmp/fake"
 echo 'autotest' > "$tmp/auto/.trail/id"
 cat > "$tmp/fake/trails" <<'FAKE'
 #!/bin/sh
-# Stand-in for the trails binary: records its arguments and pid, then becomes the real server.
-echo "$*" > "$FAKE_DIR/args"
-echo $$ > "$FAKE_DIR/pid"
+# Stand-in for the trails binary: when started as the server it records its arguments and pid; every command then becomes the real one.
+if [ "$1" = serve ]; then
+  echo "$*" > "$FAKE_DIR/args"
+  echo $$ > "$FAKE_DIR/pid"
+fi
 exec "$REAL_TRAILS" "$@"
 FAKE
 chmod +x "$tmp/fake/trails"
@@ -156,7 +165,7 @@ aport=$(( port + 1 ))
 aurl=http://127.0.0.1:$aport
 nobin="Trails: the trails binary is not on PATH; the MCP entry runs trails mcp, see adapters/README.md"
 auto_hook() { # CWD_DIR -> runs the session-start hook with cwd given in the payload
-  printf '{"session_id":"rt-auto","cwd":"%s"}' "$1" | HOME=$fakehome TRAILS_URL=$aurl TRAILS_BIN=$tmp/fake/trails "$hooks/trails-session-start.sh"
+  printf '{"session_id":"rt-auto","cwd":"%s"}' "$1" | HOME=$fakehome TRAILS_HOME=$fakehome/.trail TRAILS_URL=$aurl TRAILS_BIN=$tmp/fake/trails "$hooks/trails-session-start.sh"
 }
 out=$(auto_hook "$tmp/noid")
 [ "$out" = "Trails: this repo has no .trail/id; run trails register to put it on the trail" ] || fail "no-id session-start: got '$out'"
@@ -168,7 +177,7 @@ Trails runtime_session_id: rt-auto" ] || fail "autostart session-start: got '$ou
 [ "$(cat "$tmp/fake/args")" = "serve --addr 127.0.0.1:$aport" ] || fail "autostart args: got '$(cat "$tmp/fake/args")'"
 [ -f "$fakehome/.trail/server.log" ] || fail "autostart wrote no log under ~/.trail"
 [ "$(curl -sf --max-time 1 "$aurl/api/projects" | jq -c '[.projects[].id]')" = '["autotest"]' ] || fail "autostarted server does not hold exactly the opted-in repo"
-out=$(printf '{"session_id":"rt-auto","cwd":"%s"}' "$tmp/auto" | HOME=$fakehome TRAILS_URL=$aurl TRAILS_BIN=/nonexistent/trails "$hooks/trails-session-start.sh")
+out=$(printf '{"session_id":"rt-auto","cwd":"%s"}' "$tmp/auto" | HOME=$fakehome TRAILS_HOME=$fakehome/.trail TRAILS_URL=$aurl TRAILS_BIN=/nonexistent/trails "$hooks/trails-session-start.sh")
 [ "$out" = "$nobin
 Trails project: autotest
 Trails runtime_session_id: rt-auto" ] || fail "server up, binary missing: got '$out'"
@@ -178,33 +187,12 @@ while curl -sf --max-time 1 -o /dev/null "$aurl/api/projects"; do
   i=$((i + 1)); [ "$i" -lt 50 ] || fail "autostarted server did not stop"
   sleep 0.1
 done
-out=$(printf '{"session_id":"rt-auto","cwd":"%s"}' "$tmp/auto" | HOME=$fakehome TRAILS_URL=$aurl TRAILS_BIN=/nonexistent/trails "$hooks/trails-session-start.sh")
+out=$(printf '{"session_id":"rt-auto","cwd":"%s"}' "$tmp/auto" | HOME=$fakehome TRAILS_HOME=$fakehome/.trail TRAILS_URL=$aurl TRAILS_BIN=/nonexistent/trails "$hooks/trails-session-start.sh")
 [ "$out" = "$nobin
 Trails project: autotest
 Trails runtime_session_id: rt-auto" ] || fail "no server, no binary: got '$out'"
 
-# The address comes from TRAILS_URL, else TRAILS_ADDR, else 127.0.0.1:7777; nothing is read per repo.
-got=$(env -u TRAILS_URL TRAILS_ADDR=127.0.0.1:9123 sh -c '. "$1/trails-common.sh"; trails_init "{\"cwd\":\"$2\"}"; printf %s "$TRAILS_URL"' sh "$hooks" "$tmp/auto")
-[ "$got" = "http://127.0.0.1:9123" ] || fail "common TRAILS_URL from TRAILS_ADDR: got '$got'"
-got=$(env -u TRAILS_URL -u TRAILS_ADDR HOME="$tmp/nohome" sh -c '. "$1/trails-common.sh"; trails_init "{\"cwd\":\"$2\"}"; printf %s "$TRAILS_URL"' sh "$hooks" "$tmp/auto")
-[ "$got" = "http://127.0.0.1:7777" ] || fail "common TRAILS_URL default: got '$got'"
-got=$(env -u TRAILS_URL -u TRAILS_ADDR TRAILS_PORT=9124 sh -c '. "$1/trails-common.sh"; trails_init "{\"cwd\":\"$2\"}"; printf %s "$TRAILS_URL"' sh "$hooks" "$tmp/auto")
-[ "$got" = "http://127.0.0.1:9124" ] || fail "common TRAILS_URL from TRAILS_PORT alone: got '$got'"
-# With no env vars, the address in $HOME/.trail/server wins while its pid is alive; a dead pid falls back to 7777.
-mkdir -p "$tmp/sfhome/.trail"
-printf '127.0.0.1:9555 %s\n' "$$" > "$tmp/sfhome/.trail/server"
-got=$(env -u TRAILS_URL -u TRAILS_ADDR -u TRAILS_PORT HOME="$tmp/sfhome" sh -c '. "$1/trails-common.sh"; trails_init "{\"cwd\":\"$2\"}"; printf %s "$TRAILS_URL"' sh "$hooks" "$tmp/auto")
-[ "$got" = "http://127.0.0.1:9555" ] || fail "common TRAILS_URL from the server file: got '$got'"
-got=$(env -u TRAILS_URL -u TRAILS_ADDR TRAILS_PORT=9124 HOME="$tmp/sfhome" sh -c '. "$1/trails-common.sh"; trails_init "{\"cwd\":\"$2\"}"; printf %s "$TRAILS_URL"' sh "$hooks" "$tmp/auto")
-[ "$got" = "http://127.0.0.1:9124" ] || fail "TRAILS_PORT must win over the server file: got '$got'"
-sleep 0 & deadpid=$!; wait "$deadpid"
-printf '127.0.0.1:9555 %s\n' "$deadpid" > "$tmp/sfhome/.trail/server"
-got=$(env -u TRAILS_URL -u TRAILS_ADDR -u TRAILS_PORT HOME="$tmp/sfhome" sh -c '. "$1/trails-common.sh"; trails_init "{\"cwd\":\"$2\"}"; printf %s "$TRAILS_URL"' sh "$hooks" "$tmp/auto")
-[ "$got" = "http://127.0.0.1:7777" ] || fail "dead-pid server file must fall back to 7777: got '$got'"
-# The project id is found by walking up from a subdirectory.
-mkdir -p "$tmp/auto/deep/er"
-got=$(sh -c '. "$1/trails-common.sh"; trails_init "{\"cwd\":\"$2\"}"; printf "%s %s" "$TRAILS_PROJECT" "$TRAILS_ROOT"' sh "$hooks" "$tmp/auto/deep/er")
-[ "$got" = "autotest $tmp/auto" ] || fail "project id from a subdirectory: got '$got'"
+# The address rule, the runtime id and the project id from a subfolder are tested in server/internal/hook (the script that sourced them is gone).
 
 # Missing-binary line: printed on every run when trails (or TRAILS_BIN) is not found, absent when it is. The tool directory holds the commands the hook needs and no trails.
 mkdir -p "$tmp/tools"
@@ -287,17 +275,20 @@ for s in trails-session-start trails-pre-read trails-off-trail trails-edited tra
   [ "$s" = trails-session-start ] || expect_empty "$s with server down" "$out"
 done
 
-# Timing: ten off-trail hook runs against the live server.
+# Timing: ten off-trail hook runs against the live server. The budget is on the fastest run: a busy machine adds waiting to a run, never takes work out of it, so the minimum is the cost of the hook and the mean is the cost plus whatever else was running. The mean is printed for the record.
 payload=$(printf '{"session_id":"rt-codex","tool_input":{"file_path":"%s/src/a.go"}}' "$tmp/repo")
-start=$(date +%s%N)
-n=0
+n=0; total_us=0; min_us=
 while [ "$n" -lt 10 ]; do
+  t0=$(date +%s%N)
   printf '%s' "$payload" | TRAILS_CONTEXT_FORMAT=hook-json "$hooks/trails-off-trail.sh" >/dev/null
+  us=$(( ($(date +%s%N) - t0) / 1000 ))
+  total_us=$((total_us + us))
+  if [ -z "$min_us" ] || [ "$us" -lt "$min_us" ]; then min_us=$us; fi
   n=$((n + 1))
 done
-mean_us=$(( ($(date +%s%N) - start) / 10000 ))
-echo "trails-off-trail.sh mean wall time over 10 runs: $((mean_us / 1000)).$(printf '%03d' $((mean_us % 1000))) ms"
-[ "$mean_us" -lt 50000 ] || fail "mean wall time over 50 ms"
+mean_us=$((total_us / 10))
+echo "trails-off-trail.sh over 10 runs: mean $((mean_us / 1000)).$(printf '%03d' $((mean_us % 1000))) ms, fastest $((min_us / 1000)).$(printf '%03d' $((min_us % 1000))) ms"
+[ "$min_us" -lt 50000 ] || fail "fastest of 10 runs over 50 ms"
 
 # Shell reads: a PostToolUse Bash payload records an off_trail event per file the command names, and a command naming no file prints nothing.
 echo 'readme' > "$tmp/repo/README.md"
@@ -312,10 +303,6 @@ out=$(printf '{"session_id":"rt-shell","tool_name":"Bash","tool_input":{"command
 expect_empty "shell command naming no file" "$out"
 
 # Subagents: the payload's agent_id extends the runtime id, the start hook prints both lines, and a stop with no open session for that id passes.
-got=$(sh -c '. "$1/trails-common.sh"; trails_session_id "{\"session_id\":\"rt-x\",\"agent_id\":\"ag-1\"}"' sh "$hooks")
-[ "$got" = rt-x/ag-1 ] || fail "subagent runtime id: got '$got'"
-got=$(sh -c '. "$1/trails-common.sh"; trails_session_id "{\"session_id\":\"rt-x\"}"' sh "$hooks")
-[ "$got" = rt-x ] || fail "runtime id without agent_id: got '$got'"
 out=$(printf '{"session_id":"rt-x","agent_id":"ag-1","hook_event_name":"SubagentStart"}' | TRAILS_CONTEXT_FORMAT=hook-json "$hooks/trails-subagent-start.sh")
 expect "subagent start" '.hookSpecificOutput.hookEventName == "SubagentStart" and .hookSpecificOutput.additionalContext == "Trails project: '"$rid"'\nTrails runtime_session_id: rt-x/ag-1"' "$out"
 out=$(printf '{"session_id":"rt-x","agent_id":"ag-1","cwd":"%s"}' "$tmp/noid" | TRAILS_CONTEXT_FORMAT=hook-json "$hooks/trails-subagent-start.sh")
@@ -354,7 +341,8 @@ done
 if kill -0 "$ra" 2>/dev/null; then live=$ra; dead=$rb; liveport=$rp1; deadlog=$tmp/race2.log; else live=$rb; dead=$ra; liveport=$rp2; deadlog=$tmp/race1.log; fi
 rc=0; wait "$dead" || rc=$?
 [ "$rc" -eq 1 ] || { kill "$live" 2>/dev/null || true; fail "second start on one home exited $rc, want 1"; }
-grep -q "a server is starting or running" "$deadlog" || { kill "$live" 2>/dev/null || true; fail "second start on one home did not say a server runs there"; }
+# The refusal reads one of two ways by timing: before the winner has written <home>/server it says a server is starting or running, after it names the address and pid. Both are the one refusal.
+grep -Eq "a server (is starting or running on|already holds) " "$deadlog" || { kill "$live" 2>/dev/null || true; { cat "$deadlog" >&2; fail "second start on one home did not say a server runs there"; }; }
 curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$liveport/api/projects" || { kill "$live" 2>/dev/null || true; fail "the start that got the home is not answering"; }
 kill "$live" 2>/dev/null || true
 wait "$live" 2>/dev/null || true

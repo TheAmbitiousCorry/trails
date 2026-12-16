@@ -20,8 +20,8 @@ func gitOut(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// filesFixture is one project with two checkouts on files, each on its own branch, its .trail/ committed.
-func filesFixture(t *testing.T) (main, linked, addr string, st *store.Store) {
+// writeFixture is one project with two checkouts on files, each on its own branch, its .trail/ committed.
+func writeFixture(t *testing.T) (main, linked, addr string, st *store.Store) {
 	t.Helper()
 	main, linked = gitWorktrees(t)
 	for _, repo := range []string{main, linked} {
@@ -43,7 +43,7 @@ func roundingEntry() map[string]any {
 
 // A write lands as a file in the session's own checkout and nowhere else; the server stages, commits and switches nothing.
 func TestAWriteLandsInTheSessionsOwnCheckoutOnly(t *testing.T) {
-	main, linked, addr, _ := filesFixture(t)
+	main, linked, addr, _ := writeFixture(t)
 	headMain, headLinked := gitOut(t, main, "rev-parse", "HEAD"), gitOut(t, linked, "rev-parse", "HEAD")
 	branchLinked := gitOut(t, linked, "symbolic-ref", "--short", "HEAD")
 	b := newAgentAt(t, addr, linked)
@@ -66,7 +66,7 @@ func TestAWriteLandsInTheSessionsOwnCheckoutOnly(t *testing.T) {
 
 // Through the tools: an update needs the base a read returned, the author cannot confirm, another session must read the words whole first, two sessions verify, and a retract withdraws.
 func TestFilesModeWriteConfirmAndRetract(t *testing.T) {
-	main, _, addr, _ := filesFixture(t)
+	main, _, addr, _ := writeFixture(t)
 	a, b, c := newAgentAt(t, addr, main), newAgentAt(t, addr, main), newAgentAt(t, addr, main)
 	id := a.ok("write", roundingEntry())["entry_id"].(string)
 
@@ -109,7 +109,7 @@ const fakeKey = "AKIA" + "QX7EXAMPLE4FAKE9"
 
 // A secret in any field is refused, and it reaches no file, no journal and no row of the events table, not even as a call's target.
 func TestASecretReachesNoFileAndNoEvent(t *testing.T) {
-	main, _, addr, st := filesFixture(t)
+	main, _, addr, st := writeFixture(t)
 	a := newAgentAt(t, addr, main)
 	for _, args := range []map[string]any{
 		{"parent_sign_id": "billing", "kind": "summary", "title": "Key " + fakeKey, "read_when": "x", "body": "y"},
@@ -146,7 +146,7 @@ func TestASecretReachesNoFileAndNoEvent(t *testing.T) {
 
 // write_sign edits the checkout's map.md, and resolve_gap merges a gap's query into the entry's file; the gap itself stays in the database.
 func TestFilesModeWriteSignAndResolveGap(t *testing.T) {
-	main, _, addr, st := filesFixture(t)
+	main, _, addr, st := writeFixture(t)
 	a, b := newAgentAt(t, addr, main), newAgentAt(t, addr, main)
 	id := a.ok("write", roundingEntry())["entry_id"].(string)
 	s := a.ok("write_sign", map[string]any{"parent_sign_id": "billing", "title": "Totals", "move": []string{id}})

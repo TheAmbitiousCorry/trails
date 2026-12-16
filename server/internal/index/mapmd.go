@@ -12,14 +12,19 @@ import (
 
 // readMap reads the sign tree of .trail/map.md the way the server's map reader does (a bullet under "# Signs", two spaces per level, its id doc.SignID of its title), but never stops at a fault: it returns the sign ids it found, nil when there is no "# Signs", and an error for a sign listed twice, which the server refuses to open. A merge of two branches that each added the same sign, or moved one, leaves exactly that.
 // It also returns each sign's parent and title, the first listing of a sign counting, for the path from the root to a sign.
-// order lists the signs as map.md lists them and lines the line of each.
-func readMap(root string) (signs map[string]bool, tree map[string]SignStep, order []string, lines map[string]int, out []doc.Problem) {
+// lines is the map.md line of each sign, for a problem about it.
+func readMap(root string) (map[string]bool, map[string]SignStep, []doc.Problem, []string, []Tag, map[string]int) {
 	const rel = ".trail/map.md"
 	b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 	if err != nil {
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil
 	}
-	tree = map[string]SignStep{}
+	tree := map[string]SignStep{}
+	var signs map[string]bool
+	var out []doc.Problem
+	var order []string
+	var tags []Tag
+	inTags := false
 	first := map[string]int{}
 	parentOf := map[string]string{}
 	var stack []string
@@ -29,6 +34,7 @@ func readMap(root string) (signs map[string]bool, tree map[string]SignStep, orde
 		text := strings.TrimRight(raw, " \t\r")
 		if strings.HasPrefix(text, "# ") {
 			inSigns = strings.TrimSpace(text[2:]) == "Signs"
+			inTags = strings.TrimSpace(text[2:]) == "Tags"
 			if inSigns && signs == nil {
 				signs = map[string]bool{}
 			}
@@ -36,6 +42,13 @@ func readMap(root string) (signs map[string]bool, tree map[string]SignStep, orde
 			continue
 		}
 		rest := strings.TrimLeft(text, " ")
+		if inTags && strings.HasPrefix(rest, "- ") {
+			id, desc, _ := strings.Cut(strings.TrimSpace(rest[2:]), ":")
+			if id = strings.TrimSpace(id); id != "" {
+				tags = append(tags, Tag{ID: id, Description: strings.TrimSpace(desc)})
+			}
+			continue
+		}
 		if !inSigns || !(rest == "-" || strings.HasPrefix(rest, "- ")) {
 			continue
 		}
@@ -65,10 +78,10 @@ func readMap(root string) (signs map[string]bool, tree map[string]SignStep, orde
 		}
 		first[id], parentOf[id] = n, parent
 		signs[id] = true
-		tree[id] = SignStep{ID: parent, Title: title}
 		order = append(order, id)
+		tree[id] = SignStep{ID: parent, Title: title}
 	}
-	return signs, tree, order, first, out
+	return signs, tree, out, order, tags, first
 }
 
 // SignStep is one sign on a path from the root; in the tree readMap builds, ID holds the parent's id.
@@ -93,17 +106,24 @@ func (ix *Index) SignPath(sign, root string) []SignStep {
 	return append([]SignStep{{ID: "root", Title: root}}, path...)
 }
 
-// Signs lists the signs map.md lists, in its order, each with its parent's id ("root" for a top bullet) and its title; nil when map.md has no "# Signs". The root itself is never listed and always exists.
-func (ix *Index) Signs() []SignStep {
-	if ix.signs == nil {
-		return nil
-	}
-	out := make([]SignStep, 0, len(ix.signOrder))
+// Tag is a tag the map defines, `- id: description` under "# Tags" in map.md.
+type Tag struct{ ID, Description string }
+
+// SignInfo is one sign of map.md: its id, its parent's id ("root" for a top-level sign) and its title.
+type SignInfo struct{ ID, Parent, Title string }
+
+// SignList is every sign map.md lists, in file order (a parent before its children). Nil when map.md has no "# Signs".
+func (ix *Index) SignList() []SignInfo {
+	out := make([]SignInfo, 0, len(ix.signOrder))
 	for _, id := range ix.signOrder {
-		out = append(out, SignStep{ID: id, Title: ix.signTree[id].Title})
+		st := ix.signTree[id]
+		out = append(out, SignInfo{ID: id, Parent: st.ID, Title: st.Title})
 	}
 	return out
 }
+
+// Tags is the vocabulary map.md defines, in file order.
+func (ix *Index) Tags() []Tag { return ix.tags }
 
 // SignParent is the parent id of a listed sign ("root" for a top bullet); false for the root and for a sign map.md does not list.
 func (ix *Index) SignParent(id string) (string, bool) {

@@ -95,6 +95,9 @@ type tagRow struct {
 }
 
 func (a *api) tags(r *http.Request) (any, error) {
+	if a.filesMode() {
+		return a.tagsFiles(r.Context())
+	}
 	list, err := collect(r.Context(), a.st.DB, `WITH used(tag, n) AS (
 			SELECT j.value, COUNT(*) FROM entries e, json_each(e.tags_json) j WHERE e.tier != 'dormant' GROUP BY j.value),
 		names(tag) AS (SELECT tag FROM used UNION SELECT id FROM tags)

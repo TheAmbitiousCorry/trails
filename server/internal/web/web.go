@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"sort"
 	"strings"
 
 	"github.com/TheAmbitiousCorry/trails/internal/project"
@@ -61,34 +62,47 @@ func handle(fn func(*http.Request) (any, error)) http.Handler {
 	})
 }
 
+// routeTable is every JSON route of the browser, by "METHOD /route". Register wraps every one that is not a GET, except the sweep, in mapWrite, so a route added with another method is still refused in a project that moved.
+var routeTable = map[string]func(*api, *http.Request) (any, error){
+	"GET /map":                     (*api).siteMap,
+	"GET /search":                  (*api).search,
+	"GET /graph":                   (*api).graph,
+	"GET /problems":                (*api).problems,
+	"GET /signs/{id}":              (*api).sign,
+	"GET /entries/{id}":            (*api).entry,
+	"GET /entries/{id}/snippet":    (*api).snippet,
+	"GET /sessions":                (*api).sessions,
+	"GET /sessions/{id}":           (*api).session,
+	"GET /gaps":                    (*api).gaps,
+	"GET /provisional":             (*api).provisional,
+	"GET /staged":                  (*api).staged,
+	"GET /tags":                    (*api).tags,
+	"GET /rejections":              (*api).rejections,
+	"GET /dismissals":              (*api).dismissals,
+	"POST /signs":                  (*api).createSign,
+	"POST /entries/{id}":           (*api).edit,
+	"POST /entries/{id}/confirm":   (*api).confirm,
+	"POST /sweep":                  (*api).sweep,
+	"POST /entries/{id}/supersede": (*api).supersede,
+	"POST /entries/{id}/promote":   (*api).promote,
+}
+
+// Routes lists "METHOD /route" for every JSON route of the browser, sorted, so a test can walk them all.
+func Routes() []string {
+	out := make([]string, 0, len(routeTable))
+	for p := range routeTable {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Register mounts the API and the embedded front end on mux, each behind guard.
 // Every data route lives under /api/p/{project}/ and acts on the project that id names in reg.
 func Register(mux *http.ServeMux, reg *project.Registry, guard func(http.Handler) http.Handler) {
-	routes := map[string]func(*api, *http.Request) (any, error){
-		"GET /map":                     (*api).siteMap,
-		"GET /search":                  (*api).search,
-		"GET /graph":                   (*api).graph,
-		"GET /signs/{id}":              (*api).sign,
-		"GET /entries/{id}":            (*api).entry,
-		"GET /entries/{id}/snippet":    (*api).snippet,
-		"GET /sessions":                (*api).sessions,
-		"GET /sessions/{id}":           (*api).session,
-		"GET /gaps":                    (*api).gaps,
-		"GET /provisional":             (*api).provisional,
-		"GET /staged":                  (*api).staged,
-		"GET /tags":                    (*api).tags,
-		"GET /rejections":              (*api).rejections,
-		"GET /dismissals":              (*api).dismissals,
-		"POST /signs":                  (*api).createSign,
-		"POST /entries/{id}":           (*api).edit,
-		"POST /entries/{id}/confirm":   (*api).confirm,
-		"POST /sweep":                  (*api).sweep,
-		"POST /entries/{id}/supersede": (*api).supersede,
-		"POST /entries/{id}/promote":   (*api).promote,
-	}
-	for pattern, fn := range routes {
+	for pattern, fn := range routeTable {
 		method, route, _ := strings.Cut(pattern, " ")
-		if method == "POST" && route != "/sweep" {
+		if method != "GET" && route != "/sweep" {
 			fn = mapWrite(fn)
 		}
 		mux.Handle(method+" /api/p/{project}"+route, guard(withProject(reg, fn)))

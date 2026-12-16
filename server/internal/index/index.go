@@ -43,7 +43,8 @@ type Index struct {
 	layout      []doc.Problem       // unknown files and folders under .trail/, from the last Refresh
 	signs       map[string]bool     // the sign ids map.md lists, nil when it has no "# Signs"
 	signTree    map[string]SignStep // each listed sign's parent id and title
-	signOrder   []string            // the listed signs in map.md order
+	signOrder   []string            // the sign ids in the order map.md lists them
+	tags        []Tag               // the tags map.md defines
 	signLine    map[string]int      // the map.md line of each listed sign
 	mapProblems []doc.Problem
 	cache       *view    // links and states across files, dropped when a refresh changes anything
@@ -186,7 +187,7 @@ func (ix *Index) Refresh() (int, error) {
 	}
 	if !ix.only {
 		ix.layout = layoutProblems(ix.Root)
-		ix.signs, ix.signTree, ix.signOrder, ix.signLine, ix.mapProblems = readMap(ix.Root)
+		ix.signs, ix.signTree, ix.mapProblems, ix.signOrder, ix.tags, ix.signLine = readMap(ix.Root)
 	}
 	for _, dir := range st.Docs {
 		n, err := ix.refreshDocs(dir, realRoot, seen)
@@ -449,6 +450,7 @@ func (ix *Index) Docs() []*doc.Doc {
 // Problems returns every problem in every file, plus the references that point at no entry, sorted by path and line.
 func (ix *Index) Problems() []doc.Problem {
 	out := append(append(append([]doc.Problem(nil), ix.settings...), ix.layout...), ix.mapProblems...)
+	out = append(out, indexProblems(ix.Root)...)
 	entries := map[string]bool{}
 	for _, f := range ix.files {
 		out = append(out, f.problems...)

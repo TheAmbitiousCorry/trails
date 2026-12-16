@@ -28,6 +28,12 @@ type Project struct {
 	ancestors sync.Map
 	// idx holds one index per checkout that read from its files.
 	idx indexes
+	// hookSeen holds the ids of the hook events recorded lately.
+	hookSeen seenIDs
+	// drainMu keeps two drains of the pending file from applying the same drain file at once.
+	drainMu sync.Mutex
+	// hookMu makes the check for a recorded hook event and its write one step.
+	hookMu sync.Mutex
 	// sweeping serialises the periodic sweep and a forced one.
 	sweeping sync.Mutex
 }
@@ -84,3 +90,6 @@ func (p *Project) OpenSession(ctx context.Context, runtimeID string) (id, starte
 	}
 	return id, startedAt, err == nil, err
 }
+
+// SetFetcher replaces what url anchors are fetched with; tests use it to count and stall fetches.
+func (p *Project) SetFetcher(f anchor.Fetcher) { p.fetch = f }

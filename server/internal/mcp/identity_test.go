@@ -63,7 +63,7 @@ func TestSessionsOfOneRuntimeConfirmAsOne(t *testing.T) {
 
 // In files mode the author is still the author after trails mv renames the entry, after its words become a conflict copy, and after write_sign moves it; and sessions of one runtime count once.
 func TestFilesModeSelfFollowsTheWordsAndOneRuntimeCountsOnce(t *testing.T) {
-	main, _, addr, _ := filesFixture(t)
+	main, _, addr, _ := writeFixture(t)
 	a := newAgentRT(t, addr, main, "rt-1")
 	id := a.ok("write", roundingEntry())["entry_id"].(string)
 	again := newAgentRT(t, addr, main, "rt-1")
@@ -104,7 +104,7 @@ func TestUnreadSaysConfirmingNeedsTheMCPRead(t *testing.T) {
 	_, addr := startServer(t)
 	author := newAgent(t, addr, "")
 	id := author.writeDecision("Ship weekly", "We ship on Fridays.")
-	main, _, faddr, _ := filesFixture(t)
+	main, _, faddr, _ := writeFixture(t)
 	fid := newAgentAt(t, faddr, main).ok("write", roundingEntry())["entry_id"].(string)
 	for _, txt := range []string{
 		newAgent(t, addr, "").refused("confirm", map[string]any{"entry_id": id}, "unread"),

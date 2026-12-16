@@ -24,6 +24,7 @@ type Settings struct {
 
 	RoadmapNowCap  int // most roadmap items in the now lane, default 3
 	RoadmapNextCap int // most in the next lane, default 8
+	FanOutCap      int // most edges a sign holds, 0 for the server's default of 8
 
 	// Numbers holds the database settings that moved here (fan_out_cap, the thresholds, cap_<kind>_words) as written; see Number.
 	Numbers map[string]float64
@@ -102,6 +103,9 @@ func LoadSettings(root string) (Settings, []doc.Problem) {
 					st.Numbers = map[string]float64{}
 				}
 				st.Numbers[k.Value] = f
+				if k.Value == "fan_out_cap" && f >= 1 {
+					st.FanOutCap = int(f)
+				}
 				continue
 			}
 			sev := doc.Error

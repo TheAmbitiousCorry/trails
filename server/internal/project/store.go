@@ -128,13 +128,13 @@ func (p *Project) LateWrites() (int, string) {
 	return p.late, p.lateSince
 }
 
-// StoreRefusal is the refusal for a write to the database in a checkout whose map lives in store, nil for a project that never moved. A branch from before the export would put the write where no other checkout reads it; a checkout on files keeps its map in .trail/, which this server does not write yet.
+// StoreRefusal is the refusal for a write to the database in a checkout whose map lives in store, nil for a project that never moved. A branch from before the export would put the write where no other checkout reads it; a checkout on files keeps its map in .trail/, which the MCP writes through internal/mapwrite and the browser does not.
 func StoreRefusal(store string) *trail.Refusal {
 	switch store {
 	case view.StoreMoved:
 		return &trail.Refusal{Rule: "store_moved", Fix: "this project's map has moved to .trail/ files and this branch is from before the move, so it is read-only: merge or rebase it onto the branch that holds the export (its .trail/settings.yml says store: files), then write again"}
 	case view.StoreFiles:
-		return &trail.Refusal{Rule: "store_files", Fix: "this checkout keeps its map in .trail/ files (store: files) and this server does not write them yet: edit the file under .trail/, run trails check, and commit it with the code"}
+		return &trail.Refusal{Rule: "store_files", Fix: "this checkout keeps its map in .trail/ files (store: files), and the browser does not change them: an agent writes them with the MCP's write, write_sign, confirm and resolve_gap, or edit the file under .trail/, run trails check, and commit it with the code"}
 	}
 	return nil
 }

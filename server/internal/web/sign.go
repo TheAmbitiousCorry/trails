@@ -37,6 +37,9 @@ var kindOrder = map[string]int{"summary": 0, "decision": 1, "procedure": 2, "exa
 func (a *api) sign(r *http.Request) (any, error) {
 	ctx, db := r.Context(), a.st.DB
 	id := r.PathValue("id")
+	if a.filesMode() {
+		return a.signFiles(ctx, id)
+	}
 	view, err := signs.Look(ctx, db, signs.LookRequest{SignID: id, Depth: 1})
 	var ref *trail.Refusal
 	if errors.As(err, &ref) {
