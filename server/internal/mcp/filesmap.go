@@ -6,11 +6,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/TheAmbitiousCorry/trails/internal/anchor"
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
+	"github.com/TheAmbitiousCorry/trails/internal/filesview"
 	"github.com/TheAmbitiousCorry/trails/internal/index"
 	"github.com/TheAmbitiousCorry/trails/internal/project"
 	"github.com/TheAmbitiousCorry/trails/internal/signs"
@@ -25,97 +25,17 @@ func onFiles(ctx context.Context) bool { return view.From(ctx).Store == view.Sto
 func withFiles(ctx context.Context, p *project.Project, fn func(fr *filesReader) error) error {
 	return p.Index(view.From(ctx).Checkout, func(ix *index.Index) error {
 		base := p.Checker()
-		fr := &filesReader{ix: ix, checker: anchor.Checker{Repo: ix.Root, Fetcher: base.Fetcher, Paths: base.Paths}, root: filepath.Base(p.Repo()), tiers: map[*doc.Doc]string{}}
-		return fn(fr)
+		checker := anchor.Checker{Repo: ix.Root, Fetcher: base.Fetcher, Paths: base.Paths}
+		root := filepath.Base(p.Repo())
+		return fn(&filesReader{Reader: filesview.New(ix, checker, root), ix: ix, checker: checker, root: root})
 	})
-}
-
-// liveEntries are the entry files that show on signs: parsed, not dormant, oldest first as the database orders them.
-func (fr *filesReader) liveEntries() []*doc.Doc {
-	var out []*doc.Doc
-	for _, d := range fr.ix.Docs() {
-		if d.Dir == "entries" && !d.Broken && !d.Dormant {
-			out = append(out, d)
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Created != out[j].Created {
-			return out[i].Created < out[j].Created
-		}
-		return out[i].ID < out[j].ID
-	})
-	return out
-}
-
-// signOf is the sign an entry hangs under: the root for one with no sign or a sign map.md does not list (trails check reports that).
-func (fr *filesReader) signOf(d *doc.Doc, known map[string]bool) string {
-	if d.Sign == "" || !known[d.Sign] {
-		return "root"
-	}
-	return d.Sign
-}
-
-// paragraphs is a body as plain lines, one paragraph a line, the form a sign's summary line and scent are cut from.
-func paragraphs(body string) string {
-	var out []string
-	for _, p := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n\n") {
-		if f := strings.Join(strings.Fields(p), " "); f != "" {
-			out = append(out, f)
-		}
-	}
-	return strings.Join(out, "\n")
-}
-
-// snapshot is the checkout's map as the signs package takes it.
-func (fr *filesReader) snapshot(ctx context.Context) (signs.Snapshot, map[string]*doc.Doc) {
-	s := signs.Snapshot{Signs: []signs.SignSpec{{ID: "root", Title: fr.root}}}
-	known := map[string]bool{"root": true}
-	for _, si := range fr.ix.SignList() {
-		s.Signs = append(s.Signs, signs.SignSpec{ID: si.ID, ParentID: si.Parent, Title: si.Title})
-		known[si.ID] = true
-	}
-	byID := map[string]*doc.Doc{}
-	signOf := map[string]string{}
-	for _, d := range fr.liveEntries() {
-		sign := fr.signOf(d, known)
-		byID[d.ID] = d
-		signOf[d.ID] = sign
-		s.Entries = append(s.Entries, signs.EntrySpec{ID: d.ID, SignID: sign, Kind: d.Kind, Title: d.Title, ReadWhen: d.ReadWhen,
-			Tags: append([]string{}, d.Tags...), Text: paragraphs(d.Body)})
-	}
-	parent := map[string]string{}
-	for _, sp := range s.Signs {
-		parent[sp.ID] = sp.ParentID
-	}
-	s.Tier = func(id string) string {
-		if d := byID[id]; d != nil {
-			return fr.tier(ctx, d)
-		}
-		return ""
-	}
-	s.Stale = func(sign string) int {
-		n := 0
-		for _, e := range s.Entries {
-			for cur := e.SignID; cur != ""; cur = parent[cur] {
-				if cur == sign {
-					if fr.tier(ctx, byID[e.ID]) == "stale" {
-						n++
-					}
-					break
-				}
-			}
-		}
-		return n
-	}
-	s.Cap = fr.ix.Settings.FanOutCap
-	return s, byID
 }
 
 // lookFiles is look for a checkout whose map is its own files: the same view and rules as signs.Look, over map.md and the entry files.
 func lookFiles(ctx context.Context, p *project.Project, in lookIn) (any, error) {
 	var v signs.View
 	err := withFiles(ctx, p, func(fr *filesReader) error {
-		snap, _ := fr.snapshot(ctx)
+		snap, _ := fr.Snapshot(ctx)
 		var err error
 		v, err = signs.LookFrom(signs.LookRequest{SignID: in.SignID, EntryID: in.EntryID, Tag: in.Tag, Kind: in.Kind,
 			Within: in.Within, Depth: in.Depth, TaskType: in.TaskType}, snap)
@@ -132,7 +52,7 @@ func orientFiles(ctx context.Context, p *project.Project) (orient, error) {
 	o := orient{Tags: []tagDef{}, HowToWalk: howToWalk}
 	var problem string
 	err := withFiles(ctx, p, func(fr *filesReader) error {
-		snap, byID := fr.snapshot(ctx)
+		snap, byID := fr.Snapshot(ctx)
 		o.RootSign = signRef{ID: "root", Title: fr.root}
 		o.EdgeCount = signs.EdgeCountFrom(snap, "root")
 		o.EntryCount = len(snap.Entries)
@@ -140,7 +60,7 @@ func orientFiles(ctx context.Context, p *project.Project) (orient, error) {
 			o.Tags = append(o.Tags, tagDef{ID: t.ID, Description: t.Description})
 		}
 		for _, d := range byID {
-			if fr.tier(ctx, d) == "stale" {
+			if fr.Tier(ctx, d) == "stale" {
 				o.StaleCount++
 			}
 		}
@@ -186,47 +106,19 @@ func orientFiles(ctx context.Context, p *project.Project) (orient, error) {
 	return o, nil
 }
 
-// searchFiles is search over the checkout's files: entries, plans, roadmap items, decisions and the sections of the docs folders, ranked by the index, only the good matches shown. A miss opens a gap as it does anywhere.
+// searchFiles is search over the checkout's files, see filesview.Reader.SearchHits. A miss opens a gap as it does anywhere.
 func searchFiles(ctx context.Context, p *project.Project, in searchIn, limit int) (searchOut, error) {
 	out := searchOut{Hits: []searchHit{}}
 	err := withFiles(ctx, p, func(fr *filesReader) error {
-		all, err := fr.ix.Search(in.Query, "")
-		if err != nil {
-			return nil
-		}
 		read, err := trail.FullReadIDs(ctx, p.DB(), in.SessionID)
 		if err != nil {
 			return err
 		}
-		known := map[string]bool{"root": true}
-		for _, si := range fr.ix.SignList() {
-			known[si.ID] = true
-		}
-		for _, h := range all {
-			if !h.Good || len(out.Hits) >= limit {
-				continue
-			}
-			d := h.Doc
-			if d.Dir == "entries" && (d.Dormant || d.Broken) {
-				continue
-			}
-			hit := searchHit{}
-			hit.EntryID, hit.Title, hit.ReadWhen, hit.Kind = h.Ref(), d.Title, d.ReadWhen, d.Kind
-			hit.SignPath = []string{}
-			if h.Section != nil {
-				hit.Title = strings.TrimSpace(h.Section.Heading)
-				hit.Kind = "spec"
-			}
-			if hit.Kind == "" {
-				hit.Kind = "spec"
-			}
-			if d.Dir == "entries" {
-				hit.Tier = fr.tier(ctx, d)
-				for _, st := range fr.ix.SignPath(fr.signOf(d, known), fr.root) {
-					hit.SignPath = append(hit.SignPath, st.Title)
-				}
-				for _, c := range fr.chain(d) {
-					hit.Requires = append(hit.Requires, prereqRef{entryRef: entryRef{c.ID, c.Title, fr.tier(ctx, c), c.ReadWhen}, Read: read[c.ID]})
+		for _, h := range fr.SearchHits(ctx, in.Query, limit) {
+			hit := searchHit{Hit: h}
+			if d, _, err := fr.ix.Resolve(h.EntryID); err == nil && d.Dir == "entries" {
+				for _, c := range fr.Chain(d) {
+					hit.Requires = append(hit.Requires, prereqRef{entryRef: entryRef{c.ID, c.Title, fr.Tier(ctx, c), c.ReadWhen}, Read: read[c.ID]})
 				}
 			}
 			out.Hits = append(out.Hits, hit)
@@ -262,8 +154,8 @@ func (fr *filesReader) coverSource(ctx context.Context, withStale bool) *coverSo
 		known[si.ID] = true
 	}
 	src := &coverSource{tree: t}
-	for _, d := range fr.liveEntries() {
-		sign := fr.signOf(d, known)
+	for _, d := range fr.LiveEntries() {
+		sign := fr.SignOf(d, known)
 		for _, a := range d.Anchors {
 			switch a.Type {
 			case "file", "range", "dir":
