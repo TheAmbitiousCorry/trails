@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -96,4 +97,21 @@ func TestFilesModeSelfFollowsTheWordsAndOneRuntimeCountsOnce(t *testing.T) {
 	}
 	a.readFull("rounding-copy")
 	a.refused("confirm", map[string]any{"entry_id": "rounding-copy"}, "self")
+}
+
+// unread names the way out: only the MCP read tool records the words a confirmation needs; a trails read at the shell does not.
+func TestUnreadSaysConfirmingNeedsTheMCPRead(t *testing.T) {
+	_, addr := startServer(t)
+	author := newAgent(t, addr, "")
+	id := author.writeDecision("Ship weekly", "We ship on Fridays.")
+	main, _, faddr, _ := filesFixture(t)
+	fid := newAgentAt(t, faddr, main).ok("write", roundingEntry())["entry_id"].(string)
+	for _, txt := range []string{
+		newAgent(t, addr, "").refused("confirm", map[string]any{"entry_id": id}, "unread"),
+		newAgentAt(t, faddr, main).refused("confirm", map[string]any{"entry_id": fid}, "unread"),
+	} {
+		if !strings.Contains(txt, "the MCP read tool") || !strings.Contains(txt, "trails read") {
+			t.Errorf("unread = %q, want it to say a confirm needs the MCP read tool and a trails read does not count", txt)
+		}
+	}
 }

@@ -12,6 +12,9 @@ import (
 	"github.com/TheAmbitiousCorry/trails/internal/store"
 )
 
+// unreadFix names the only read that counts: a shell `trails read` clears the hooks' read gate but records no words, so it cannot back a confirmation.
+const unreadFix = "read it in this session with the MCP read tool at depth full (a trails read at the shell does not count for confirm), check it against its anchors, then confirm"
+
 // agentPromotion is how many distinct agents must confirm a provisional entry to verify it; sessions sharing a runtime id are one agent (see Peers).
 const agentPromotion = 2
 
@@ -46,7 +49,7 @@ func Confirm(ctx context.Context, db *sql.DB, c anchor.Checker, sessionID, entry
 		return ConfirmResult{}, err
 	}
 	if !seen {
-		return ConfirmResult{}, &Refusal{Rule: "unread", Fix: "read it at depth full first, check it against its anchors, then confirm"}
+		return ConfirmResult{}, &Refusal{Rule: "unread", Fix: unreadFix}
 	}
 	if err := reanchor(ctx, db, c, entryID); err != nil {
 		return ConfirmResult{}, err

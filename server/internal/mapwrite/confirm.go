@@ -107,7 +107,7 @@ func Confirm(ctx context.Context, env Env, s Session, ref string, retract bool) 
 			return ConfirmResult{}, err
 		}
 		if !read {
-			return ConfirmResult{}, refusal("unread", "read it at depth full first, check it against its anchors, then confirm; a read of an earlier version, a section or a summary does not count")
+			return ConfirmResult{}, refusal("unread", "read it in this session with the MCP read tool at depth full (a trails read at the shell does not count for confirm), check it against its anchors, then confirm; a read of an earlier version, a section or a summary does not count")
 		}
 		if held(false) {
 			return result(ix, d), nil
