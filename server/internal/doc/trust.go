@@ -3,6 +3,7 @@ package doc
 import (
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Trust is what the committed confirmation lines say about a unit's current text. It is read from the files alone, so it reads the same on every computer; whoever can commit can write a line, and the diff of confirm/ is the control.
@@ -11,6 +12,11 @@ type Trust struct {
 	User     bool     // a user's line holds
 	Agents   []string // distinct agent sessions whose lines hold
 	Export   bool     // a line the export wrote with the database's verdict holds
+
+	// Held is true when any line holds, of any signer: the unit is confirmed even if not yet verified. Seen is the `seen` map of the newest such line, which step 8's drift reads.
+	Held bool
+	Seen map[string]string
+	at   time.Time
 }
 
 // Promoted is who made the unit verified, as the database recorded it: user, agents, or "" for none or an export line.
@@ -59,6 +65,7 @@ func Judge(lines []Confirm, kind, text string, exportOK func(Confirm) bool) Trus
 		if l.Export != "" && (exportOK == nil || !exportOK(l)) {
 			continue // a line that claims the export but is not in its record
 		}
+		counted := true
 		switch {
 		case strings.HasPrefix(l.By, "user:"):
 			t.User = true
@@ -69,6 +76,11 @@ func Judge(lines []Confirm, kind, text string, exportOK func(Confirm) bool) Trus
 			}
 		case l.By == "export" && l.Export != "":
 			t.Export = true
+		default:
+			counted = false
+		}
+		if counted && (!t.Held || !l.at.Before(t.at)) {
+			t.Held, t.Seen, t.at = true, l.Seen, l.at
 		}
 	}
 	t.Verified = t.User || len(t.Agents) >= 2 || t.Export

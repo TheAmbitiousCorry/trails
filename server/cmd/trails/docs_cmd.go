@@ -11,7 +11,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/TheAmbitiousCorry/trails/internal/anchor"
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
+	"github.com/TheAmbitiousCorry/trails/internal/filesview"
 	"github.com/TheAmbitiousCorry/trails/internal/hookevent"
 	"github.com/TheAmbitiousCorry/trails/internal/index"
 )
@@ -122,7 +124,18 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	errs, warns := 0, 0
-	for _, p := range ix.Problems() {
+	ps := ix.Problems()
+	r := filesview.New(ix, anchor.Checker{Repo: ix.Root}, "")
+	for _, d := range ix.Docs() {
+		if found := r.Drift(context.Background(), d); len(found) > 0 {
+			why := make([]string, len(found))
+			for i, f := range found {
+				why[i] = f.Why
+			}
+			ps = append(ps, doc.Problem{Path: d.Path, Line: 1, Rule: "drift", Severity: doc.Warning, Msg: strings.Join(why, "; ")})
+		}
+	}
+	for _, p := range ps {
 		fmt.Fprintln(stdout, p)
 		if p.Severity == doc.Error {
 			errs++

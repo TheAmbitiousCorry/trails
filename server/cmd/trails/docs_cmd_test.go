@@ -3,9 +3,13 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/TheAmbitiousCorry/trails/internal/doc"
+	"github.com/TheAmbitiousCorry/trails/internal/index"
 )
 
 const fixtureRepo = "../../internal/index/testdata/repo"
@@ -128,5 +132,63 @@ func TestRepoPathWithSpacesAndFromAWorktree(t *testing.T) {
 	}
 	if code, out, _ := runCmd(t, look, "--path", "a b/c d/x.go"); code != 0 || !strings.Contains(out, "nothing names") {
 		t.Fatalf("look: %d %q", code, out)
+	}
+}
+
+// check names each confirmed unit whose linked code moved past the gate since the confirmation, as one warning, and still exits 0.
+func TestCheckWarnsOnceForAConfirmedUnitThatDrifted(t *testing.T) {
+	dir := t.TempDir()
+	lines := func(rewrite int) string {
+		var b strings.Builder
+		for i := 1; i <= 60; i++ {
+			if i <= rewrite {
+				b.WriteString("changed\n")
+			} else {
+				b.WriteString("line\n")
+			}
+		}
+		return b.String()
+	}
+	put := func(rel, text string) {
+		p := filepath.Join(dir, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(text), 0o644)
+	}
+	gitIn := func(args ...string) string {
+		out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	put(".trail/id", "p\n")
+	put(".trail/map.md", "# Signs\n\n- Billing\n")
+	put("src/pkg/x.go", lines(0))
+	put(".trail/entries/rule.md", "---\nkind: summary\nsign: billing\ntitle: Rule\nread_when: you change src/pkg\nanchors:\n  - dir: src/pkg\n---\nOne rule.\n")
+	gitIn("init", "-q", "-b", "main")
+	gitIn("add", "-A")
+	gitIn("commit", "-q", "-m", "base")
+	ix := index.New(dir)
+	if _, err := ix.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	d, _, err := ix.Resolve("rule")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(".trail/confirm/entry/rule.jsonl", `{"unit":"entry:rule","text":"`+doc.UnitHash(d)+`","by":"user:corry","at":"2026-12-16T10:00:00Z","seen":{"src/pkg":"tree:`+gitIn("rev-parse", "HEAD:src/pkg")+`"}}`+"\n")
+
+	if code, out, _ := runCmd(t, check, "--repo", dir); code != 0 || strings.Contains(out, "drift") {
+		t.Fatalf("nothing moved: code %d out %q", code, out)
+	}
+	put("src/pkg/x.go", lines(5))
+	if code, out, _ := runCmd(t, check, "--repo", dir); code != 0 || strings.Contains(out, "drift") {
+		t.Fatalf("five lines of 60: code %d out %q", code, out)
+	}
+	put("src/pkg/x.go", lines(20))
+	code, out, _ := runCmd(t, check, "--repo", dir)
+	want := ".trail/entries/rule.md:1: warning: src/pkg/ changed by 20 of 60 lines since it was confirmed (drift)"
+	if code != 0 || strings.Count(out, "(drift)") != 1 || !strings.Contains(out, want) || !strings.Contains(out, "0 errors, 1 warnings") {
+		t.Fatalf("a rewrite: code %d out %q, want %q", code, out, want)
 	}
 }

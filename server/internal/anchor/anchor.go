@@ -207,8 +207,16 @@ func (c Checker) hashOf(ctx context.Context, a Anchor, kind string) (string, err
 
 // tracked hashes the paths git tracks under dir that are regular files here (or, with Ref, in that commit's tree), so an untracked or ignored file never moves it and two clones at one commit agree.
 func (c Checker) tracked(ctx context.Context, dir string) (string, error) {
+	files, err := c.trackedFiles(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	return sum([]byte(strings.Join(files, "\n"))), nil
+}
+
+func (c Checker) trackedFiles(ctx context.Context, dir string) ([]string, error) {
 	if !filepath.IsLocal(dir) {
-		return "", fmt.Errorf("path %q is not inside the repository", dir)
+		return nil, fmt.Errorf("path %q is not inside the repository", dir)
 	}
 	dir = filepath.ToSlash(filepath.Clean(dir))
 	args := []string{"-C", c.Repo, "ls-files", "-z", "--", dir + "/"}
@@ -217,7 +225,7 @@ func (c Checker) tracked(ctx context.Context, dir string) (string, error) {
 	}
 	out, err := exec.CommandContext(ctx, "git", args...).Output()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	var files []string
 	for _, p := range strings.Split(string(out), "\x00") {
@@ -234,11 +242,11 @@ func (c Checker) tracked(ctx context.Context, dir string) (string, error) {
 	}
 	if len(files) == 0 {
 		if fi, err := os.Stat(filepath.Join(c.Repo, filepath.FromSlash(dir))); c.Ref == "" && (err != nil || !fi.IsDir()) {
-			return "", fmt.Errorf("folder %q is gone", dir)
+			return nil, fmt.Errorf("folder %q is gone", dir)
 		}
 	}
 	sort.Strings(files)
-	return sum([]byte(strings.Join(files, "\n"))), nil
+	return files, nil
 }
 
 // gitMiss turns a git run that exited non-zero, which means the object is absent, into a failed check; any other error stays an error.

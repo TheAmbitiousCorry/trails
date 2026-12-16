@@ -197,3 +197,28 @@ func TestAnExportLineCountsOnlyWithItsExportsRecord(t *testing.T) {
 		t.Errorf("by export without a run: %v", ps)
 	}
 }
+
+// Drift reads the `seen` map of the newest line that holds, whoever signed it, and a line of other words or a withdrawn one gives none.
+func TestTrustKeepsTheSeenOfTheNewestHoldingLine(t *testing.T) {
+	cur := "sha256:now"
+	line := func(by, when string, seen map[string]string) Confirm {
+		c := confirm(by, cur)
+		c.Seen = seen
+		return at(c, when)
+	}
+	old := line("agent:s1", "2026-12-15T09:00:00Z", map[string]string{"a.go": "blob:1"})
+	newer := line("agent:s2", "2026-12-15T10:00:00Z", map[string]string{"a.go": "blob:2"})
+	stale := confirm("user:corry", "sha256:old")
+	stale.Seen = map[string]string{"a.go": "blob:9"}
+	stale = at(stale, "2026-12-15T11:00:00Z")
+	if tr := Judge([]Confirm{newer, old, stale}, "entry", cur, nil); !tr.Held || tr.Seen["a.go"] != "blob:2" {
+		t.Errorf("newest holding line: %+v", tr)
+	}
+	if tr := Judge([]Confirm{stale}, "entry", cur, nil); tr.Held || tr.Seen != nil {
+		t.Errorf("a line of other words holds nothing: %+v", tr)
+	}
+	retract := at(Confirm{Unit: Unit{"entry", "x"}, Text: cur, By: "agent:s2", Retract: "agent:s2"}, "2026-12-15T12:00:00Z")
+	if tr := Judge([]Confirm{old, newer, retract}, "entry", cur, nil); !tr.Held || tr.Seen["a.go"] != "blob:1" {
+		t.Errorf("after s2 retracts its line: %+v", tr)
+	}
+}

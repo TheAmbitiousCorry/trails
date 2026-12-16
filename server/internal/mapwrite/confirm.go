@@ -208,7 +208,11 @@ func reanchor(ctx context.Context, env Env, h *held, d *doc.Doc, raw []byte) (ma
 				failed = append(failed, a.Label())
 				continue
 			}
-			seen[da.Value] = got
+			if id, ok := ck.GitID(ctx, a); ok {
+				seen[da.Value] = id
+			} else if a.Type == "url" {
+				seen[da.Value] = got
+			}
 			if got != da.Hash {
 				fresh[i] = got
 			}

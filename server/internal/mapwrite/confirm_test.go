@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheAmbitiousCorry/trails/internal/doc"
 	"github.com/TheAmbitiousCorry/trails/internal/trail"
 )
 
@@ -168,4 +169,49 @@ func TestASecondSessionOfOneRuntimeAddsNoConfirmation(t *testing.T) {
 	// it holds no line of its own, so it has nothing to retract
 	_, err := Confirm(ctx, env, b2, ref, true)
 	refusedWith(t, err, "not_confirmed")
+}
+
+// A confirmation records the git object of every file, range and folder it linked, as the confirmer saw them (drift reads these later), and the bytes are in the object database even when the file was never committed.
+func TestConfirmRecordsTheGitObjectsItSaw(t *testing.T) {
+	top, env := newRepo(t)
+	os.WriteFile(filepath.Join(top, ".trail/entries/billing-all.md"), []byte("---\nkind: summary\nsign: billing\ntitle: Billing code\nread_when: you change billing\nanchors:\n  - dir: src/billing\n  - range: src/billing/void.go:3-4\n---\nBilling lives in one folder.\n"), 0o644)
+	git(t, top, "add", "-A")
+	git(t, top, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "billing-all")
+	edited := voidSrc + "// seen but not committed\n"
+	os.WriteFile(filepath.Join(top, "src/billing/void.go"), []byte(edited), 0o644)
+
+	a := newSession("s-a")
+	a.readAt(t, top, "billing-all")
+	if _, err := Confirm(ctx, env, a, "billing-all", false); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(top, ".trail/confirm/entry/billing-all.jsonl"))
+	lg, _ := doc.ParseLog(".trail/confirm/entry/billing-all.jsonl", raw, doc.Format)
+	if len(lg.Confirms) != 1 {
+		t.Fatalf("lines:\n%s", raw)
+	}
+	seen := lg.Confirms[0].Seen
+	blob := strings.TrimSpace(git(t, top, "hash-object", "src/billing/void.go"))
+	if seen["src/billing/void.go:3-4"] != "blob:"+blob {
+		t.Errorf("range: %v", seen)
+	}
+	if _, ok := seen["src/billing"]; ok {
+		t.Errorf("a folder with an uncommitted file has no tree to record: %v", seen)
+	}
+	if got := strings.TrimSpace(git(t, top, "cat-file", "-p", blob)); got != strings.TrimSpace(edited) {
+		t.Errorf("the object database lacks the bytes the confirmer saw: %q", got)
+	}
+
+	git(t, top, "commit", "-q", "-am", "void")
+	b := newSession("s-b")
+	b.readAt(t, top, "billing-all")
+	if _, err := Confirm(ctx, env, b, "billing-all", false); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(filepath.Join(top, ".trail/confirm/entry/billing-all.jsonl"))
+	lg, _ = doc.ParseLog(".trail/confirm/entry/billing-all.jsonl", raw, doc.Format)
+	if tree := strings.TrimSpace(git(t, top, "rev-parse", "HEAD:src/billing")); lg.Confirms[1].Seen["src/billing"] != "tree:"+tree {
+		t.Errorf("committed folder: %v", lg.Confirms[1].Seen)
+	}
+	checkClean(t, top)
 }

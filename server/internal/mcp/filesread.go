@@ -96,7 +96,7 @@ func (fr *filesReader) read(ctx context.Context, p *project.Project, in readIn) 
 	}
 	out.Path = fr.path(d)
 	out.ID, out.Title, out.Kind, out.Tier, out.ReadWhen = main.ID, main.Title, main.Kind, main.Tier, main.ReadWhen
-	out.Tags, out.Anchors, out.Untrusted, out.Notice = main.Tags, main.Anchors, main.Untrusted, main.Notice
+	out.Tags, out.Anchors, out.Untrusted, out.Notice, out.Drift = main.Tags, main.Anchors, main.Untrusted, main.Notice, main.Drift
 	if sec == nil {
 		out.Document = fr.document(d)
 	}
@@ -159,6 +159,14 @@ func (fr *filesReader) serve(ctx context.Context, d *doc.Doc, sec *doc.Section, 
 			labels[i] = a.Label()
 		}
 		notes = append(notes, "Stale: the anchored source changed after this was written. Check it against the anchors before relying on it. Failed anchors: "+strings.Join(labels, "; "))
+	}
+	if found := fr.Drift(ctx, d); len(found) > 0 {
+		why := make([]string, len(found))
+		for i, f := range found {
+			why[i] = f.Why
+		}
+		out.Drift = why
+		notes = append(notes, "Drift: "+strings.Join(why, "; ")+". Check it against the code, then confirm it again or edit it.")
 	}
 	if v := fr.ix.Vouch(d); v != "" {
 		notes = append(notes, "This decision is "+v+".")

@@ -23,7 +23,7 @@ import (
 )
 
 // Contract is the tool-surface version returned by session_start.
-const Contract = 9
+const Contract = 10
 
 // sessionNote is returned by every session_start: the session is the agent's for as long as it works, and each task is recorded in it.
 const sessionNote = "This session is yours until you stop working. Keep session_id and pass it on every call; start each next task with session_start, which records it in this same session (pass session_id again if you have no runtime_session_id). session_end ends the task, never the session."
@@ -141,6 +141,7 @@ type entryOut struct {
 	Untrusted untrusted   `json:"untrusted"`
 	Notice    string      `json:"notice,omitempty"`
 	Staged    string      `json:"staged,omitempty"`
+	Drift     []string    `json:"drift,omitempty"` // files mode: how far the linked code has moved since the unit was confirmed; the tier does not change
 }
 
 type entryRef struct {
@@ -175,6 +176,7 @@ type readOut struct {
 	Untrusted untrusted    `json:"untrusted"`
 	Notice    string       `json:"notice,omitempty"`
 	Staged    string       `json:"staged,omitempty"`
+	Drift     []string     `json:"drift,omitempty"`
 	// Store says where the answer came from when the project has moved its map to files; absent for a project that never moved.
 	Store string `json:"store,omitempty"`
 	// Base is the hash of the file as read, which a write of it passes back, where the map is .trail/ files and the whole file was read.

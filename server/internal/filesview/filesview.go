@@ -8,6 +8,7 @@ import (
 
 	"github.com/TheAmbitiousCorry/trails/internal/anchor"
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
+	"github.com/TheAmbitiousCorry/trails/internal/drift"
 	"github.com/TheAmbitiousCorry/trails/internal/index"
 	"github.com/TheAmbitiousCorry/trails/internal/search"
 	"github.com/TheAmbitiousCorry/trails/internal/signs"
@@ -77,6 +78,18 @@ func (r *Reader) Tier(ctx context.Context, d *doc.Doc) string {
 	}
 	r.tiers[d] = t
 	return t
+}
+
+// Drift is why d, which someone confirmed, may no longer say what the code says: the findings of drift.Check against what its newest holding confirmation saw. It is nil for a unit nobody confirmed, for a dormant one and for a document that is not an entry or decision. It never changes Tier.
+func (r *Reader) Drift(ctx context.Context, d *doc.Doc) []drift.Finding {
+	if doc.UnitOf(d).Kind == "" || d.Dormant {
+		return nil
+	}
+	t := r.Ix.Trust(d)
+	if !t.Held {
+		return nil
+	}
+	return drift.Check(ctx, r.Checker, drift.Default, d.Anchors, t.Seen)
 }
 
 // Chain is d's prerequisites from its requires links, transitively, depth first with the earliest first. A link to an entry the checkout lacks is skipped; trails check reports it.
