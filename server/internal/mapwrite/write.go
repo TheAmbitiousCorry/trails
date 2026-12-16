@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -448,7 +447,7 @@ func gitIgnored(ctx context.Context, top string, paths []string) (string, error)
 // newID is the id a new entry gets: its title's slug, with -2, -3 and on when a file holds it or git history shows a file of that name was deleted, so a reader of an old commit never meets two entries under one id.
 func (w *writer) newID(ctx context.Context) (string, error) {
 	base := doc.SignID(w.req.Title, "entry")
-	gone, err := deletedIDs(ctx, w.h.top)
+	gone, err := deletedIn(ctx, w.h.top, "entries")
 	if err != nil {
 		return "", err
 	}
@@ -475,21 +474,6 @@ func (w *writer) newID(ctx context.Context) (string, error) {
 			return id, nil
 		}
 	}
-}
-
-// deletedIDs are the entry ids git history shows a deleted file for, on any branch.
-func deletedIDs(ctx context.Context, top string) (map[string]bool, error) {
-	out, err := exec.CommandContext(ctx, "git", "-C", top, "log", "--all", "--diff-filter=D", "--name-only", "--format=", "--", ".trail/entries/").Output()
-	gone := map[string]bool{}
-	if err != nil {
-		return gone, nil // no history yet
-	}
-	for _, l := range strings.Split(string(out), "\n") {
-		if strings.HasPrefix(l, ".trail/entries/") && strings.HasSuffix(l, ".md") {
-			gone[strings.TrimSuffix(path.Base(l), ".md")] = true
-		}
-	}
-	return gone, nil
 }
 
 // render builds the file for the request: the previous file edited in place on an update, so its comments, key order and any key this version does not set are kept.

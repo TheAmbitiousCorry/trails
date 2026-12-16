@@ -72,8 +72,10 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, []
 		return runHook(args, stdin, stdout, stderr), nil
 	case "export":
 		return runExport(args, stdout, stderr), nil
+	case "mv":
+		return runMv(args, stdout, stderr), nil
 	}
-	fmt.Fprintf(stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read, search, look, hook or export\n", cmd)
+	fmt.Fprintf(stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read, search, look, hook, export or mv\n", cmd)
 	return 2, nil
 }
 
@@ -91,6 +93,7 @@ const usage = `usage: trails <command> [flags]
   look      list the documents, or --path <file> to see what names that file
   hook      a Claude Code hook (subagent-start, pre-read, bash-read), payload on stdin; no server needed
   export    write an old database out as files under .trail/ (a dry run; --apply writes; the server must be stopped)
+  mv        give an entry, plan, roadmap item or decision a new id and point every link at it
 
 Flags go after the command; each command takes --help.
 `
