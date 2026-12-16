@@ -491,7 +491,7 @@ type editRef struct {
 	Path string `json:"path"`
 }
 
-// stopCheck answers the runtime's stop hook for the session's current task. The task is open while session_end has not closed it, or while it holds gaps or edited entries that nobody settled; the hook may hold a turn at most twice, and the third call closes the task as forced: its gaps stay in the queue and the next task does not inherit them. The session is never closed here.
+// stopCheck answers the runtime's stop hook for the session's current task. A turn is held only while the task holds open gaps or edited entries that nobody settled, so a stop to ask the user something, with nothing unresolved, passes and is not counted; the hook may hold a turn at most twice, and the third call closes the task as forced: its gaps stay in the queue and the next task does not inherit them. The session is never closed here.
 func stopCheck(ctx context.Context, st *project.Project, sid string, in map[string]any) (any, error) {
 	cur, err := trail.CurrentTask(ctx, st.DB(), sid)
 	if err != nil {
@@ -499,8 +499,7 @@ func stopCheck(ctx context.Context, st *project.Project, sid string, in map[stri
 	}
 	var blocks int
 	var task string
-	var ended sql.NullString
-	if err := st.DB().QueryRowContext(ctx, `SELECT blocks, task, ended_at FROM tasks WHERE id = ?`, cur).Scan(&blocks, &task, &ended); err != nil {
+	if err := st.DB().QueryRowContext(ctx, `SELECT blocks, task FROM tasks WHERE id = ?`, cur).Scan(&blocks, &task); err != nil {
 		return nil, err
 	}
 	scope, err := coverScope(ctx, st)
@@ -522,7 +521,8 @@ func stopCheck(ctx context.Context, st *project.Project, sid string, in map[stri
 	for _, e := range pending {
 		edits = append(edits, editRef{e.ID, e.Path})
 	}
-	if ended.Valid && len(gaps) == 0 && len(edits) == 0 {
+	// Only open gaps or edited entries hold a turn: an agent that stops to ask its user something mid-task, with nothing unresolved, is let through and the stop is not counted.
+	if len(gaps) == 0 && len(edits) == 0 {
 		return stopReply{SessionID: sid, Task: task, Blocks: blocks, Gaps: gaps, Edits: edits}, nil
 	}
 	if blocks >= forceAfter {

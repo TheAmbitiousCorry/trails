@@ -105,6 +105,7 @@ func TestStopCheckBlocksThenForces(t *testing.T) {
 	if got := postAPI(t, addr, "/api/stop-check", map[string]any{"runtime_session_id": "ghost"}); got["open"] != false {
 		t.Errorf("no session: %v", got)
 	}
+	a.ok("search", map[string]any{"query": "stop check quokka gap"})
 	for want := 1; want <= 2; want++ {
 		got := postAPI(t, addr, "/api/stop-check", map[string]any{"runtime_session_id": "rt-2"})
 		if got["open"] != true || got["blocks"] != float64(want) {

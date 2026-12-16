@@ -198,10 +198,10 @@ func TestOffTrailEditedAndSubagentIDs(t *testing.T) {
 func TestStopBlocksWhileTheSessionIsOpenInEachRuntimesForm(t *testing.T) {
 	f := newFake(t)
 	root, _ := repo(t)
-	f.reply["stop-check"] = `{"open":true,"session_id":"S1","task":"hook test","gaps":[],"edits":[]}`
+	f.reply["stop-check"] = `{"open":true,"session_id":"S1","task":"hook test","gaps":[{"id":1,"query":"q"}],"edits":[]}`
 	in := map[string]any{"session_id": "rt"}
 	out := run(t, "stop", srvEnv(root, f, nil), in)
-	if out != `{"decision":"block","reason":"Trails task (hook test) of session S1 is still open with 0 gaps: resolve each gap with resolve_gap, then call session_end to end the task (the session stays open), then stop"}` {
+	if out != `{"decision":"block","reason":"Trails task (hook test) of session S1 is still open with 1 gaps: resolve each gap with resolve_gap, then call session_end to end the task (the session stays open), then stop"}` {
 		t.Errorf("block: %s", out)
 	}
 	if out := run(t, "stop", srvEnv(root, f, map[string]string{"TRAILS_BLOCK_FORMAT": "deny"}), in); !strings.HasPrefix(out, `{"decision":"deny","reason":"Trails task (hook test) of session S1`) {

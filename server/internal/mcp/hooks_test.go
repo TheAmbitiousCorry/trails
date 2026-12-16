@@ -122,6 +122,11 @@ func TestHookEndpointsFindTheirProject(t *testing.T) {
 	if events(idB, sidB) != 1 {
 		t.Error("off-trail without project did not land in B")
 	}
+	// a held turn needs something unresolved: a search miss opens a gap
+	res, err := call("search", map[string]any{"session_id": sidB, "query": "hook test quokka gap"})
+	if structured(t, res, err)["miss"] != true {
+		t.Fatal("the search was meant to miss")
+	}
 	if code, out := post(t, addr, "/api/stop-check", map[string]any{"runtime_session_id": "rt-b"}); code != 200 || out["open"] != true {
 		t.Errorf("stop-check without project = %d %v", code, out)
 	}

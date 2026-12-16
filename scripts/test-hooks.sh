@@ -98,8 +98,17 @@ tool read "{\"session_id\":\"$csid\",\"entry_id\":\"$m2\",\"depth\":\"summary\"}
 out=$(printf '{"session_id":"rt-claude","tool_input":{"file_path":"%s/src/multi.go"}}' "$tmp/repo" | "$hooks/trails-pre-read.sh")
 expect_empty "claude pre-read after one of the entries is read" "$out"
 
+# A turn that stops to ask the user something, mid-task with nothing unresolved, is not held and not counted, however often it happens.
+for i in 1 2 3 4; do
+  out=$(printf '{"session_id":"rt-claude","stop_hook_active":false}' | TRAILS_BLOCK_FORMAT=block "$hooks/trails-stop.sh")
+  expect_empty "claude stop with nothing unresolved ($i)" "$out"
+done
+# A search miss opens a gap per runtime; that is what holds a turn.
+for rt in claude codex gemini cursor; do
+  tool search "{\"session_id\":\"$(jq -r .session_id "$tmp/start-$rt.json")\",\"query\":\"hook test miss $rt\"}" >/dev/null
+done
 out=$(printf '{"session_id":"rt-claude","stop_hook_active":false}' | TRAILS_BLOCK_FORMAT=block "$hooks/trails-stop.sh")
-expect "claude stop" ".decision == \"block\" and (.reason | startswith(\"Trails task (hook test) of session $csid is still open with 0 gaps: resolve each gap\"))" "$out"
+expect "claude stop" ".decision == \"block\" and (.reason | startswith(\"Trails task (hook test) of session $csid is still open with 1 gaps: resolve each gap\"))" "$out"
 
 # Codex: same stdin shape, session start and stop only.
 out=$(printf '{"session_id":"rt-codex"}' | TRAILS_CONTEXT_FORMAT=hook-json "$hooks/trails-session-start.sh")
@@ -138,7 +147,7 @@ expect "cursor edited" ".additional_context | startswith(\"Trails has 1 entries 
 printf '{"session_id":"rt-codex","tool_input":{"file_path":"src/a.go"}}' | "$hooks/trails-edited.sh" >/dev/null
 out=$(printf '{"session_id":"rt-codex"}' | TRAILS_BLOCK_FORMAT=block "$hooks/trails-stop.sh")
 xsid=$(jq -r .session_id "$tmp/start-codex.json")
-expect "stop with edits" ".decision == \"block\" and (.reason | contains(\"Trails: entries anchored to files you edited, not yet updated or confirmed for this task of session $xsid: $entry (src/a.go)\"))" "$out"
+expect "stop with a gap and edits" ".decision == \"block\" and (.reason | contains(\"is still open with 1 gaps\") and contains(\"Trails: entries anchored to files you edited, not yet updated or confirmed: $entry (src/a.go)\"))" "$out"
 
 # The claude session has had one block; two more force it closed and the third prints nothing.
 printf '{"session_id":"rt-claude"}' | "$hooks/trails-stop.sh" >/dev/null

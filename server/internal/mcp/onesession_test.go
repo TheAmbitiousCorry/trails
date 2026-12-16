@@ -192,3 +192,30 @@ func TestDismissCapCountsPerTask(t *testing.T) {
 	a.ok("session_start", map[string]any{"task": "second task", "runtime_session_id": "rt-caps"})
 	a.ok("resolve_gap", map[string]any{"gap_id": first[3], "action": "dismiss", "reason": "no use"})
 }
+
+// A turn that stops to ask the user something, mid-task with nothing unresolved, is not held and is not counted: only open gaps or edited entries hold a turn.
+func TestTheStopHookHoldsATurnOnlyForGapsOrEditedEntries(t *testing.T) {
+	st, addr := startServer(t)
+	a := newAgent(t, addr, "rt-ask")
+	for i := 0; i < 4; i++ {
+		got := postAPI(t, addr, "/api/stop-check", map[string]any{"runtime_session_id": "rt-ask"})
+		if got["open"] != false || got["forced"] == true {
+			t.Fatalf("stop-check %d with nothing unresolved = %v, want not held", i+1, got)
+		}
+	}
+	var blocks int
+	st.DB.QueryRow(`SELECT blocks FROM tasks WHERE session_id = ?`, a.sid).Scan(&blocks)
+	if blocks != 0 {
+		t.Errorf("task blocks = %d after holds that were not holds, want 0", blocks)
+	}
+	// the questions did not use up the task's two holds: a real gap still gets both
+	missingGaps(t, st, a, "otter licensing forms")
+	for want := 1; want <= 2; want++ {
+		if got := postAPI(t, addr, "/api/stop-check", map[string]any{"runtime_session_id": "rt-ask"}); got["open"] != true || got["blocks"] != float64(want) {
+			t.Fatalf("stop-check with a gap, call %d = %v", want, got)
+		}
+	}
+	if got := postAPI(t, addr, "/api/stop-check", map[string]any{"runtime_session_id": "rt-ask"}); got["forced"] != true {
+		t.Fatalf("third stop-check with a gap = %v, want forced", got)
+	}
+}
