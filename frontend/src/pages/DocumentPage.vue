@@ -49,6 +49,7 @@ async function approve() {
 function linkTo(l: { rel: string; target: string }) {
   const [k, rest] = l.target.split(':', 2)
   if (k === 'plan') return { name: 'plan', params: { id: rest } }
+  if (k === 'roadmap') return { name: 'roadmap-item', params: { id: rest } }
   return null
 }
 </script>
@@ -109,11 +110,11 @@ function linkTo(l: { rel: string; target: string }) {
 
       <section aria-labelledby="approve">
         <h2 id="approve" class="section-label">Approval</h2>
-        <p v-if="data.approval">Approved by {{ data.approval.by }} on {{ when(data.approval.at) }}. Ticking a step keeps it; changing the words drops it.</p>
+        <p v-if="data.approval">Approved by {{ data.approval.by }} on {{ when(data.approval.at) }}. <template v-if="data.kind === 'plan'">Ticking a step keeps it; changing the words drops it.</template><template v-else>Changing the words drops it.</template></p>
         <p v-else class="muted">Nobody has approved the words as they stand.</p>
         <p v-if="justApproved" class="notice" role="status">Written to <code>.trail/confirm/{{ data.kind }}/{{ data.id }}.jsonl</code>. Nothing is committed.</p>
         <p class="actions">
-          <button v-if="!data.approval" type="button" class="btn" :disabled="approving || !canWrite" @click="approve">Approve this {{ data.kind }}</button>
+          <button v-if="!data.approval" type="button" class="btn" :disabled="approving || !canWrite" @click="approve">Approve this {{ data.kind === 'plan' ? 'plan' : 'item' }}</button>
         </p>
         <RefusalNotice v-if="approveFailed" ref="approveBox" :value="approveFailed" />
       </section>

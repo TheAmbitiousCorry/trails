@@ -18,7 +18,7 @@ const baseLinks = [
   { name: 'logs', label: 'Rejections' },
 ]
 // Plans and the roadmap are .trail/ files: a project that keeps its map in the database has neither.
-const links = computed(() => (onFiles() ? [...baseLinks.slice(0, 2), { name: 'plans', label: 'Plans' }, ...baseLinks.slice(2)] : baseLinks))
+const links = computed(() => (onFiles() ? [...baseLinks.slice(0, 2), { name: 'plans', label: 'Plans' }, { name: 'roadmap', label: 'Roadmap' }, ...baseLinks.slice(2)] : baseLinks))
 useGraph()
 watch(projectId, () => { refreshStatus() }, { immediate: true })
 

@@ -178,6 +178,15 @@ func (f *ffix) read(rel string) string {
 	return string(b)
 }
 
+func (f *ffix) write(rel, text string) {
+	f.t.Helper()
+	p := filepath.Join(f.repo, filepath.FromSlash(rel))
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 func (f *ffix) exists(rel string) bool {
 	_, err := os.Stat(filepath.Join(f.repo, filepath.FromSlash(rel)))
 	return err == nil
@@ -330,5 +339,89 @@ func TestPlanRoutesOnADatabaseProjectAreRefused(t *testing.T) {
 	r := f.post("/documents/plan/credit-notes/approve", map[string]any{})
 	if r.code != http.StatusConflict || str(r.json(t), "error") != "store_db" {
 		t.Errorf("approve: %d %s", r.code, r.body)
+	}
+}
+
+func TestTheRoadmapListsItemsByLaneAndRankWithTheCaps(t *testing.T) {
+	f := newFilesFix(t)
+	f.write(".trail/roadmap/zeta.md", strings.Replace(creditItem, "rank: 10", "rank: 5", 1))
+	f.write(".trail/roadmap/zeta.md", strings.NewReplacer("title: Credit notes", "title: Zeta", "plan: plan:credit-notes\n", "").Replace(strings.Replace(creditItem, "rank: 10", "rank: 5", 1)))
+	f.write(".trail/roadmap/odd.md", strings.Replace(searchItem, "lane: next", "lane: someday", 1))
+	r := f.get("/roadmap")
+	if r.code != 200 {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	lanes, _ := r.json(t)["lanes"].([]any)
+	var names []string
+	byName := map[string]map[string]any{}
+	for _, l := range lanes {
+		m := l.(map[string]any)
+		names = append(names, str(m, "lane"))
+		byName[str(m, "lane")] = m
+	}
+	if strings.Join(names, ",") != "now,next,later,someday" {
+		t.Fatalf("lanes: %v", names)
+	}
+	if byName["now"]["cap"] != float64(3) || byName["next"]["cap"] != float64(8) || byName["later"]["cap"] != float64(0) {
+		t.Errorf("caps: now %v next %v later %v", byName["now"]["cap"], byName["next"]["cap"], byName["later"]["cap"])
+	}
+	now, _ := byName["now"]["items"].([]any)
+	if len(now) != 2 || str(now[0].(map[string]any), "id") != "zeta" || str(now[1].(map[string]any), "id") != "credit-notes" {
+		t.Errorf("now, by rank: %v", now)
+	}
+	first := now[1].(map[string]any)
+	if str(first, "outcome") == "" || str(first, "why") == "" {
+		t.Errorf("an item has its outcome and why: %v", first)
+	}
+	if links, _ := first["links"].([]any); len(links) != 1 || str(links[0].(map[string]any), "target") != "plan:credit-notes" || str(links[0].(map[string]any), "state") != "live" {
+		t.Errorf("the plan an item names: %v", first["links"])
+	}
+	if next, _ := byName["next"]["items"].([]any); len(next) != 1 || str(next[0].(map[string]any), "id") != "search-numbers" {
+		t.Errorf("next: %v", next)
+	}
+	if later, _ := byName["later"]["items"].([]any); len(later) != 0 {
+		t.Errorf("later is empty and must still be listed: %v", later)
+	}
+}
+
+// A cap read from settings.yml is the cap shown, and a lane over it is still listed in full.
+func TestTheRoadmapShowsTheCapFromSettings(t *testing.T) {
+	f := newFilesFix(t)
+	f.write(".trail/settings.yml", "format: 1\nstore: files\nroadmap_now_cap: 1\n")
+	lanes, _ := f.get("/roadmap").json(t)["lanes"].([]any)
+	now := lanes[0].(map[string]any)
+	if now["cap"] != float64(1) || len(now["items"].([]any)) != 1 {
+		t.Errorf("now: %v", now)
+	}
+}
+
+func TestARoadmapItemPageShowsItsOutcomeAndItsPlan(t *testing.T) {
+	f := newFilesFix(t)
+	r := f.get("/documents/roadmap/credit-notes")
+	if r.code != 200 {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	m := r.json(t)
+	doc, _ := m["document"].(map[string]any)
+	if str(doc, "lane") != "now" || doc["rank"] != float64(10) || str(doc, "outcome") == "" || str(m, "kind") != "roadmap" {
+		t.Errorf("%s", r.body)
+	}
+	if r := f.get("/documents/plan/search-numbers"); r.code != 404 {
+		t.Errorf("a roadmap item asked for as a plan: %d", r.code)
+	}
+	if r := f.post("/documents/roadmap/credit-notes/approve", map[string]any{}); r.code != 200 {
+		t.Errorf("approving a roadmap item: %d %s", r.code, r.body)
+	}
+	if !f.exists(".trail/confirm/roadmap/credit-notes.jsonl") {
+		t.Error("the line is not under confirm/roadmap/")
+	}
+}
+
+func TestTheRoadmapOfADatabaseProjectIsEmpty(t *testing.T) {
+	repo := t.TempDir()
+	store.EnsureID(repo)
+	f := serveFiles(t, repo)
+	if r := f.get("/roadmap"); r.code != 200 || len(r.json(t)["lanes"].([]any)) != 0 {
+		t.Errorf("%d %s", r.code, r.body)
 	}
 }

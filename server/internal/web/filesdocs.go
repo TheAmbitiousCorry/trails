@@ -138,20 +138,20 @@ func (a *api) roadmap(r *http.Request) (any, error) {
 	}
 	err := a.withFiles(func(fr *filesview.Reader) error {
 		st, _ := index.LoadSettings(fr.Ix.Root)
-		by := map[string]*roadmapLane{}
+		at := map[string]int{} // a lane's place in lanes: a pointer into the slice would dangle when append moves it
 		for _, l := range []roadmapLane{{Lane: "now", Cap: st.RoadmapNowCap}, {Lane: "next", Cap: st.RoadmapNextCap}, {Lane: "later"}} {
-			l := l
 			l.Items = []roadmapItem{}
+			at[l.Lane] = len(lanes)
 			lanes = append(lanes, l)
-			by[l.Lane] = &lanes[len(lanes)-1]
 		}
 		for _, d := range fr.Ix.Typed("roadmap") {
-			l := by[d.Lane]
-			if l == nil {
+			i, ok := at[d.Lane]
+			if !ok {
+				i = len(lanes)
+				at[d.Lane] = i
 				lanes = append(lanes, roadmapLane{Lane: d.Lane, Items: []roadmapItem{}})
-				l = &lanes[len(lanes)-1]
-				by[d.Lane] = l
 			}
+			l := &lanes[i]
 			it := roadmapItem{ID: d.ID, Title: d.Title, Rank: d.Rank, Outcome: d.Outcome, Why: d.Why, Broken: d.Broken, Links: []filesview.Link{}}
 			if v := filesview.DocumentOf(fr.Ix, d); v != nil {
 				for _, ln := range v.Links {

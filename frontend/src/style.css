@@ -302,3 +302,7 @@ th { color: var(--mute); font-weight: 500; font-family: var(--mono); font-size: 
 .row-title-plain.is-done { color: var(--mute); text-decoration: line-through; text-decoration-color: var(--line); }
 .checkout-line { margin-top: 2rem; padding-top: 0.5rem; border-top: 1px solid var(--line); color: var(--mute); }
 .checkout-line code { color: var(--fg); }
+.rank { font-family: var(--mono); font-size: 11px; color: var(--mute); }
+.plan-link { text-decoration: none; }
+.plan-link:hover { color: var(--fg); }
+.section-label .chip { margin-left: 0.5rem; text-transform: none; letter-spacing: 0; }
