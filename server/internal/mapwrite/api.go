@@ -1,14 +1,16 @@
 package mapwrite
 
 import (
+	"context"
 	"time"
 
 	"github.com/TheAmbitiousCorry/trails/internal/anchor"
+	"github.com/TheAmbitiousCorry/trails/internal/doc"
 	"github.com/TheAmbitiousCorry/trails/internal/trail"
 )
 
 // RefusalRules names the rules this package refuses with beyond today's write rules (entries.RefusalRules), which it applies to files under the same names.
-var RefusalRules = []string{"secret", "unsafe_path", "private", "newer_format"}
+var RefusalRules = []string{"secret", "unsafe_path", "not_confirmed", "private", "newer_format"}
 
 // Env is where a change goes: the session's own checkout, which the caller has checked it may use, and this machine's folder for private notes.
 type Env struct {
@@ -23,6 +25,16 @@ func (e Env) now() time.Time {
 		return e.Now().UTC()
 	}
 	return time.Now().UTC()
+}
+
+// Session is what the trail knows of the agent session making a change; the engine asks it and never reads the database.
+type Session interface {
+	// ID is the session id, written as agent:<id> in a confirmation line.
+	ID() string
+	// Wrote reports whether this session wrote the unit's file: an accepted write that targeted it.
+	Wrote(ctx context.Context, u doc.Unit) (bool, error)
+	// ReadFull reports whether this session read the whole unit at depth full while its text hashed to text (doc.UnitHash).
+	ReadFull(ctx context.Context, u doc.Unit, text string) (bool, error)
 }
 
 // WriteRequest is one create (EntryID empty) or update of an entry file. Fields left empty on an update keep the file's value; Anchors and Tags nil keep, empty clear; Requires and SeeAlso are replaced, as in the database.
@@ -61,4 +73,11 @@ type WriteResult struct {
 	Private  bool
 	Refusal  *trail.Refusal
 	Conflict *ConflictOffer
+}
+
+// ConfirmResult is a unit's trust after a confirm or a retract.
+type ConfirmResult struct {
+	ID          string
+	Tier        string
+	ConfirmedBy int // distinct agent sessions whose lines hold for the current text
 }

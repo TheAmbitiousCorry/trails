@@ -63,11 +63,12 @@ func TestAWriteLandsInTheSessionsOwnCheckoutOnly(t *testing.T) {
 	}
 }
 
-// Through the tools: an update needs the base a read returned, and one made on an older base is refused.
-func TestFilesModeUpdateNeedsTheBaseOfARead(t *testing.T) {
+// Through the tools: an update needs the base a read returned, the author cannot confirm, another session must read the words whole first, two sessions verify, and a retract withdraws.
+func TestFilesModeWriteConfirmAndRetract(t *testing.T) {
 	main, _, addr, _ := filesFixture(t)
-	a := newAgentAt(t, addr, main)
+	a, b, c := newAgentAt(t, addr, main), newAgentAt(t, addr, main), newAgentAt(t, addr, main)
 	id := a.ok("write", roundingEntry())["entry_id"].(string)
+
 	a.refused("write", map[string]any{"entry_id": id, "read_when": "you total an invoice"}, "stale_edit")
 	r := a.ok("read", map[string]any{"entry_id": id, "depth": "full"})
 	b0, _ := os.ReadFile(filepath.Join(main, ".trail/entries", id+".md"))
@@ -76,8 +77,29 @@ func TestFilesModeUpdateNeedsTheBaseOfARead(t *testing.T) {
 	}
 	up := a.ok("write", map[string]any{"entry_id": id, "read_when": "you total an invoice", "base": r["base"]})
 	a.refused("write", map[string]any{"entry_id": id, "read_when": "you total a credit note", "base": r["base"]}, "stale_edit")
+
+	a.ok("read", map[string]any{"entry_id": id, "depth": "full"})
+	a.refused("confirm", map[string]any{"entry_id": id}, "self")
+	b.refused("confirm", map[string]any{"entry_id": id}, "unread")
+	b.ok("read", map[string]any{"entry_id": id})
+	b.refused("confirm", map[string]any{"entry_id": id}, "unread")
+	b.ok("read", map[string]any{"entry_id": id, "depth": "full"})
+	if got := b.ok("confirm", map[string]any{"entry_id": id}); got["tier"] != "provisional" || got["confirmed_by"] != float64(1) {
+		t.Fatalf("first confirm = %v", got)
+	}
+	c.ok("read", map[string]any{"entry_id": id, "depth": "full"})
+	if got := c.ok("confirm", map[string]any{"entry_id": id}); got["tier"] != "verified" || got["confirmed_by"] != float64(2) {
+		t.Fatalf("second confirm = %v", got)
+	}
+	if got := c.ok("confirm", map[string]any{"entry_id": id, "retract": true}); got["tier"] != "provisional" || got["confirmed_by"] != float64(1) {
+		t.Fatalf("retract = %v", got)
+	}
+	c.refused("confirm", map[string]any{"entry_id": id, "retract": true}, "not_confirmed")
 	if up["base"] == r["base"] {
 		t.Error("the update returned the old base")
+	}
+	if got := gitOut(t, main, "status", "--porcelain", "--untracked-files=all"); got != "?? .trail/.gitignore\n?? .trail/confirm/entry/rounding.jsonl\n?? .trail/entries/rounding.md" {
+		t.Errorf("status %q", got)
 	}
 }
 
@@ -99,6 +121,7 @@ func TestASecretReachesNoFileAndNoEvent(t *testing.T) {
 			t.Errorf("the refusal repeats the secret: %s", txt)
 		}
 	}
+	a.refused("confirm", map[string]any{"entry_id": fakeKey}, "secret")
 	filepath.Walk(main, func(p string, fi os.FileInfo, err error) error {
 		if err != nil || fi.IsDir() || strings.Contains(p, string(filepath.Separator)+".git"+string(filepath.Separator)) {
 			return nil

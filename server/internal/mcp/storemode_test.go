@@ -120,7 +120,7 @@ func TestACheckoutThatSaysFilesTakesNoWriteIntoTheDatabase(t *testing.T) {
 	// The entry lives in the database only; the checkout's files do not hold it, so the files-mode write and confirm do not find it.
 	a.refused("write", map[string]any{"entry_id": entry, "body": "Changed.", "base": "sha256:00"}, "unknown_entry")
 	a.refused("write_sign", map[string]any{"parent_sign_id": "root", "title": "Billing"}, "store_files")
-	a.refused("confirm", map[string]any{"entry_id": entry}, "store_files")
+	a.refused("confirm", map[string]any{"entry_id": entry}, "unknown_entry")
 	var versions int
 	st.DB.QueryRow(`SELECT COUNT(*) FROM versions`).Scan(&versions)
 	if versions != 1 {

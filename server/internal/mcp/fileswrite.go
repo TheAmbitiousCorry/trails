@@ -2,12 +2,14 @@ package mcp
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/TheAmbitiousCorry/trails/internal/anchor"
+	"github.com/TheAmbitiousCorry/trails/internal/doc"
 	"github.com/TheAmbitiousCorry/trails/internal/mapwrite"
 	"github.com/TheAmbitiousCorry/trails/internal/project"
 	"github.com/TheAmbitiousCorry/trails/internal/trail"
@@ -24,6 +26,9 @@ func safeTarget(s string) string {
 	return s
 }
 
+// shownText is what a whole read of a unit from files records in shown_json: the hash of the words served.
+func shownText(d *doc.Doc) []string { return []string{"text:" + doc.UnitHash(d)} }
+
 // filesEnv is where a files-mode change goes: the session's trusted checkout (the primary when it has none) and this machine's private folder beside the project's database.
 func filesEnv(ctx context.Context, p *project.Project) mapwrite.Env {
 	top := view.From(ctx).Checkout
@@ -31,6 +36,37 @@ func filesEnv(ctx context.Context, p *project.Project) mapwrite.Env {
 		top = p.Repo()
 	}
 	return mapwrite.Env{Top: top, Private: filepath.Join(filepath.Dir(p.Store.Path), "private"), Fetcher: p.Checker().Fetcher}
+}
+
+// eventSession answers the engine's questions about a session from the events table of this machine.
+type eventSession struct {
+	db *sql.DB
+	id string
+}
+
+func (s eventSession) ID() string { return s.id }
+
+func unitTarget(u doc.Unit) string {
+	if u.Kind == "entry" {
+		return u.ID
+	}
+	return u.String()
+}
+
+// Wrote counts any write of this session that left the unit's file with its words: an accepted write, or a conflict copy, which a refused verified write leaves.
+func (s eventSession) Wrote(ctx context.Context, u doc.Unit) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'write' AND target = ? AND result IN ('ok', 'refused:verified')`,
+		s.id, unitTarget(u)).Scan(&n)
+	return n > 0, err
+}
+
+// ReadFull is a completed full read of the whole unit while its words hashed to text.
+func (s eventSession) ReadFull(ctx context.Context, u doc.Unit, text string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'read' AND depth = 'full' AND result = 'ok' AND target = ? AND instr(shown_json, ?) > 0`,
+		s.id, unitTarget(u), `"text:`+text+`"`).Scan(&n)
+	return n > 0, err
 }
 
 // writeFiles is write for a checkout whose map is its own .trail/ files.
@@ -58,6 +94,18 @@ func writeFiles(ctx context.Context, p *project.Project, in writeIn) (*sdk.CallT
 		trail.SetTarget(ctx, res.EntryID)
 	}
 	out := writeOut{EntryID: res.EntryID, Tier: res.Tier, Merged: res.Merged, Base: res.Base, Private: res.Private, Store: noteFiles}
+	out.Lines = countLines(out)
+	return nil, out, nil
+}
+
+// confirmFiles is confirm for a checkout whose map is its own .trail/ files: a line in .trail/confirm/, or with retract a line withdrawing this session's own.
+func confirmFiles(ctx context.Context, p *project.Project, in confirmIn) (*sdk.CallToolResult, confirmOut, error) {
+	res, err := mapwrite.Confirm(ctx, filesEnv(ctx, p), eventSession{db: p.DB(), id: in.SessionID}, strings.TrimSpace(in.EntryID), in.Retract)
+	if err != nil {
+		return nil, confirmOut{}, err
+	}
+	trail.SetTarget(ctx, res.ID)
+	out := confirmOut{EntryID: res.ID, Tier: res.Tier, ConfirmedBy: res.ConfirmedBy, Store: noteFiles}
 	out.Lines = countLines(out)
 	return nil, out, nil
 }

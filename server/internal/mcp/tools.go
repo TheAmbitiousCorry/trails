@@ -313,6 +313,7 @@ type searchOut struct {
 type confirmIn struct {
 	SessionID string `json:"session_id" jsonschema:"the id session_start returned"`
 	EntryID   string `json:"entry_id"`
+	Retract   bool   `json:"retract,omitempty" jsonschema:"where the map is .trail/ files: withdraw this session's own confirmation of the entry's current words"`
 }
 
 func (c confirmIn) Call() trail.Call {
@@ -323,8 +324,9 @@ type confirmOut struct {
 	EntryID string `json:"entry_id"`
 	Tier    string `json:"tier"`
 	// ConfirmedBy counts the distinct sessions that have confirmed the entry, this one included.
-	ConfirmedBy int `json:"confirmed_by"`
-	Lines       int `json:"lines"`
+	ConfirmedBy int    `json:"confirmed_by"`
+	Store       string `json:"store,omitempty"`
+	Lines       int    `json:"lines"`
 }
 
 type resolveGapIn struct {
@@ -520,8 +522,14 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 	sdk.AddTool(srv, &sdk.Tool{
 		Name: "confirm",
 		Description: "Vouch for a provisional entry after you read it at depth full and checked it against its anchors. Two distinct sessions confirming verify it; a human confirming verifies it alone. " +
-			"You cannot confirm an entry you wrote. Returns the entry's tier and how many sessions have confirmed it.",
+			"You cannot confirm an entry you wrote. Where the map is .trail/ files, it confirms the words you read at depth full, and retract withdraws your own confirmation. Returns the entry's tier and how many sessions have confirmed it.",
 	}, trail.Record(reg, "confirm", func(ctx context.Context, _ *sdk.CallToolRequest, in confirmIn, p *project.Project) (*sdk.CallToolResult, confirmOut, error) {
+		if view.From(ctx).Store == view.StoreFiles {
+			return confirmFiles(ctx, p, in)
+		}
+		if in.Retract {
+			return nil, confirmOut{}, &trail.Refusal{Rule: "not_confirmed", Fix: "retract withdraws a confirmation line where the map is .trail/ files; in the database a person withdraws a confirmation in the browser"}
+		}
 		if err := writeGuard(ctx); err != nil {
 			return nil, confirmOut{}, err
 		}
