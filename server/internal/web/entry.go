@@ -13,6 +13,7 @@ import (
 
 	"github.com/TheAmbitiousCorry/trails/internal/anchor"
 	"github.com/TheAmbitiousCorry/trails/internal/entries"
+	"github.com/TheAmbitiousCorry/trails/internal/trail"
 )
 
 type versionRow struct {
@@ -137,6 +138,7 @@ func (a *api) entry(r *http.Request) (any, error) {
 	return map[string]any{
 		"entry":         e,
 		"etag":          e.UpdatedAt,
+		"text":          trail.WordsVersion(ctx, db, id),
 		"staged":        staged,
 		"staged_copies": copies,
 		"requires":      requires,

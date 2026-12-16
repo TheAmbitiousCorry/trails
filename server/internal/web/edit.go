@@ -126,15 +126,25 @@ func (a *api) edit(r *http.Request) (any, error) {
 // confirm is the browser's Confirm: trail.ConfirmHuman re-checks the anchors and makes the entry verified. A stale anchor refuses it, naming the anchor.
 func (a *api) confirm(r *http.Request) (any, error) {
 	id := r.PathValue("id")
-	_, err := trail.ConfirmHuman(r.Context(), a.st.DB, a.proj.Checker(), id)
+	var in struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(&in); err != nil {
+		return nil, badRequest("body must be JSON with text, the version of the words the page showed")
+	}
+	_, err := trail.ConfirmHuman(r.Context(), a.st.DB, a.proj.Checker(), id, in.Text)
 	var ref *trail.Refusal
 	// A success is logged by ConfirmHuman itself.
 	if errors.As(err, &ref) {
 		if lerr := a.logUserEvent(r.Context(), "confirm", id, "refused:"+ref.Rule); lerr != nil {
 			return nil, lerr
 		}
-		if ref.Rule == "unknown_entry" {
+		switch ref.Rule {
+		case "unknown_entry":
 			return nil, notFound(ref.Error())
+		case "words_changed":
+			// the same shape the files route answers: 409 with the rule and its fix, so the page offers the current words
+			return nil, refuseWith(ref.Rule, ref.Fix)
 		}
 		return nil, badRequest(ref.Error())
 	}

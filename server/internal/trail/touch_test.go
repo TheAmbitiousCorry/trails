@@ -40,7 +40,7 @@ func TestConfirmsMoveUpdatedAt(t *testing.T) {
 
 	human := write(t, st, c, "s-1", "Human confirmed")
 	age(t, st, human)
-	if _, err := trail.ConfirmHuman(ctx, st.DB, c, human); err != nil {
+	if _, err := trail.ConfirmHuman(ctx, st.DB, c, human, trail.WordsVersion(ctx, st.DB, human)); err != nil {
 		t.Fatal(err)
 	}
 	moved(t, st, "ConfirmHuman", human)

@@ -66,8 +66,8 @@ async function confirmEntry() {
   confirmFailed.value = null
   try {
     // On files a person's Confirm is a line in confirm/entry/<id>.jsonl, the same approval a plan gets.
-    // On files the click vouches for the words rendered here, so the version they came with goes back; the database route takes no version.
-    await postJSON(projectApi(onFiles() ? `/documents/entry/${encodeURIComponent(data.value.entry.id)}/approve` : `/entries/${encodeURIComponent(data.value.entry.id)}/confirm`), onFiles() ? { text: data.value.text } : {})
+    // The click vouches for the words rendered here, so the version they came with goes back, on files and in the database alike.
+    await postJSON(projectApi(onFiles() ? `/documents/entry/${encodeURIComponent(data.value.entry.id)}/approve` : `/entries/${encodeURIComponent(data.value.entry.id)}/confirm`), { text: data.value.text })
     await refreshStatus()
     await invalidate()
     reload()

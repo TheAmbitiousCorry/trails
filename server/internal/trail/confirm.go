@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/TheAmbitiousCorry/trails/internal/anchor"
@@ -74,8 +75,8 @@ func Confirm(ctx context.Context, db *sql.DB, c anchor.Checker, sessionID, entry
 	return ConfirmResult{Tier: tier, Confirmed: n}, nil
 }
 
-// ConfirmHuman is the browser's confirm: a human promotes a provisional entry alone, after the same re-anchoring as Confirm.
-func ConfirmHuman(ctx context.Context, db *sql.DB, c anchor.Checker, entryID string) (string, error) {
+// ConfirmHuman is the browser's confirm: a human promotes a provisional entry alone, after the same re-anchoring as Confirm. The click vouches for the words the page showed, so version, the WordsVersion the page carried, must still be the entry's: another version is words_changed and an empty one bad_approval, and nothing changes. The comparison is made before the anchors are re-checked and again in the statement that promotes, so a write between the two cannot be promoted.
+func ConfirmHuman(ctx context.Context, db *sql.DB, c anchor.Checker, entryID, version string) (string, error) {
 	var tier string
 	err := db.QueryRowContext(ctx, `SELECT tier FROM entries WHERE id = ?`, entryID).Scan(&tier)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -84,20 +85,47 @@ func ConfirmHuman(ctx context.Context, db *sql.DB, c anchor.Checker, entryID str
 	if err != nil {
 		return "", err
 	}
+	if version == "" {
+		return "", &Refusal{Rule: "bad_approval", Fix: "an approval names the version of the words the person read; reload the page and approve again"}
+	}
+	changed := &Refusal{Rule: "words_changed", Fix: entryID + " changed since this page was opened; read the current words, then approve them if they are right"}
+	if WordsVersion(ctx, db, entryID) != version {
+		return "", changed
+	}
 	if err := reanchor(ctx, db, c, entryID); err != nil {
 		return "", err
 	}
-	if tier, err = currentTier(ctx, db, entryID); err != nil {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if WordsVersion(ctx, tx, entryID) != version {
+		return "", changed
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT tier FROM entries WHERE id = ?`, entryID).Scan(&tier); err != nil {
 		return "", err
 	}
 	if tier == "provisional" {
-		if _, err := db.ExecContext(ctx, `UPDATE entries SET tier = 'verified', promoted_by = 'user', updated_at = ? WHERE id = ?`, store.Now(), entryID); err != nil {
+		// the version is part of the statement's condition, so a write that lands between the check above and this update is not promoted
+		n, perr := strconv.ParseInt(strings.TrimPrefix(version, "v"), 10, 64)
+		if perr != nil {
+			return "", changed
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE entries SET tier = 'verified', promoted_by = 'user', updated_at = ? WHERE id = ? AND tier = 'provisional' AND COALESCE((SELECT MAX(id) FROM versions WHERE entry_id = ?), 0) = ?`,
+			store.Now(), entryID, entryID, n)
+		if err != nil {
 			return "", err
+		}
+		if rows, _ := res.RowsAffected(); rows == 0 {
+			return "", changed
 		}
 		tier = "verified"
 	}
-	_, err = db.ExecContext(ctx, `INSERT INTO events (session_id, at, tool, target, result) VALUES ('user', ?, 'confirm', ?, 'ok')`, store.Now(), entryID)
-	return tier, err
+	if _, err := tx.ExecContext(ctx, `INSERT INTO events (session_id, at, tool, target, result) VALUES ('user', ?, 'confirm', ?, 'ok')`, store.Now(), entryID); err != nil {
+		return "", err
+	}
+	return tier, tx.Commit()
 }
 
 // reanchor re-resolves the entry's anchors and refuses with rule stale, naming each one, when any does not resolve.
@@ -117,4 +145,15 @@ func currentTier(ctx context.Context, db *sql.DB, entryID string) (string, error
 	var tier string
 	err := db.QueryRowContext(ctx, `SELECT tier FROM entries WHERE id = ?`, entryID).Scan(&tier)
 	return tier, err
+}
+
+// WordsVersion is the version of an entry's words a page carries and ConfirmHuman compares: the id of its newest version, which every change to its title, read_when, body or anchors adds and nothing else does. "" when the entry has none.
+func WordsVersion(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, entryID string) string {
+	var id sql.NullInt64
+	if err := db.QueryRowContext(ctx, `SELECT MAX(id) FROM versions WHERE entry_id = ?`, entryID).Scan(&id); err != nil || !id.Valid {
+		return ""
+	}
+	return "v" + strconv.FormatInt(id.Int64, 10)
 }

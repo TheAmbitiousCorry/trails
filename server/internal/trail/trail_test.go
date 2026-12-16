@@ -3,6 +3,7 @@ package trail_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -57,7 +58,7 @@ func count(t *testing.T, db *sql.DB, q string, args ...any) int {
 func TestHumanConfirmPromotesAlone(t *testing.T) {
 	st, c := open(t)
 	id := write(t, st, c, "s-1", "Ship weekly")
-	tier, err := trail.ConfirmHuman(context.Background(), st.DB, c, id)
+	tier, err := trail.ConfirmHuman(context.Background(), st.DB, c, id, trail.WordsVersion(context.Background(), st.DB, id))
 	if err != nil || tier != "verified" {
 		t.Fatalf("tier %q err %v", tier, err)
 	}
@@ -66,9 +67,71 @@ func TestHumanConfirmPromotesAlone(t *testing.T) {
 	if by != "user" {
 		t.Errorf("promoted_by = %q", by)
 	}
-	if _, err := trail.ConfirmHuman(context.Background(), st.DB, c, "nope"); err == nil {
+	if _, err := trail.ConfirmHuman(context.Background(), st.DB, c, "nope", "v1"); err == nil {
 		t.Error("unknown entry confirmed")
 	}
+}
+
+// What a person confirms is the words they read: a write by anyone after the page loaded refuses the click and leaves the entry as it was.
+func TestHumanConfirmOfWordsThatChangedIsRefusedAndPromotesNothing(t *testing.T) {
+	ctx := context.Background()
+	st, c := open(t)
+	id := write(t, st, c, "s-1", "Ship weekly")
+	read := trail.WordsVersion(ctx, st.DB, id)
+	res, err := entries.Write(ctx, st.DB, c, entries.WriteRequest{Actor: "s-2", EntryID: id, BodyMarkdown: "Ship on demand instead."})
+	if err != nil || res.Refusal != nil {
+		t.Fatalf("rewrite: %v %v", err, res.Refusal)
+	}
+	_, err = trail.ConfirmHuman(ctx, st.DB, c, id, read)
+	var ref *trail.Refusal
+	if !errors.As(err, &ref) || ref.Rule != "words_changed" {
+		t.Fatalf("got %v, want words_changed", err)
+	}
+	if tier := currentTier(t, st, id); tier != "provisional" {
+		t.Errorf("tier %s after a refused confirm", tier)
+	}
+	if n := count(t, st.DB, `SELECT COUNT(*) FROM events WHERE session_id = 'user' AND tool = 'confirm'`); n != 0 {
+		t.Errorf("%d user confirm events after a refusal", n)
+	}
+	// reloading shows the new version, and confirming that one lands
+	if tier, err := trail.ConfirmHuman(ctx, st.DB, c, id, trail.WordsVersion(ctx, st.DB, id)); err != nil || tier != "verified" {
+		t.Errorf("confirming the current words: %q %v", tier, err)
+	}
+}
+
+func TestHumanConfirmWithNoVersionIsRefused(t *testing.T) {
+	ctx := context.Background()
+	st, c := open(t)
+	id := write(t, st, c, "s-1", "Ship weekly")
+	_, err := trail.ConfirmHuman(ctx, st.DB, c, id, "")
+	var ref *trail.Refusal
+	if !errors.As(err, &ref) || ref.Rule != "bad_approval" {
+		t.Fatalf("got %v, want bad_approval", err)
+	}
+	if tier := currentTier(t, st, id); tier != "provisional" {
+		t.Errorf("tier %s", tier)
+	}
+}
+
+// updated_at moves when an anchor is re-checked or an entry is confirmed, and neither changes what the entry says, so neither refuses a click.
+func TestHumanConfirmStillLandsWhenOnlyUpdatedAtMoved(t *testing.T) {
+	ctx := context.Background()
+	st, c := open(t)
+	id := write(t, st, c, "s-1", "Ship weekly")
+	read := trail.WordsVersion(ctx, st.DB, id)
+	exec(t, st.DB, `UPDATE entries SET updated_at = ? WHERE id = ?`, "2099-01-01T00:00:00Z", id)
+	if tier, err := trail.ConfirmHuman(ctx, st.DB, c, id, read); err != nil || tier != "verified" {
+		t.Fatalf("%q %v", tier, err)
+	}
+}
+
+func currentTier(t *testing.T, st *store.Store, id string) string {
+	t.Helper()
+	var tier string
+	if err := st.DB.QueryRow(`SELECT tier FROM entries WHERE id = ?`, id).Scan(&tier); err != nil {
+		t.Fatal(err)
+	}
+	return tier
 }
 
 func TestSweepExpiresAndClosesWithInjectedClock(t *testing.T) {

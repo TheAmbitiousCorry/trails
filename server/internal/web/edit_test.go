@@ -171,7 +171,7 @@ func TestConfirmFromTheBrowser(t *testing.T) {
 	if err := os.Remove(filepath.Join(f.st.Repo, "src", "round.go")); err != nil {
 		t.Fatal(err)
 	}
-	code, body := f.post("/api/entries/round-helper/confirm", map[string]any{})
+	code, body := f.post("/api/entries/round-helper/confirm", f.shown("round-helper"))
 	if code != 400 || !strings.HasPrefix(body, "stale: ") || !strings.Contains(body, "src/round.go") {
 		t.Errorf("confirm of a stale entry = %d %q", code, body)
 	}
@@ -181,11 +181,11 @@ func TestConfirmFromTheBrowser(t *testing.T) {
 	if got := f.col1(`SELECT result FROM events WHERE session_id = 'user' AND tool = 'confirm' AND target = 'round-helper'`); got != "refused:stale" {
 		t.Errorf("refusal event = %q", got)
 	}
-	if code, _ := f.post("/api/entries/nope/confirm", map[string]any{}); code != 404 {
+	if code, _ := f.post("/api/entries/nope/confirm", map[string]any{"text": "v1"}); code != 404 {
 		t.Errorf("confirm of an unknown entry = %d, want 404", code)
 	}
 
-	code, body = f.post("/api/entries/invoices-round-to-cents/confirm", map[string]any{})
+	code, body = f.post("/api/entries/invoices-round-to-cents/confirm", f.shown("invoices-round-to-cents"))
 	if code != 200 {
 		t.Fatalf("confirm: %d %s", code, body)
 	}
@@ -225,5 +225,54 @@ func TestEditRouteRefusesAForeignOrigin(t *testing.T) {
 	_, after := f.get("/api/entries/round-helper")
 	if after["etag"] != page["etag"] {
 		t.Error("the entry changed")
+	}
+}
+
+// shown is the body the page sends to confirm: the version of the words its own read carried.
+func (f *fixture) shown(id string) map[string]any {
+	f.t.Helper()
+	_, page := f.get("/api/entries/" + id)
+	text, _ := page["text"].(string)
+	if text == "" {
+		f.t.Fatalf("the page for %s carries no text: %v", id, page)
+	}
+	return map[string]any{"text": text}
+}
+
+// The click vouches for the words on the page: a write after the page loaded refuses it, with nothing promoted and no event.
+func TestConfirmOfWordsThatChangedSincePageLoadIsRefused(t *testing.T) {
+	f := seed(t)
+	shown := f.shown("invoices-round-to-cents")
+	_, page := f.get("/api/entries/invoices-round-to-cents")
+	form := formOf(t, page)
+	form["body_markdown"] = "Rounding moved to the ledger, and the old rule no longer applies."
+	if code, body := f.post("/api/entries/invoices-round-to-cents", form); code != 200 {
+		t.Fatalf("the other writer: %d %s", code, body)
+	}
+	code, body := f.post("/api/entries/invoices-round-to-cents/confirm", shown)
+	if code != http.StatusConflict || !strings.Contains(body, `"error":"words_changed"`) {
+		t.Fatalf("confirm of changed words = %d %q", code, body)
+	}
+	if got := f.col1(`SELECT tier FROM entries WHERE id = 'invoices-round-to-cents'`); got == "verified" {
+		t.Error("the refused confirm verified the entry")
+	}
+	if got := f.col1(`SELECT COUNT(*) FROM events WHERE session_id = 'user' AND tool = 'confirm' AND result = 'ok'`); got != "0" {
+		t.Errorf("%s confirm events after a refusal", got)
+	}
+	if code, body := f.post("/api/entries/invoices-round-to-cents/confirm", f.shown("invoices-round-to-cents")); code != 200 {
+		t.Errorf("confirming the current words = %d %s", code, body)
+	}
+}
+
+func TestConfirmWithNoVersionIsRefused(t *testing.T) {
+	f := seed(t)
+	for name, body := range map[string]map[string]any{"no body": {}, "empty text": {"text": ""}} {
+		code, out := f.post("/api/entries/invoices-round-to-cents/confirm", body)
+		if code != 400 || !strings.HasPrefix(out, "bad_approval: ") {
+			t.Errorf("%s: %d %q", name, code, out)
+		}
+	}
+	if got := f.col1(`SELECT tier FROM entries WHERE id = 'invoices-round-to-cents'`); got == "verified" {
+		t.Error("a refused confirm verified the entry")
 	}
 }
