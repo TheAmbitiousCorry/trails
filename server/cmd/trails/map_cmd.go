@@ -104,6 +104,8 @@ func runSync(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	switch {
+	case r.Undone != "":
+		fmt.Fprintf(stdout, "undid an interrupted %s: %s; ", r.Finished, r.Undone)
 	case r.Finished != "":
 		fmt.Fprintf(stdout, "finished an interrupted %s; ", r.Finished)
 	default:

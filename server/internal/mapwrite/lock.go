@@ -65,7 +65,7 @@ func (h *held) release() {
 	h.mu.Unlock()
 }
 
-// Recover takes the checkout's lock once, which finishes a change a crash interrupted and removes the temporary files it left.
+// Recover takes the checkout's lock once, which finishes or undoes a change a crash interrupted and removes the temporary files it left.
 func Recover(top string) error {
 	h, err := lock(top)
 	if err != nil {

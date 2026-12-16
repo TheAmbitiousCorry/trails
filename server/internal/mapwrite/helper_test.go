@@ -140,7 +140,8 @@ func copyTree(t *testing.T, from, to string) {
 }
 
 // killEverywhere runs op once to count its steps and see the state it ends in, then once per step on a fresh copy of fixture, killed at that step; after each kill a Recover must leave the old state or the new one, with no temporary or journal file. It returns the number of kills.
-func killEverywhere(t *testing.T, fixture func(dir string), op, arg string) int {
+// also are further states a kill may leave, for an op whose outcome depends on when the kill lands.
+func killEverywhere(t *testing.T, fixture func(dir string), op, arg string, also ...map[string]string) int {
 	t.Helper()
 	base := t.TempDir()
 	fixture(base)
@@ -181,7 +182,11 @@ func killEverywhere(t *testing.T, fixture func(dir string), op, arg string) int 
 				t.Errorf("kill at step %d of %s: %s left behind", i, op, p)
 			}
 		}
-		if d1, d2 := diffSnap(old, got), diffSnap(want, got); d1 != "" && d2 != "" {
+		ok := false
+		for _, a := range also {
+			ok = ok || diffSnap(a, got) == ""
+		}
+		if d1, d2 := diffSnap(old, got), diffSnap(want, got); d1 != "" && d2 != "" && !ok {
 			t.Errorf("kill at step %d of %s: neither the old state nor the new one\nagainst old:\n%s\nagainst new:\n%s", i, op, d1, d2)
 		}
 	}

@@ -181,6 +181,12 @@ func (f *fsys) put(rel, base string, data []byte) error {
 			return nil
 		}
 		step("remove:" + rel)
+		if _, again, _, err := f.read(rel); err != nil || again != cur {
+			if err != nil {
+				return err
+			}
+			return stale(rel)
+		}
 		if err := f.root.Remove(rel); err != nil {
 			return err
 		}
