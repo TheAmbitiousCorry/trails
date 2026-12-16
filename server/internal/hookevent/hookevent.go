@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -110,7 +111,30 @@ func PendingPath(home, project string) string {
 	return filepath.Join(home, project, "pending.ndjson")
 }
 
-// AppendPending adds the event as one line to the project's pending file, in one write in append mode so two senders cannot split a line.
+// BeforeAppendWrite is a test seam: when set, AppendPending calls it after it has opened the pending file and before it writes.
+var BeforeAppendWrite func()
+
+// lockWait is how long a sender waits for the pending lock before it appends without it; the server holds the lock only to rename the file.
+const lockWait = time.Second
+
+// lockPending takes the project's pending lock, <home>/<project>/pending.lock, and returns what releases it. The lock makes "open the file and write to it" and "rename the file" take turns, so a line is never written to a file the server has already read. It gives up after lockWait and returns a release that does nothing, because a hook never fails a turn and an unlocked append is what senders did before.
+func lockPending(dir string) (release func()) {
+	f, err := os.OpenFile(filepath.Join(dir, "pending.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return func() {}
+	}
+	deadline := time.Now().Add(lockWait)
+	for syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		if time.Now().After(deadline) {
+			f.Close()
+			return func() {}
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	return func() { f.Close() }
+}
+
+// AppendPending adds the event as one line to the project's pending file, in one write in append mode so two senders cannot split a line, while it holds the pending lock so the server cannot rename the file between the open and the write.
 func AppendPending(home string, e Event) error {
 	line, err := e.Line()
 	if err != nil {
@@ -120,9 +144,13 @@ func AppendPending(home string, e Event) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
+	defer lockPending(filepath.Dir(p))()
 	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
+	}
+	if BeforeAppendWrite != nil {
+		BeforeAppendWrite()
 	}
 	_, err = f.Write(append(line, '\n'))
 	if cerr := f.Close(); err == nil {
@@ -131,16 +159,18 @@ func AppendPending(home string, e Event) error {
 	return err
 }
 
-// ClaimPending moves the project's pending file aside and returns every file now waiting to be applied: the one it just claimed and any pending.ndjson.<number> a server killed mid-drain left, oldest first. The caller removes each file when its lines are applied.
+// ClaimPending moves the project's pending file aside, under the pending lock, and returns every file now waiting to be applied: the one it just claimed and any pending.ndjson.<number> a server killed mid-drain left, oldest first. A sender that holds the lock finishes its write before the rename, and one that waits writes a new file afterwards, so no line lands in a file the caller has read. The caller removes each file when its lines are applied.
 func ClaimPending(home, project string) []string {
 	p := PendingPath(home, project)
 	dir := filepath.Dir(p)
 	if _, err := os.Stat(dir); err != nil {
 		return nil
 	}
+	release := lockPending(dir)
 	if _, err := os.Stat(p); err == nil {
 		os.Rename(p, p+"."+strconv.FormatInt(time.Now().UnixNano(), 10))
 	}
+	release()
 	files, _ := filepath.Glob(p + ".*")
 	sort.Strings(files)
 	return files

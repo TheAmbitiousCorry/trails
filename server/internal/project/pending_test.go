@@ -178,3 +178,30 @@ func TestAnEventReplayedAfterARestartCountsOnce(t *testing.T) {
 	}
 	_ = p
 }
+
+// A sender that opened the pending file just before the server renamed it, and writes after the server has read the renamed file, must not lose its line.
+func TestASenderThatOpenedBeforeTheDrainIsNotLost(t *testing.T) {
+	reg, p, home, _ := hookProject(t)
+	ctx := context.Background()
+	opened, release := make(chan struct{}), make(chan struct{})
+	hookevent.BeforeAppendWrite = func() { close(opened); <-release }
+	t.Cleanup(func() { hookevent.BeforeAppendWrite = nil })
+	e := hookevent.New("hk", "", "rt-1", hookevent.Read, "late-writer")
+	e.Depth = "full"
+	sent := make(chan error, 1)
+	go func() { sent <- hookevent.AppendPending(home, e) }()
+	<-opened
+	drained := make(chan struct{})
+	go func() { reg.DrainPending(ctx, p); close(drained) }()
+	time.Sleep(100 * time.Millisecond) // lets a drain that does not wait get past its read
+	close(release)
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	<-drained
+	reg.DrainPending(ctx, p) // a late line may wait for the next drain, never vanish
+	reg.DrainPending(ctx, p)
+	if rows := eventRows(t, p); len(rows) != 1 || !strings.HasPrefix(rows[0], "read|late-writer|full") {
+		t.Errorf("the late line is gone: %q", rows)
+	}
+}
