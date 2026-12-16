@@ -403,7 +403,11 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 		if err != nil {
 			return nil, sessionStartOut{}, err
 		}
-		recap, err := trail.TakeRecap(ctx, p.DB(), id)
+		var titles func([]string) map[string]string
+		if onFiles(ctx) {
+			titles = recapTitles(p, view.From(ctx).Checkout)
+		}
+		recap, err := trail.TakeRecap(ctx, p.DB(), id, titles)
 		if err != nil {
 			return nil, sessionStartOut{}, err
 		}

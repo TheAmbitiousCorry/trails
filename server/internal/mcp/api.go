@@ -463,7 +463,11 @@ func deepestCover(live []anchor.Live, scope anchor.Scope, rel string) (signpost,
 
 // recapFor tells the agent what it had read before its context was compacted or cleared, once per mark.
 func recapFor(ctx context.Context, st *project.Project, sid string, in map[string]any) (any, error) {
-	text, err := trail.TakeRecap(ctx, st.DB(), sid)
+	var titles func([]string) map[string]string
+	if st.StoreOf("") == view.StoreFiles {
+		titles = recapTitles(st, "")
+	}
+	text, err := trail.TakeRecap(ctx, st.DB(), sid, titles)
 	return map[string]string{"recap": text}, err
 }
 

@@ -198,3 +198,24 @@ func (fr *filesReader) coverSource(ctx context.Context, withStale bool) *coverSo
 	}
 	return src
 }
+
+// recapTitles names what an agent had read from the files of checkout (the primary when empty), for trail.TakeRecap: entries, plans, roadmap items, decisions and spec sections, whatever Resolve finds, by the title they carry now. A section shows as the document's title, a colon and its heading.
+func recapTitles(p *project.Project, checkout string) func([]string) map[string]string {
+	return func(targets []string) map[string]string {
+		out := map[string]string{}
+		_ = p.Index(checkout, func(ix *index.Index) error {
+			for _, t := range targets {
+				d, sec, err := ix.Resolve(t)
+				if err != nil || d == nil || d.Title == "" {
+					continue
+				}
+				out[t] = d.Title
+				if sec != nil && sec.Heading != "" {
+					out[t] += ": " + sec.Heading
+				}
+			}
+			return nil
+		})
+		return out
+	}
+}

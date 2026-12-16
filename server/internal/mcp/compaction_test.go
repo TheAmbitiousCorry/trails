@@ -234,3 +234,37 @@ func TestFilesModeConfirmNeedsAFullReadAfterTheCompaction(t *testing.T) {
 	b.readFull(id)
 	b.ok("confirm", map[string]any{"entry_id": id})
 }
+
+// Files mode: the recap names what was read by the title the checkout's files give now, for entries, plans, roadmap items, decisions and spec sections, not by a database row that may be old or missing.
+func TestFilesModeRecapTitlesComeFromTheCheckoutsIndex(t *testing.T) {
+	main, _, addr, st := writeFixture(t)
+	writeRel(t, main, ".trail/plans/credit-notes.md", "---\nkind: plan\ntitle: Credit notes plan\nread_when: you issue credit notes\nstatus: live\n---\n## Goal\n\nIssue them.\n")
+	writeRel(t, main, ".trail/roadmap/void-first.md", "---\nkind: roadmap\ntitle: Void first\nlane: now\nrank: 10\noutcome: o\nwhy: w\n---\n")
+	writeRel(t, main, ".trail/decisions/half-even.md", "---\nkind: decision\ntitle: Half to even\nread_when: you round\ndecided_by: ana\ndecided_at: 2026-10-27\n---\nWords.\n")
+	writeRel(t, main, ".trail/settings.yml", "format: 1\nstore: files\ndocs: [docs/context]\n")
+	writeRel(t, main, "docs/context/billing.md", "# Billing rules\n\n## Voiding\n\nVoid before sending.\n")
+	a := newAgentRT(t, addr, main, "rt-recap")
+	reportsCompaction(t, st, a.sid)
+	id := a.ok("write", roundingEntry())["entry_id"].(string)
+	// an exported copy of the entry whose title has since changed in the files
+	if _, err := st.DB.Exec(`INSERT INTO entries (id, sign_id, kind, title, read_when, body_json, body_schema, tier, created_at, updated_at) VALUES (?, 'root', 'summary', 'Old exported title', 'r', '{}', 1, 'provisional', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, id); err != nil {
+		t.Fatal(err)
+	}
+	a.readFull(id)
+	at := time.Now().Add(-time.Minute)
+	for i, target := range []string{"plan:credit-notes", "roadmap:void-first", "decision:half-even", "spec:docs/context/billing.md#voiding", "plan:ghost"} {
+		postAPI(t, addr, "/api/hook-event", map[string]any{"v": 1, "id": fmt.Sprintf("r%d", i), "at": ts(at.Add(time.Duration(i) * time.Second)), "project": st.ProjectID,
+			"runtime_session_id": "rt-recap", "event": "read", "target": target, "depth": "full", "result": "ok"})
+	}
+	mark(t, addr, st.ProjectID, "rt-recap", time.Now())
+	got := a.ok("session_start", map[string]any{"task": "test walk", "runtime_session_id": "rt-recap"})
+	recap, _ := got["recap"].(string)
+	for _, want := range []string{id + " (Rounding)", "plan:credit-notes (Credit notes plan)", "roadmap:void-first (Void first)", "decision:half-even (Half to even)", "spec:docs/context/billing.md#voiding (Billing rules: Voiding)"} {
+		if !strings.Contains(recap, want) {
+			t.Errorf("recap lacks %q:\n%s", want, recap)
+		}
+	}
+	if strings.Contains(recap, "Old exported title") || strings.Contains(recap, "plan:ghost (") {
+		t.Errorf("recap used a stale or invented title:\n%s", recap)
+	}
+}

@@ -99,8 +99,8 @@ func RecordMark(ctx context.Context, db *sql.DB, sessionID, at, kind string) err
 // recapMax is how many of the entries an agent had read a recap names.
 const recapMax = 30
 
-// TakeRecap is what an agent is told after its context was compacted or cleared, once per mark: its current task and the titles and ids of what it had read before the mark, newest first, at most recapMax with a count of the rest, never the texts. It is "" when no mark waits. Taking it marks it sent.
-func TakeRecap(ctx context.Context, db *sql.DB, sessionID string) (string, error) {
+// TakeRecap is what an agent is told after its context was compacted or cleared, once per mark: its current task and the titles and ids of what it had read before the mark, newest first, at most recapMax with a count of the rest, never the texts. It is "" when no mark waits. Taking it marks it sent. A checkout whose map is its own files passes titlesOf, which names the targets (at most recapMax, newest first) from the files as they are now; its answer replaces the database's, which may be old or have no row, and a target it does not name shows as a bare id.
+func TakeRecap(ctx context.Context, db *sql.DB, sessionID string, titlesOf func(targets []string) map[string]string) (string, error) {
 	var markID int64
 	var markAt string
 	err := db.QueryRowContext(ctx, `SELECT id, at FROM marks WHERE session_id = ? AND recap_sent = 0 ORDER BY `+AtKey("at")+` DESC LIMIT 1`, sessionID).Scan(&markID, &markAt)
@@ -121,7 +121,7 @@ func TakeRecap(ctx context.Context, db *sql.DB, sessionID string) (string, error
 	if err != nil {
 		return "", err
 	}
-	var named []string
+	var ids, titles []string
 	total := 0
 	for rows.Next() {
 		var id, title string
@@ -131,14 +131,23 @@ func TakeRecap(ctx context.Context, db *sql.DB, sessionID string) (string, error
 		}
 		total++
 		if total <= recapMax {
-			if title != "" {
-				named = append(named, id+" ("+title+")")
-			} else {
-				named = append(named, id)
-			}
+			ids, titles = append(ids, id), append(titles, title)
 		}
 	}
 	rows.Close()
+	if titlesOf != nil {
+		byID := titlesOf(ids)
+		for i, id := range ids {
+			titles[i] = byID[id]
+		}
+	}
+	named := make([]string, len(ids))
+	for i, id := range ids {
+		named[i] = id
+		if titles[i] != "" {
+			named[i] = id + " (" + titles[i] + ")"
+		}
+	}
 	text := fmt.Sprintf("Trails: your context was compacted or cleared. Your session is %s and your current task is %d: %q.", sessionID, seq, task)
 	if total == 0 {
 		text += " You had read nothing yet."
