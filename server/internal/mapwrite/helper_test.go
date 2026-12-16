@@ -2,6 +2,7 @@ package mapwrite
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -109,6 +110,9 @@ func diffSnap(a, b map[string]string) string {
 func copyTree(t *testing.T, from, to string) {
 	t.Helper()
 	err := filepath.WalkDir(from, func(p string, e fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // a lock file git's background maintenance removed meanwhile
+		}
 		if err != nil {
 			return err
 		}
@@ -122,6 +126,9 @@ func copyTree(t *testing.T, from, to string) {
 			return os.Symlink(l, dst)
 		}
 		b, err := os.ReadFile(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}

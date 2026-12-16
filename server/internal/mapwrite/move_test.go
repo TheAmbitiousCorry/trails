@@ -28,7 +28,7 @@ func moveFixture(dir string) {
 		os.MkdirAll(filepath.Dir(p), 0o755)
 		os.WriteFile(p, []byte(t), 0o644)
 	}
-	cmd := exec.Command("sh", "-c", "git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m more")
+	cmd := exec.Command("sh", "-c", "git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c gc.auto=0 -c maintenance.auto=false commit -q -m more")
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {
 		panic(string(out))
@@ -138,7 +138,7 @@ func mustRead(t *testing.T, top, rel string) string {
 
 func pruneFixture(dir string) {
 	moveFixture(dir)
-	cmd := exec.Command("sh", "-c", `sed -i 's/^read_when: you void an invoice$/dormant: true\nread_when: you void an invoice/' .trail/entries/void-rules.md && sed -i 's/requires: \[void-rules\], //' .trail/entries/credit-notes.md && sed -i '/^changes:/d' .trail/plans/refunds.md && rm .trail/comments/entry/void-rules.jsonl && git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m dormant`)
+	cmd := exec.Command("sh", "-c", `sed -i 's/^read_when: you void an invoice$/dormant: true\nread_when: you void an invoice/' .trail/entries/void-rules.md && sed -i 's/requires: \[void-rules\], //' .trail/entries/credit-notes.md && sed -i '/^changes:/d' .trail/plans/refunds.md && rm .trail/comments/entry/void-rules.jsonl && git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c gc.auto=0 -c maintenance.auto=false commit -q -m dormant`)
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {
 		panic(string(out))
