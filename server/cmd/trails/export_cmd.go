@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/TheAmbitiousCorry/trails/internal/export"
 )
@@ -43,12 +44,12 @@ func runExport(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if !got {
-		fmt.Fprintf(stderr, "trails export: a server holds %s; stop it first, the database must not change while it is read\n", home)
+		fmt.Fprint(stderr, serverHoldsHome(home))
 		return 1
 	}
 	defer lock.Close()
-	if addr, pid, ok := readServerFile(home); ok && answers(addr) {
-		fmt.Fprintf(stderr, "trails export: a server holds %s at %s (pid %d); stop it first\n", home, addr, pid)
+	if addr, _, ok := readServerFile(home); ok && answers(addr) {
+		fmt.Fprint(stderr, serverHoldsHome(home))
 		return 1
 	}
 	ctx, stop := context.WithCancel(context.Background())
@@ -63,4 +64,24 @@ func runExport(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// serverHoldsHome is the refusal when a server holds the home: who it is, the command that stops it and the one that starts it again, since the plugin's shim starts one on the first call and the database must not change while an export reads it.
+func serverHoldsHome(home string) string {
+	addr, pid, known := readServerFile(home)
+	var b strings.Builder
+	if known {
+		fmt.Fprintf(&b, "trails export: a server holds %s at %s (pid %d); the database must not change while it is read\n  stop it:    kill %d\n", home, addr, pid, pid)
+	} else {
+		fmt.Fprintf(&b, "trails export: a server holds %s (its pid is not known: it is starting, or it wrote no server file); the database must not change while it is read\n  find it:    pgrep -af 'trails serve|trails mcp'\n  stop it:    kill <that pid>\n", home)
+	}
+	start := "trails serve"
+	if known {
+		start += " --addr " + addr
+	}
+	if def, err := os.UserHomeDir(); err != nil || home != filepath.Join(def, ".trail") {
+		start = "TRAILS_HOME=" + home + " " + start
+	}
+	fmt.Fprintf(&b, "  run export: trails export --apply, in the repo\n  start it:   %s\n", start)
+	return b.String()
 }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -68,6 +69,30 @@ func TestExportRefusesWhileAServerHoldsTheHome(t *testing.T) {
 	}
 	if g, _ := filepath.Glob(filepath.Join(home, "*", "trail.db.pre-files-*")); len(g) != 0 {
 		t.Fatalf("a backup was made while a server held the home: %v", g)
+	}
+}
+
+func TestExportRefusalNamesTheServersPidAndHowToStopAndStartIt(t *testing.T) {
+	repo, home := exportRepo(t)
+	lock, got, err := lockHome(home)
+	if err != nil || !got {
+		t.Fatal(err, got)
+	}
+	defer lock.Close()
+	if err := os.WriteFile(filepath.Join(home, "server"), []byte("127.0.0.1:7701 "+strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, errs := runCmd(t, exportCmd, "--repo", repo, "--home", home, "--apply")
+	for _, want := range []string{"pid " + strconv.Itoa(os.Getpid()), "kill " + strconv.Itoa(os.Getpid()), "trails serve --addr 127.0.0.1:7701", "TRAILS_HOME=" + home} {
+		if !strings.Contains(errs, want) {
+			t.Fatalf("the refusal lacks %q:\n%s", want, errs)
+		}
+	}
+	// With no server file the pid is unknown and the message says how to find it, never a made-up one.
+	os.Remove(filepath.Join(home, "server"))
+	_, _, errs = runCmd(t, exportCmd, "--repo", repo, "--home", home, "--apply")
+	if !strings.Contains(errs, "pid is not known") || !strings.Contains(errs, "pgrep") || !strings.Contains(errs, "trails serve") {
+		t.Fatalf("no server file:\n%s", errs)
 	}
 }
 
