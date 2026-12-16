@@ -53,6 +53,9 @@ func (h *held) apply(op string, cs []change) error {
 			return stale(c.Path)
 		}
 	}
+	if err := h.ensureIgnore(); err != nil {
+		return err
+	}
 	if len(cs) == 1 {
 		return h.fs.put(cs[0].Path, cs[0].Base, cs[0].Data)
 	}
@@ -109,7 +112,7 @@ func (h *held) finish(j journal, jhash string) error {
 	return nil
 }
 
-// recover finishes a change a crash interrupted, then removes the temporary files it may have left and keeps .trail/.gitignore holding the journal and temporary names.
+// recover finishes a change a crash interrupted, then removes the temporary files it may have left. It creates and changes nothing else, so a lock taken only to read leaves a clean checkout clean.
 func (h *held) recover() error {
 	b, jhash, exists, err := h.fs.read(h.journalPath())
 	if err != nil {
@@ -130,14 +133,14 @@ func (h *held) recover() error {
 		return err
 	}
 	h.report.Swept = n
-	if h.fs.sub != ".trail" {
-		return nil
-	}
-	return h.ensureIgnore()
+	return nil
 }
 
 // ensureIgnore adds the lines .trail/.gitignore lacks, leaving every other line as it is.
 func (h *held) ensureIgnore() error {
+	if h.fs.sub != ".trail" {
+		return nil
+	}
 	b, base, _, err := h.fs.read(gitignorePath)
 	if err != nil {
 		return err
