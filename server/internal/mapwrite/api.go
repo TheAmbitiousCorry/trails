@@ -12,8 +12,8 @@ import (
 // RefusalRules names the rules this package refuses with beyond today's write rules (entries.RefusalRules), which it applies to files under the same names.
 var RefusalRules = []string{"secret", "unsafe_path", "not_confirmed", "private", "newer_format", "unknown_step"}
 
-// PersonRules names the rules only a person's change meets: the comment rules and nothing an agent's call can reach, so they are not part of the tools' contract (internal/mcp/testdata/contract.golden). Every other rule a person's change meets is one of RefusalRules or of the database's.
-var PersonRules = []string{"bad_comment", "too_long", "unknown_comment", "already_resolved", "unknown_section"}
+// PersonRules names the rules only a person's change meets: the comment rules, those of a person's approval, and nothing an agent's call can reach, so they are not part of the tools' contract (internal/mcp/testdata/contract.golden). Every other rule a person's change meets is one of RefusalRules or of the database's.
+var PersonRules = []string{"bad_comment", "too_long", "unknown_comment", "already_resolved", "unknown_section", "bad_approval", "words_changed"}
 
 // Env is where a change goes: the session's own checkout, which the caller has checked it may use, and this machine's folder for private notes.
 type Env struct {

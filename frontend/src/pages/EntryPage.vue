@@ -56,13 +56,18 @@ const confirmFailed = ref<Refusal | null>(null)
 const confirmBox = ref<InstanceType<typeof RefusalNotice> | null>(null)
 watch(() => route.params.id, () => { editing.value = false; confirmFailed.value = null })
 
+const changedSince = computed(() => !!confirmFailed.value && 'rule' in confirmFailed.value && confirmFailed.value.rule === 'words_changed')
+// Reloading shows the new words and confirms nothing: the person decides again.
+function showCurrent() { confirmFailed.value = null; reload() }
+
 async function confirmEntry() {
   if (confirming.value || !data.value) return
   confirming.value = true
   confirmFailed.value = null
   try {
     // On files a person's Confirm is a line in confirm/entry/<id>.jsonl, the same approval a plan gets.
-    await postJSON(projectApi(onFiles() ? `/documents/entry/${encodeURIComponent(data.value.entry.id)}/approve` : `/entries/${encodeURIComponent(data.value.entry.id)}/confirm`), {})
+    // On files the click vouches for the words rendered here, so the version they came with goes back; the database route takes no version.
+    await postJSON(projectApi(onFiles() ? `/documents/entry/${encodeURIComponent(data.value.entry.id)}/approve` : `/entries/${encodeURIComponent(data.value.entry.id)}/confirm`), onFiles() ? { text: data.value.text } : {})
     await refreshStatus()
     await invalidate()
     reload()
@@ -114,6 +119,7 @@ async function saved() {
         <span class="muted small">Confirm re-checks the anchors and vouches for the entry.<template v-if="onFiles()"> It adds one line to <code>.trail/confirm/entry/{{ data.entry.id }}.jsonl</code>; nothing is committed.</template></span>
       </p>
       <RefusalNotice v-if="confirmFailed" ref="confirmBox" :value="confirmFailed" />
+      <p v-if="changedSince" class="actions"><button type="button" class="btn" @click="showCurrent">Show the current words</button><span class="muted small">Nothing was confirmed. Read them, then confirm if they are right.</span></p>
       <p class="lede">{{ data.entry.read_when }}</p>
       <p><RouterLink :to="{ name: 'graph', query: { focus: data.entry.id, depth: '1' } }">Show on graph</RouterLink></p>
       <p v-if="data.entry.tags.length" class="chips"><span v-for="t in data.entry.tags" :key="t" class="chip">{{ t }}</span></p>

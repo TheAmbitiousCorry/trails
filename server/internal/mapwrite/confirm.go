@@ -20,14 +20,15 @@ func Confirm(ctx context.Context, env Env, s Session, ref string, retract bool) 
 }
 
 // ApproveAs appends a person's confirmation, `user:<name>`, of a unit's current words. It is Confirm for someone who is not an agent session: one person's line verifies a unit alone, so the self and unread rules (which keep an agent from vouching for its own work or for text it did not read) do not apply, and everything else does: the unit must exist and be one a confirmation can name, a stale anchor refuses it, a secret in the line refuses it, and the checkout is written under the same lock and journal.
-func ApproveAs(ctx context.Context, env Env, name, ref string) (ConfirmResult, error) {
-	return confirm(ctx, env, signer{by: "user:" + name}, ref, false)
+func ApproveAs(ctx context.Context, env Env, name, ref, text string) (ConfirmResult, error) {
+	return confirm(ctx, env, signer{by: "user:" + name, want: text}, ref, false)
 }
 
 // signer is who is confirming: an agent session, which the self and unread rules judge, or a person (s nil).
 type signer struct {
-	by string
-	s  Session
+	by   string
+	s    Session
+	want string // a person's approval: the words (doc.UnitHash) they read
 }
 
 func confirm(ctx context.Context, env Env, who signer, ref string, retract bool) (ConfirmResult, error) {
@@ -79,6 +80,15 @@ func confirm(ctx context.Context, env Env, who signer, ref string, retract bool)
 		}
 	}
 	text := doc.UnitHash(d)
+	if s == nil && !retract {
+		// A person vouches for the words on their page. The comparison is made here, under the lock and on the words as they stand now, so a rewrite between the read and the click refuses and writes nothing. doc.UnitHash, not the file hash: a tick or a status change keeps an approval, so it must not refuse one.
+		if who.want == "" {
+			return ConfirmResult{}, refusal("bad_approval", "an approval names the version of the words the person read; reload the page and approve again")
+		}
+		if who.want != text {
+			return ConfirmResult{}, refusal("words_changed", "%s changed since this page was opened; read the current words, then approve them if they are right", ref)
+		}
+	}
 	was := ix.Trust(d).Tier()
 	me := who.by
 	var peers []string

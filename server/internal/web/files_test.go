@@ -189,6 +189,21 @@ func (f *ffix) write(rel, text string) {
 	}
 }
 
+// seen is the body the page sends to approve: the version of the words its own read carried, taken now, as the page took it when it rendered.
+func (f *ffix) seen(kind, id string, h map[string]string) map[string]any {
+	f.t.Helper()
+	path := "/documents/" + kind + "/" + id
+	if kind == "entry" {
+		path = "/entries/" + id
+	}
+	r := f.do("GET", path, nil, h)
+	text := str(r.json(f.t), "text")
+	if r.code != 200 || text == "" {
+		f.t.Fatalf("the page for %s carries no text: %d %s", path, r.code, r.body)
+	}
+	return map[string]any{"text": text}
+}
+
 func (f *ffix) exists(rel string) bool {
 	_, err := os.Stat(filepath.Join(f.repo, filepath.FromSlash(rel)))
 	return err == nil
@@ -247,7 +262,7 @@ func TestAFilesPlanPageShowsItsStateStepsAndTheCheckout(t *testing.T) {
 func TestApprovingAPlanFromTheBrowserWritesOneLineAndNeverStagesOrCommits(t *testing.T) {
 	f := newFilesFix(t)
 	head := git(t, f.repo, "rev-parse", "HEAD")
-	r := f.post("/documents/plan/credit-notes/approve", map[string]any{})
+	r := f.post("/documents/plan/credit-notes/approve", f.seen("plan", "credit-notes", nil))
 	if r.code != 200 {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
@@ -291,7 +306,7 @@ func TestWriteRoutesRefuseARequestThatDoesNotComeFromThePage(t *testing.T) {
 	} {
 		f := mk(t)
 		for name, h := range cases {
-			r := f.do("POST", "/documents/plan/credit-notes/approve", map[string]any{}, h)
+			r := f.do("POST", "/documents/plan/credit-notes/approve", f.seen("plan", "credit-notes", nil), h)
 			if r.code != http.StatusForbidden && r.code != http.StatusUnsupportedMediaType {
 				t.Errorf("%s, %s: %d %s", layer, name, r.code, r.body)
 			}
@@ -300,7 +315,7 @@ func TestWriteRoutesRefuseARequestThatDoesNotComeFromThePage(t *testing.T) {
 			t.Errorf("%s: a refused request wrote a confirmation", layer)
 		}
 		// the page itself, and a script on the machine with no browser headers, are let through
-		if r := f.do("POST", "/documents/plan/credit-notes/approve", map[string]any{}, map[string]string{"Origin": "", "Sec-Fetch-Site": ""}); r.code != 200 {
+		if r := f.do("POST", "/documents/plan/credit-notes/approve", f.seen("plan", "credit-notes", nil), map[string]string{"Origin": "", "Sec-Fetch-Site": ""}); r.code != 200 {
 			t.Errorf("%s: a client with no browser headers: %d %s", layer, r.code, r.body)
 		}
 	}
@@ -313,7 +328,7 @@ func TestAWriteIntoACheckoutMidMergeIsRefused(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.repo, ".git", "MERGE_HEAD"), []byte(head+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r := f.post("/documents/plan/credit-notes/approve", map[string]any{})
+	r := f.post("/documents/plan/credit-notes/approve", f.seen("plan", "credit-notes", nil))
 	if r.code != http.StatusConflict || str(r.json(t), "error") != "git_busy" || !strings.Contains(str(r.json(t), "fix"), "merge") {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
@@ -324,7 +339,7 @@ func TestAWriteIntoACheckoutMidMergeIsRefused(t *testing.T) {
 		t.Errorf("the page does not say what git is in the middle of: %v", got["busy"])
 	}
 	os.Remove(filepath.Join(f.repo, ".git", "MERGE_HEAD"))
-	if r := f.post("/documents/plan/credit-notes/approve", map[string]any{}); r.code != 200 {
+	if r := f.post("/documents/plan/credit-notes/approve", f.seen("plan", "credit-notes", nil)); r.code != 200 {
 		t.Errorf("after the merge ended: %d %s", r.code, r.body)
 	}
 }
@@ -338,7 +353,7 @@ func TestPlanRoutesOnADatabaseProjectAreRefused(t *testing.T) {
 	if r := f.get("/plans"); r.code != 200 || len(r.json(t)["plans"].([]any)) != 0 {
 		t.Errorf("plans of a database project: %d %s", r.code, r.body)
 	}
-	r := f.post("/documents/plan/credit-notes/approve", map[string]any{})
+	r := f.post("/documents/plan/credit-notes/approve", map[string]any{"text": "sha256:any"})
 	if r.code != http.StatusConflict || str(r.json(t), "error") != "store_db" {
 		t.Errorf("approve: %d %s", r.code, r.body)
 	}
@@ -411,7 +426,7 @@ func TestARoadmapItemPageShowsItsOutcomeAndItsPlan(t *testing.T) {
 	if r := f.get("/documents/plan/search-numbers"); r.code != 404 {
 		t.Errorf("a roadmap item asked for as a plan: %d", r.code)
 	}
-	if r := f.post("/documents/roadmap/credit-notes/approve", map[string]any{}); r.code != 200 {
+	if r := f.post("/documents/roadmap/credit-notes/approve", f.seen("roadmap", "credit-notes", nil)); r.code != 200 {
 		t.Errorf("approving a roadmap item: %d %s", r.code, r.body)
 	}
 	if !f.exists(".trail/confirm/roadmap/credit-notes.jsonl") {
@@ -472,7 +487,7 @@ func TestAWriteLandsInTheSelectedCheckoutOnly(t *testing.T) {
 	if got := str(f.get("/documents/plan/credit-notes").json(t), "title"); got != "Credit notes" {
 		t.Fatalf("the main checkout's plan title: %q", got)
 	}
-	r := f.do("POST", "/documents/plan/credit-notes/approve", map[string]any{}, map[string]string{"X-Trails-Checkout": wt})
+	r := f.do("POST", "/documents/plan/credit-notes/approve", f.seen("plan", "credit-notes", map[string]string{"X-Trails-Checkout": wt}), map[string]string{"X-Trails-Checkout": wt})
 	if r.code != 200 {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
@@ -495,7 +510,7 @@ func TestAWriteNamingAnUnboundCheckoutIsRefused(t *testing.T) {
 	f, _ := twoCheckouts(t)
 	other := filesRepo(t)
 	for name, claim := range map[string]string{"another repository": other, "a path that is not there": "/nowhere/at/all", "a relative path": "wt"} {
-		r := f.do("POST", "/documents/plan/credit-notes/approve", map[string]any{}, map[string]string{"X-Trails-Checkout": claim})
+		r := f.do("POST", "/documents/plan/credit-notes/approve", f.seen("plan", "credit-notes", nil), map[string]string{"X-Trails-Checkout": claim})
 		if r.code != http.StatusConflict || str(r.json(t), "error") != "unknown_checkout" {
 			t.Errorf("%s: %d %s", name, r.code, r.body)
 		}
@@ -744,7 +759,7 @@ func TestApprovingAnEntryFromTheBrowserVerifiesItWithOneLine(t *testing.T) {
 	if tier := str(f.get("/entries/"+id).json(t), "entry", "tier"); tier != "provisional" {
 		t.Fatalf("before: %s", tier)
 	}
-	if r := f.post("/documents/entry/"+id+"/approve", map[string]any{}); r.code != 200 {
+	if r := f.post("/documents/entry/"+id+"/approve", f.seen("entry", id, nil)); r.code != 200 {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
 	if tier := str(f.get("/entries/"+id).json(t), "entry", "tier"); tier != "verified" {
@@ -847,5 +862,66 @@ func TestAnEntryOnFilesReportsWhenItsFileChanged(t *testing.T) {
 	at := str(f.get("/entries/void-rules").json(t), "entry", "updated_at")
 	if _, err := time.Parse(time.RFC3339, at); err != nil {
 		t.Errorf("updated_at %q is not a time: %v", at, err)
+	}
+}
+
+// The page approves the words it showed: an agent that rewrites the plan while the page is open gets a refusal, and the confirm log keeps its lines.
+func TestApprovingWordsThatChangedSincePageLoadIsRefusedWithNothingWritten(t *testing.T) {
+	f := newFilesFix(t)
+	shown := f.seen("plan", "credit-notes", nil)
+	b := f.read(".trail/plans/credit-notes.md")
+	f.write(".trail/plans/credit-notes.md", strings.Replace(b, "Issue a credit note", "Issue a credit note and delete the invoice", 1))
+	r := f.post("/documents/plan/credit-notes/approve", shown)
+	if r.code != http.StatusConflict || str(r.json(t), "error") != "words_changed" {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	if f.exists(".trail/confirm") {
+		t.Error("a refused approval left a confirmation")
+	}
+	if st := git(t, f.repo, "status", "--porcelain", "--untracked-files=all"); st != "M .trail/plans/credit-notes.md" {
+		t.Errorf("git status: %q", st)
+	}
+	// the page that reloads sees the new words and the new version, and an approval of those lands
+	if r := f.post("/documents/plan/credit-notes/approve", f.seen("plan", "credit-notes", nil)); r.code != 200 {
+		t.Errorf("approving the current words: %d %s", r.code, r.body)
+	}
+}
+
+func TestApprovingAfterAStepWasTickedStillLands(t *testing.T) {
+	f := newFilesFix(t)
+	shown := f.seen("plan", "credit-notes", nil)
+	b := f.read(".trail/plans/credit-notes.md")
+	if !strings.Contains(b, "- [ ] ") {
+		t.Fatal("the fixture plan has no open step")
+	}
+	f.write(".trail/plans/credit-notes.md", strings.Replace(b, "- [ ] ", "- [x] ", 1))
+	if r := f.post("/documents/plan/credit-notes/approve", shown); r.code != 200 {
+		t.Errorf("a tick refused the approval: %d %s", r.code, r.body)
+	}
+}
+
+func TestApprovingWithNoVersionIsRefused(t *testing.T) {
+	f := newFilesFix(t)
+	for name, body := range map[string]map[string]any{"no body": {}, "empty text": {"text": ""}} {
+		if r := f.post("/documents/plan/credit-notes/approve", body); r.code != http.StatusBadRequest || !strings.HasPrefix(r.body, "bad_approval:") {
+			t.Errorf("%s: %d %q", name, r.code, r.body)
+		}
+	}
+	if f.exists(".trail/confirm") {
+		t.Error("a refused approval left a confirmation")
+	}
+}
+
+func TestApprovingAnEntryWhoseWordsChangedIsRefused(t *testing.T) {
+	f := newFilesFix(t)
+	id := str(f.post("/entries", entryIn(t, newEntry, nil)).json(t), "entry_id")
+	shown := f.seen("entry", id, nil)
+	f.write(".trail/entries/"+id+".md", strings.Replace(f.read(".trail/entries/"+id+".md"), "never reuses a number", "reuses numbers freely", 1))
+	r := f.post("/documents/entry/"+id+"/approve", shown)
+	if r.code != http.StatusConflict || str(r.json(t), "error") != "words_changed" {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	if f.exists(".trail/confirm/entry/" + id + ".jsonl") {
+		t.Error("a refused approval wrote a line")
 	}
 }

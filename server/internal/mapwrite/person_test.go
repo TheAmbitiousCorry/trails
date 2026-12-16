@@ -1,18 +1,20 @@
 package mapwrite
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
+	"github.com/TheAmbitiousCorry/trails/internal/trail"
 )
 
 // A person's approval verifies a plan alone, with no read and no second signer, and writes only the one confirmation line under confirm/plan/.
 func TestAPersonsApprovalVerifiesAPlanAlone(t *testing.T) {
 	top, env := planRepo(t)
-	res, err := ApproveAs(ctx, env, "corry", "plan:credit-notes")
+	res, err := ApproveAs(ctx, env, "corry", "plan:credit-notes", textOf(t, top, "plan:credit-notes"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,11 +40,11 @@ func TestAPersonsApprovalVerifiesAPlanAlone(t *testing.T) {
 // Approving twice adds no second line: one person's line already holds.
 func TestApprovingAgainWritesNothing(t *testing.T) {
 	top, env := planRepo(t)
-	if _, err := ApproveAs(ctx, env, "corry", "plan:credit-notes"); err != nil {
+	if _, err := ApproveAs(ctx, env, "corry", "plan:credit-notes", textOf(t, top, "plan:credit-notes")); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(filepath.Join(top, ".trail/confirm/plan/credit-notes.jsonl"))
-	if _, err := ApproveAs(ctx, env, "ana", "plan:credit-notes"); err != nil {
+	if _, err := ApproveAs(ctx, env, "ana", "plan:credit-notes", textOf(t, top, "plan:credit-notes")); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := os.ReadFile(filepath.Join(top, ".trail/confirm/plan/credit-notes.jsonl"))
@@ -54,7 +56,7 @@ func TestApprovingAgainWritesNothing(t *testing.T) {
 // Ticking a step keeps the approval, because the plan's words do not change; rewording the goal drops it.
 func TestAnApprovalSurvivesATickAndNotAnEdit(t *testing.T) {
 	top, env := planRepo(t)
-	if _, err := ApproveAs(ctx, env, "corry", "plan:credit-notes"); err != nil {
+	if _, err := ApproveAs(ctx, env, "corry", "plan:credit-notes", textOf(t, top, "plan:credit-notes")); err != nil {
 		t.Fatal(err)
 	}
 	base := Hash([]byte(creditPlan))
@@ -78,7 +80,7 @@ func TestApprovalRefusals(t *testing.T) {
 		"unknown":      {"plan:nothing", "unknown_entry"},
 		"a plain file": {"src/billing/void.go", "unknown_entry"},
 	} {
-		_, err := ApproveAs(ctx, env, "corry", c.ref)
+		_, err := ApproveAs(ctx, env, "corry", c.ref, "sha256:any")
 		if err == nil || !strings.Contains(err.Error(), c.rule) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -91,14 +93,21 @@ func TestApprovalRefusals(t *testing.T) {
 // An entry whose anchored file is gone cannot be approved by a person either: the anchor rule is the agents' rule.
 func TestAPersonCannotApproveAStaleEntry(t *testing.T) {
 	top, env := newRepo(t)
+	text := textOf(t, top, "void-rules")
 	os.Remove(filepath.Join(top, "src/billing/void.go"))
-	_, err := ApproveAs(ctx, env, "corry", "void-rules")
+	_, err := ApproveAs(ctx, env, "corry", "void-rules", text)
 	if err == nil {
 		t.Fatalf("approved an entry whose anchored file is gone")
 	}
 	if _, serr := os.Stat(filepath.Join(top, ".trail/confirm/entry/void-rules.jsonl")); serr == nil {
 		t.Error("a refused approval wrote a line")
 	}
+}
+
+// textOf is the words of a unit as the page would have rendered them: what an approval vouches for.
+func textOf(t *testing.T, top, ref string) string {
+	t.Helper()
+	return doc.UnitHash(mustResolve(t, top, ref))
 }
 
 func commentsOf(t *testing.T, top, kind, id string) []doc.Comment {
@@ -175,5 +184,55 @@ func TestCommentRefusals(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(top, ".trail/comments/entry")); err == nil {
 		t.Error("a comment on a plan made an entry folder")
+	}
+}
+
+func confirmLines(top, kind, id string) string {
+	b, _ := os.ReadFile(filepath.Join(top, ".trail/confirm", kind, id+".jsonl"))
+	return string(b)
+}
+
+// The click vouches for the words on the page: when the file says something else by the time it lands, nothing is written.
+func TestAnApprovalOfWordsThatChangedSinceIsRefusedAndWritesNothing(t *testing.T) {
+	top, env := planRepo(t)
+	read := textOf(t, top, "plan:credit-notes")
+	p := filepath.Join(top, ".trail/plans/credit-notes.md")
+	b, _ := os.ReadFile(p)
+	os.WriteFile(p, []byte(strings.Replace(string(b), "Issue a credit note.", "Issue a credit note and delete the invoice.", 1)), 0o644)
+	_, err := ApproveAs(ctx, env, "corry", "plan:credit-notes", read)
+	var ref *trail.Refusal
+	if !errors.As(err, &ref) || ref.Rule != "words_changed" {
+		t.Fatalf("got %v, want words_changed", err)
+	}
+	if got := confirmLines(top, "plan", "credit-notes"); got != "" {
+		t.Errorf("a refused approval wrote a line:\n%s", got)
+	}
+}
+
+// A tick does not change what an approval vouches for, so it does not refuse one.
+func TestAnApprovalStillLandsAfterAStepIsTickedBetweenReadAndClick(t *testing.T) {
+	top, env := planRepo(t)
+	read := textOf(t, top, "plan:credit-notes")
+	base := Hash([]byte(creditPlan))
+	if _, err := PlanStep(ctx, env, StepRequest{Plan: "plan:credit-notes", Step: "add-the-credit-notes-table", Done: true, Base: base}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApproveAs(ctx, env, "corry", "plan:credit-notes", read); err != nil {
+		t.Fatalf("a tick refused the approval: %v", err)
+	}
+	if n := strings.Count(confirmLines(top, "plan", "credit-notes"), "\n"); n != 1 {
+		t.Errorf("%d lines, want 1", n)
+	}
+}
+
+func TestAnApprovalWithNoVersionIsRefused(t *testing.T) {
+	top, env := planRepo(t)
+	_, err := ApproveAs(ctx, env, "corry", "plan:credit-notes", "")
+	var ref *trail.Refusal
+	if !errors.As(err, &ref) || ref.Rule != "bad_approval" {
+		t.Fatalf("got %v, want bad_approval", err)
+	}
+	if got := confirmLines(top, "plan", "credit-notes"); got != "" {
+		t.Errorf("wrote a line:\n%s", got)
 	}
 }

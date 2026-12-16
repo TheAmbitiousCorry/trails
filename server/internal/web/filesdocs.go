@@ -281,7 +281,7 @@ func (a *api) documentPage(r *http.Request) (any, error) {
 		u := doc.UnitOf(d)
 		out = map[string]any{
 			"id": d.ID, "kind": kind, "title": d.Title, "read_when": d.ReadWhen, "body_markdown": d.Body, "broken": d.Broken,
-			"tier": fr.Ix.Trust(d).Tier(), "state": fr.Ix.State(d), "etag": d.Hash, "approval": approvalOf(fr.Ix, d, u),
+			"tier": fr.Ix.Trust(d).Tier(), "state": fr.Ix.State(d), "etag": d.Hash, "text": doc.UnitHash(d), "approval": approvalOf(fr.Ix, d, u),
 			"document": filesview.DocumentOf(fr.Ix, d), "path": d.Path,
 			"checkout": a.where(r.Context()),
 		}

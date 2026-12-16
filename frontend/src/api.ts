@@ -110,6 +110,8 @@ export interface EntryResponse {
   entry: SignEntry
   /** The concurrency token a save sends back. */
   etag: string
+  /** The version of the words an approval vouches for (doc.UnitHash): the page sends back the one it rendered. */
+  text?: string
   staged: StagedInfo | null
   staged_copies: { id: string; branch: string }[]
   form_anchors: AnchorForm[]
@@ -411,6 +413,8 @@ export interface DocumentResponse {
   tier: Tier
   state: string
   etag: string
+  /** The version of the words an approval vouches for (doc.UnitHash): the page sends back the one it rendered. */
+  text?: string
   approval: { by: string; at: string } | null
   document: DocumentInfo
   path: string

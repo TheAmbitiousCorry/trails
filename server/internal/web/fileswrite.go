@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"mime"
 	"net/http"
@@ -104,7 +105,7 @@ func refusalError(err error) error {
 	switch ref.Rule {
 	case "unknown_entry", "unknown_comment":
 		return notFound(ref.Error())
-	case "stale_edit":
+	case "stale_edit", "words_changed":
 		return refuseWith(ref.Rule, ref.Fix)
 	}
 	return badRequest(ref.Error())
@@ -153,7 +154,13 @@ func (a *api) approve(r *http.Request) (any, error) {
 	if !ok {
 		return nil, notFound("unknown document")
 	}
-	res, err := mapwrite.ApproveAs(r.Context(), a.env(), a.person(r.Context()), ref)
+	var in struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(&in); err != nil {
+		return nil, badRequest("body must be JSON with text, the version of the words the page showed")
+	}
+	res, err := mapwrite.ApproveAs(r.Context(), a.env(), a.person(r.Context()), ref, in.Text)
 	if err = a.logged(r.Context(), "approve", ref, err); err != nil {
 		return nil, refusalError(err)
 	}

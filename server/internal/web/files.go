@@ -258,7 +258,7 @@ func (a *api) entryFiles(ctx context.Context, id string) (any, error) {
 		}
 		requires := append([]string{}, d.Links["requires"]...)
 		out = map[string]any{
-			"entry": e, "etag": d.Hash, "staged": nil, "staged_copies": []stagedCopy{}, "requires": requires, "see_also": seeAlso,
+			"entry": e, "etag": d.Hash, "text": doc.UnitHash(d), "staged": nil, "staged_copies": []stagedCopy{}, "requires": requires, "see_also": seeAlso,
 			"form_anchors": forms, "sign_id": sign, "path": path, "created_at": d.Created, "superseded_by": "", "promoted_by": "",
 			"decided_by": d.DecidedBy, "decided_at": d.DecidedAt, "chain": chain, "versions": []versionRow{}, "links": links, "backlinks": backlinks,
 		}

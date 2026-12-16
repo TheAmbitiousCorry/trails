@@ -1,6 +1,6 @@
 // Run from frontend/ (make proof) so playwright resolves from frontend/node_modules.
 import { createRequire } from 'node:module'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, appendFileSync, readFileSync, existsSync } from 'node:fs'
 
 const require = createRequire(process.cwd() + '/package.json')
 const { chromium } = require('playwright')
@@ -463,6 +463,7 @@ if (writes && flowBase) {
 
 // The browser flows of a project on files. They write files into the checkout (and a note into the Trails folder), so they run only with PROOF_WRITES=1 against a scratch repository.
 if (files0 && process.env.PROOF_WRITES === '1' && sign && entry && planId) {
+  const status0 = await getJSON(`${api}/status`)
   // A file the checkout holds, for the anchor every summary needs.
   const anchorPath = process.env.PROOF_ANCHOR || 'src/billing/void.go'
   const expect = (tag, ok, what) => { if (!ok) problems.push(`${tag}: ${what}`) }
@@ -522,6 +523,27 @@ if (files0 && process.env.PROOF_WRITES === '1' && sign && entry && planId) {
       }
       await page.locator('.chip-verified', { hasText: 'approved by' }).waitFor({ timeout: 5000 })
       await shoot(page, tag)
+    })
+    // An agent rewrites the plan while the page is open: the click is refused, nothing is written, the page offers the current words and does not approve them itself.
+    const other = plans.find((p) => p.id !== planId)?.id
+    if (other) await run('files-approve-refused', async (page, tag) => {
+      const file = `${status0.checkout.path}/.trail/plans/${other}.md`
+      const log = `${status0.checkout.path}/.trail/confirm/plan/${other}.jsonl`
+      const lines = () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).length : 0)
+      await page.goto(base + at(`/plans/${encodeURIComponent(other)}`), { waitUntil: 'networkidle' })
+      const before = lines()
+      appendFileSync(file, `\nAlso ${words(4)}.\n`)
+      await page.getByRole('button', { name: 'Approve this plan' }).click()
+      const alert = page.locator('.refusal[role=alert]')
+      await alert.waitFor({ timeout: 5000 })
+      expect(tag, /^words_changed/.test(await alert.innerText()), `the refusal is not words_changed: ${await alert.innerText()}`)
+      expect(tag, lines() === before, 'a refused approval wrote a line')
+      await shoot(page, tag)
+      await page.getByRole('button', { name: 'Show the current words' }).click()
+      await page.getByText(/^Also /).waitFor({ timeout: 5000 })
+      expect(tag, (await page.getByRole('button', { name: 'Approve this plan' }).count()) === 1, 'the page approved the new words by itself')
+      expect(tag, lines() === before, 'reloading wrote a line')
+      await shoot(page, `files-approve-refused-reloaded-${width}`)
     })
     await run('files-comment', async (page, tag) => {
       await page.goto(base + at(`/plans/${encodeURIComponent(planId)}`), { waitUntil: 'networkidle' })

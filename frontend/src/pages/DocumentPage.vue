@@ -24,6 +24,10 @@ const approveBox = ref<InstanceType<typeof RefusalNotice> | null>(null)
 const justApproved = ref(false)
 watch(() => route.params.id, () => { approveFailed.value = null; justApproved.value = false })
 
+const changedSince = computed(() => !!approveFailed.value && 'rule' in approveFailed.value && approveFailed.value.rule === 'words_changed')
+// Reloading shows the new words and approves nothing: the person decides again.
+function showCurrent() { approveFailed.value = null; reload() }
+
 const steps = computed(() => data.value?.document.steps ?? [])
 const done = computed(() => steps.value.filter((s) => s.done).length)
 const links = computed(() => data.value?.document.links ?? [])
@@ -34,7 +38,8 @@ async function approve() {
   approving.value = true
   approveFailed.value = null
   try {
-    await postJSON(projectApi(`/documents/${props.kind}/${id.value}/approve`), {})
+    // The version rendered on this page, not one read now: an approval vouches for the words the person saw.
+    await postJSON(projectApi(`/documents/${props.kind}/${id.value}/approve`), { text: data.value.text })
     justApproved.value = true
     reload()
     await refreshStatus()
@@ -118,6 +123,7 @@ function linkTo(l: { rel: string; target: string }) {
           <button v-if="!data.approval" type="button" class="btn" :disabled="approving || !canWrite" @click="approve">Approve this {{ data.kind === 'plan' ? 'plan' : 'item' }}</button>
         </p>
         <RefusalNotice v-if="approveFailed" ref="approveBox" :value="approveFailed" />
+        <p v-if="changedSince" class="actions"><button type="button" class="btn" @click="showCurrent">Show the current words</button><span class="muted small">Nothing was approved. Read them, then approve if they are right.</span></p>
       </section>
 
       <CommentThread :kind="kind" :id="id" />
