@@ -16,6 +16,7 @@ import GraphPage from './pages/GraphPage.vue'
 import PlansPage from './pages/PlansPage.vue'
 import RoadmapPage from './pages/RoadmapPage.vue'
 import DocumentPage from './pages/DocumentPage.vue'
+import ProblemsPage from './pages/ProblemsPage.vue'
 
 const NoProject = { render: () => h('p', { class: 'muted' }, 'This server holds no project. Run `trails register` in a repo to add one.') }
 
@@ -40,6 +41,7 @@ export const router = createRouter({
     { path: '/p/:project/plans/:id', name: 'plan', component: DocumentPage, props: { kind: 'plan' } },
     { path: '/p/:project/roadmap', name: 'roadmap', component: RoadmapPage },
     { path: '/p/:project/roadmap/:id', name: 'roadmap-item', component: DocumentPage, props: { kind: 'roadmap' } },
+    { path: '/p/:project/problems', name: 'problems', component: ProblemsPage },
     { path: '/p/:project/logs', name: 'logs', component: LogsPage },
     { path: '/:rest(.*)*', redirect: '/' },
   ],

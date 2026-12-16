@@ -425,3 +425,130 @@ func TestTheRoadmapOfADatabaseProjectIsEmpty(t *testing.T) {
 		t.Errorf("%d %s", r.code, r.body)
 	}
 }
+
+// twoCheckouts is a project bound to its main checkout and a worktree on another branch.
+func twoCheckouts(t *testing.T) (*ffix, string) {
+	t.Helper()
+	main := filesRepo(t)
+	wt := filepath.Join(t.TempDir(), "wt")
+	git(t, main, "worktree", "add", "-q", "-b", "feature", wt)
+	return serveFiles(t, main, wt), wt
+}
+
+func TestStatusListsTheBoundCheckoutsAndTheSelectedOne(t *testing.T) {
+	f, wt := twoCheckouts(t)
+	m := f.get("/status").json(t)
+	list, _ := m["checkouts"].([]any)
+	if str(m, "store") != "files" || len(list) != 2 || str(m, "checkout", "path") != f.repo || str(m, "checkout", "branch") != "main" {
+		t.Fatalf("%v", m)
+	}
+	if first := list[0].(map[string]any); first["primary"] != true || str(first, "path") != f.repo {
+		t.Errorf("the primary is not first: %v", list)
+	}
+	if second := list[1].(map[string]any); str(second, "branch") != "feature" || second["primary"] != false {
+		t.Errorf("the worktree: %v", second)
+	}
+	sel := f.do("GET", "/status", nil, map[string]string{"X-Trails-Checkout": wt}).json(t)
+	if str(sel, "checkout", "path") != wt || str(sel, "checkout", "branch") != "feature" || sel["checkout"].(map[string]any)["primary"] != false {
+		t.Errorf("selected: %v", sel["checkout"])
+	}
+	// an unbound claim on a read is not followed
+	other := t.TempDir()
+	un := f.do("GET", "/status", nil, map[string]string{"X-Trails-Checkout": other}).json(t)
+	if str(un, "checkout", "path") != f.repo {
+		t.Errorf("an unbound claim was followed: %v", un["checkout"])
+	}
+}
+
+// A page set to the worktree reads the worktree's files and writes there, never in the main checkout.
+func TestAWriteLandsInTheSelectedCheckoutOnly(t *testing.T) {
+	f, wt := twoCheckouts(t)
+	os.WriteFile(filepath.Join(wt, ".trail/plans/credit-notes.md"), []byte(strings.Replace(creditPlan, "Credit notes", "Credit notes on the branch", 1)), 0o644)
+	if got := str(f.do("GET", "/documents/plan/credit-notes", nil, map[string]string{"X-Trails-Checkout": wt}).json(t), "title"); got != "Credit notes on the branch" {
+		t.Fatalf("the worktree's plan title: %q", got)
+	}
+	if got := str(f.get("/documents/plan/credit-notes").json(t), "title"); got != "Credit notes" {
+		t.Fatalf("the main checkout's plan title: %q", got)
+	}
+	r := f.do("POST", "/documents/plan/credit-notes/approve", map[string]any{}, map[string]string{"X-Trails-Checkout": wt})
+	if r.code != 200 {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	if _, err := os.Stat(filepath.Join(wt, ".trail/confirm/plan/credit-notes.jsonl")); err != nil {
+		t.Errorf("not written in the worktree: %v", err)
+	}
+	if f.exists(".trail/confirm") {
+		t.Error("the main checkout was written to")
+	}
+	if got := f.do("GET", "/status", nil, map[string]string{"X-Trails-Checkout": wt}).json(t)["uncommitted"]; got != float64(2) {
+		t.Errorf("the worktree's uncommitted files (its changed plan and the new line): %v", got)
+	}
+	if got := f.get("/status").json(t)["uncommitted"]; got != float64(0) {
+		t.Errorf("the main checkout's uncommitted files: %v", got)
+	}
+}
+
+// A write that names a checkout the project does not hold is refused, not sent to the primary.
+func TestAWriteNamingAnUnboundCheckoutIsRefused(t *testing.T) {
+	f, _ := twoCheckouts(t)
+	other := filesRepo(t)
+	for name, claim := range map[string]string{"another repository": other, "a path that is not there": "/nowhere/at/all", "a relative path": "wt"} {
+		r := f.do("POST", "/documents/plan/credit-notes/approve", map[string]any{}, map[string]string{"X-Trails-Checkout": claim})
+		if r.code != http.StatusConflict || str(r.json(t), "error") != "unknown_checkout" {
+			t.Errorf("%s: %d %s", name, r.code, r.body)
+		}
+	}
+	if f.exists(".trail/confirm") || filepath.Base(other) == "" {
+		t.Error("a refused write left a confirmation")
+	}
+	if _, err := os.Stat(filepath.Join(other, ".trail/confirm")); err == nil {
+		t.Error("the unbound checkout was written to")
+	}
+}
+
+func TestStatusCountsUncommittedFilesAndReportsTheFirstProblem(t *testing.T) {
+	f := newFilesFix(t)
+	if m := f.get("/status").json(t); m["uncommitted"] != float64(0) || m["problems"].(map[string]any)["errors"] != float64(0) {
+		t.Fatalf("clean: %v", m)
+	}
+	f.write(".trail/roadmap/search-numbers.md", strings.Replace(searchItem, "rank: 20", "rank: x", 1))
+	f.write(".trail/entries/aaa.txt", "x") // a warning whose path sorts before the error's
+	m := f.get("/status").json(t)
+	pr := m["problems"].(map[string]any)
+	if m["uncommitted"] != float64(2) || pr["errors"].(float64) < 1 || pr["warnings"].(float64) < 1 {
+		t.Errorf("uncommitted %v, problems %v", m["uncommitted"], pr)
+	}
+	first, _ := pr["first"].(map[string]any)
+	if str(first, "severity") != "error" || str(first, "path") == "" || first["line"].(float64) < 1 || str(first, "msg") == "" {
+		t.Errorf("the first problem should be an error with a place: %v", first)
+	}
+}
+
+func TestStatusOfADatabaseProjectSaysSoAndNothingElse(t *testing.T) {
+	repo := t.TempDir()
+	store.EnsureID(repo)
+	f := serveFiles(t, repo)
+	m := f.get("/status").json(t)
+	if str(m, "store") != "database" || m["uncommitted"] != float64(0) || m["busy"] != "" || m["problems"].(map[string]any)["errors"] != float64(0) {
+		t.Errorf("%v", m)
+	}
+}
+
+// The pages that read entries follow the selected checkout too: an entry that exists only on the worktree's branch is there and not in main.
+func TestEntryPagesReadTheSelectedCheckout(t *testing.T) {
+	f, wt := twoCheckouts(t)
+	os.WriteFile(filepath.Join(wt, ".trail/entries/only-here.md"), []byte("---\nkind: summary\nsign: billing\ntitle: Only on the branch\nread_when: you are on the branch\n---\nBranch text.\n"), 0o644)
+	pick := map[string]string{"X-Trails-Checkout": wt}
+	if r := f.do("GET", "/entries/only-here", nil, pick); r.code != 200 || str(r.json(t), "entry", "title") != "Only on the branch" {
+		t.Errorf("the worktree's entry: %d %s", r.code, r.body)
+	}
+	if r := f.get("/entries/only-here"); r.code != 404 {
+		t.Errorf("the same entry in main: %d", r.code)
+	}
+	if r := f.do("GET", "/search?q=branch", nil, pick); !strings.Contains(r.body, "only-here") {
+		t.Errorf("search in the worktree: %s", r.body)
+	}
+	if r := f.get("/search?q=branch"); strings.Contains(r.body, "only-here") {
+		t.Errorf("search in main finds the worktree's entry: %s", r.body)
+	}
+}

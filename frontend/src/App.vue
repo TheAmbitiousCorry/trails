@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getJSON, projectId, type ProjectRow } from './api'
+import { checkoutPath, getJSON, projectId, type ProjectRow } from './api'
 import { onFiles, refreshStatus } from './status'
 import { useGraph } from './graph'
 import SidebarSearch from './components/SidebarSearch.vue'
 import SidebarTree from './components/SidebarTree.vue'
+import CheckoutSelect from './components/CheckoutSelect.vue'
+import StatusBar from './components/StatusBar.vue'
 
 const baseLinks = [
   { name: 'map', label: 'Map' },
@@ -35,6 +37,10 @@ const open = ref(false)
 const query = ref('')
 const route = useRoute()
 watch(() => route.fullPath, () => { open.value = false })
+// The files change under the page (agents write them, a person commits them), so the frame is read again at every move and when the window is shown again.
+watch(() => route.fullPath, () => { if (projectId.value) refreshStatus() })
+onMounted(() => window.addEventListener('focus', () => { if (projectId.value) refreshStatus() }))
+
 </script>
 
 <template>
@@ -47,6 +53,7 @@ watch(() => route.fullPath, () => { open.value = false })
           <option v-for="p in projects" :key="p.id" :value="p.id" :selected="p.id === projectId">{{ p.title }}</option>
         </select>
       </div>
+      <CheckoutSelect />
       <SidebarSearch v-model="query">
         <nav class="side-tree-nav" aria-label="Wiki">
           <h2 v-if="query.trim()" class="side-head">In the tree</h2>
@@ -58,7 +65,8 @@ watch(() => route.fullPath, () => { open.value = false })
       </nav>
     </aside>
     <main class="wrap article">
-      <RouterView :key="$route.fullPath" />
+      <StatusBar />
+      <RouterView :key="$route.fullPath + '|' + checkoutPath" />
     </main>
   </div>
 </template>

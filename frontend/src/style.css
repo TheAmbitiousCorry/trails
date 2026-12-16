@@ -306,3 +306,9 @@ th { color: var(--mute); font-weight: 500; font-family: var(--mono); font-size: 
 .plan-link { text-decoration: none; }
 .plan-link:hover { color: var(--fg); }
 .section-label .chip { margin-left: 0.5rem; text-transform: none; letter-spacing: 0; }
+.checkout-pick { padding-top: 0; }
+.statusbar { margin-top: 0.6rem; }
+.statusline { display: flex; flex-wrap: wrap; gap: 0.1rem 1.2rem; margin: 0; }
+.statusline code { color: var(--fg); }
+.statusbar .notice { margin: 0.4rem 0 0; }
+.notice.warn { box-shadow: inset 3px 0 0 var(--provisional); }
