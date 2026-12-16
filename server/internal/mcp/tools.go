@@ -15,6 +15,7 @@ import (
 	"github.com/TheAmbitiousCorry/trails/internal/anchor"
 	"github.com/TheAmbitiousCorry/trails/internal/content/markdown"
 	"github.com/TheAmbitiousCorry/trails/internal/entries"
+	"github.com/TheAmbitiousCorry/trails/internal/mapwrite"
 	"github.com/TheAmbitiousCorry/trails/internal/project"
 	"github.com/TheAmbitiousCorry/trails/internal/search"
 	"github.com/TheAmbitiousCorry/trails/internal/signs"
@@ -278,6 +279,7 @@ type writeSignOut struct {
 	SignID string `json:"sign_id"`
 	Title  string `json:"title"`
 	Moved  int    `json:"moved"`
+	Store  string `json:"store,omitempty"`
 	Lines  int    `json:"lines"`
 }
 
@@ -444,6 +446,9 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 		Description: "Create a sign under parent_sign_id, optionally moving entries and child signs that hang directly under that parent into it. " +
 			"Use it to act on a split this fork refusal: pass the ids of one proposed group in move. Returns sign_id, title and how many entries and signs moved.",
 	}, trail.Record(reg, "write_sign", func(ctx context.Context, _ *sdk.CallToolRequest, in writeSignIn, p *project.Project) (*sdk.CallToolResult, writeSignOut, error) {
+		if view.From(ctx).Store == view.StoreFiles {
+			return writeSignFiles(ctx, p, in)
+		}
 		if err := writeGuard(ctx); err != nil {
 			return nil, writeSignOut{}, err
 		}
@@ -548,12 +553,18 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 			"action dismiss: your own gaps only; reason says why, 200 characters max; at most three dismissals per session.",
 	}, trail.Record(reg, "resolve_gap", func(ctx context.Context, _ *sdk.CallToolRequest, in resolveGapIn, p *project.Project) (*sdk.CallToolResult, resolveGapOut, error) {
 		// Gaps stay in the database, so a dismissal is allowed anywhere; fill and merge touch an entry.
-		if in.Action != "dismiss" {
+		if in.Action != "dismiss" && view.From(ctx).Store != view.StoreFiles {
 			if err := writeGuard(ctx); err != nil {
 				return nil, resolveGapOut{}, err
 			}
 		}
-		err := trail.ResolveGap(ctx, p.DB(), in.SessionID, trail.Resolution{GapID: in.GapID, Action: in.Action, TargetID: in.EntryID, Reason: in.Reason})
+		res := trail.Resolution{GapID: in.GapID, Action: in.Action, TargetID: in.EntryID, Reason: in.Reason}
+		var err error
+		if view.From(ctx).Store == view.StoreFiles {
+			err = trail.ResolveGapFiles(ctx, p.DB(), in.SessionID, res, mapwrite.Gaps{Env: filesEnv(ctx, p)})
+		} else {
+			err = trail.ResolveGap(ctx, p.DB(), in.SessionID, res)
+		}
 		if err != nil {
 			return nil, resolveGapOut{}, err
 		}
@@ -561,7 +572,7 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 		if in.Action == "dismiss" {
 			out.EntryID = ""
 		}
-		out.Store = storeNote(ctx, p, false)
+		out.Store = storeNote(ctx, p, in.Action != "dismiss")
 		out.Lines = countLines(out)
 		return nil, out, nil
 	}))

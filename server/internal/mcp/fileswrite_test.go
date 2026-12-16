@@ -1,6 +1,7 @@
 package mcp_test
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -141,4 +142,52 @@ func TestASecretReachesNoFileAndNoEvent(t *testing.T) {
 	if n != 0 {
 		t.Errorf("%d events hold the secret", n)
 	}
+}
+
+// write_sign edits the checkout's map.md, and resolve_gap merges a gap's query into the entry's file; the gap itself stays in the database.
+func TestFilesModeWriteSignAndResolveGap(t *testing.T) {
+	main, _, addr, st := filesFixture(t)
+	a, b := newAgentAt(t, addr, main), newAgentAt(t, addr, main)
+	id := a.ok("write", roundingEntry())["entry_id"].(string)
+	s := a.ok("write_sign", map[string]any{"parent_sign_id": "billing", "title": "Totals", "move": []string{id}})
+	if s["sign_id"] != "totals" || s["moved"] != float64(1) {
+		t.Fatalf("write_sign = %v", s)
+	}
+	m, _ := os.ReadFile(filepath.Join(main, ".trail/map.md"))
+	if string(m) != "# Signs\n\n- Billing\n  - Totals\n" {
+		t.Errorf("map.md = %q", m)
+	}
+	if r := a.ok("read", map[string]any{"entry_id": id}); !strings.Contains(string(mustJSON(t, r["path"])), `"id":"totals"`) {
+		t.Errorf("path after the move: %v", r["path"])
+	}
+	// a gap of b's, merged by b onto the entry: its query becomes an alias in the file
+	b.ok("search", map[string]any{"query": "zzzq yyyq banker rounding"})
+	var gap int64
+	st.DB.QueryRow(`SELECT id FROM gaps WHERE session_id = ?`, b.sid).Scan(&gap)
+	if gap == 0 {
+		t.Fatal("the search opened no gap")
+	}
+	b.ok("resolve_gap", map[string]any{"gap_id": gap, "action": "merge", "entry_id": id})
+	e, _ := os.ReadFile(filepath.Join(main, ".trail/entries", id+".md"))
+	if !strings.Contains(string(e), "zzzq yyyq banker rounding") {
+		t.Errorf("entry after the merge:\n%s", e)
+	}
+	var state string
+	st.DB.QueryRow(`SELECT state FROM gaps WHERE id = ?`, gap).Scan(&state)
+	if state != "resolved" {
+		t.Errorf("gap state %q", state)
+	}
+	// fill needs an entry this session wrote
+	b.ok("search", map[string]any{"query": "qqqz wwwz"})
+	st.DB.QueryRow(`SELECT id FROM gaps WHERE session_id = ? AND state = 'open'`, b.sid).Scan(&gap)
+	b.refused("resolve_gap", map[string]any{"gap_id": gap, "action": "fill", "entry_id": id}, "fill_target")
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

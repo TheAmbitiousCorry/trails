@@ -109,3 +109,15 @@ func confirmFiles(ctx context.Context, p *project.Project, in confirmIn) (*sdk.C
 	out.Lines = countLines(out)
 	return nil, out, nil
 }
+
+// writeSignFiles is write_sign for a checkout whose map is .trail/ files: a bullet in its map.md, and the moved entries' sign lines.
+func writeSignFiles(ctx context.Context, p *project.Project, in writeSignIn) (*sdk.CallToolResult, writeSignOut, error) {
+	c, err := mapwrite.WriteSign(ctx, filesEnv(ctx, p), mapwrite.SignRequest{Parent: in.ParentSignID, Title: in.Title, Move: in.Move})
+	if err != nil {
+		return nil, writeSignOut{}, err
+	}
+	trail.SetTarget(ctx, c.ID)
+	out := writeSignOut{SignID: c.ID, Title: c.Title, Moved: c.Moved, Store: noteFiles}
+	out.Lines = countLines(out)
+	return nil, out, nil
+}
