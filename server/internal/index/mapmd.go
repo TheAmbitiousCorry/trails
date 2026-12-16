@@ -10,12 +10,14 @@ import (
 )
 
 // readMap reads the sign tree of .trail/map.md the way the server's map reader does (a bullet under "# Signs", two spaces per level, its id doc.SignID of its title), but never stops at a fault: it returns the sign ids it found, nil when there is no "# Signs", and an error for a sign listed twice, which the server refuses to open. A merge of two branches that each added the same sign, or moved one, leaves exactly that.
-func readMap(root string) (map[string]bool, []doc.Problem) {
+// It also returns each sign's parent and title, the first listing of a sign counting, for the path from the root to a sign.
+func readMap(root string) (map[string]bool, map[string]SignStep, []doc.Problem) {
 	const rel = ".trail/map.md"
 	b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 	if err != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
+	tree := map[string]SignStep{}
 	var signs map[string]bool
 	var out []doc.Problem
 	first := map[string]int{}
@@ -63,6 +65,29 @@ func readMap(root string) (map[string]bool, []doc.Problem) {
 		}
 		first[id], parentOf[id] = n, parent
 		signs[id] = true
+		tree[id] = SignStep{ID: parent, Title: title}
 	}
-	return signs, out
+	return signs, tree, out
+}
+
+// SignStep is one sign on a path from the root; in the tree readMap builds, ID holds the parent's id.
+type SignStep struct {
+	ID    string
+	Title string
+}
+
+// SignPath is the signs from the root to sign, root first, each with its title as map.md writes it. The root, which map.md does not list, has id "root" and title root. A sign map.md does not list gives the root alone.
+func (ix *Index) SignPath(sign, root string) []SignStep {
+	var path []SignStep
+	seen := map[string]bool{}
+	for cur := sign; cur != "" && cur != "root" && !seen[cur]; {
+		seen[cur] = true
+		st, ok := ix.signTree[cur]
+		if !ok {
+			break
+		}
+		path = append([]SignStep{{ID: cur, Title: st.Title}}, path...)
+		cur = st.ID
+	}
+	return append([]SignStep{{ID: "root", Title: root}}, path...)
 }

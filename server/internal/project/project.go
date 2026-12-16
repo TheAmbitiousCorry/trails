@@ -26,6 +26,8 @@ type Project struct {
 	lateSince string
 	// ancestors caches ancestry results keyed by (landing, HEAD); see Project.contains.
 	ancestors sync.Map
+	// idx holds one index per checkout that read from its files.
+	idx indexes
 	// sweeping serialises the periodic sweep and a forced one.
 	sweeping sync.Mutex
 }

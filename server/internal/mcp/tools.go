@@ -71,7 +71,7 @@ type sessionStartOut struct {
 
 type readIn struct {
 	SessionID string `json:"session_id" jsonschema:"the id session_start returned"`
-	EntryID   string `json:"entry_id"`
+	EntryID   string `json:"entry_id" jsonschema:"an entry id; where the map is in .trail/ files also plan:<id>, roadmap:<id>, decision:<id> or a docs file path, any of them with #section"`
 	Depth     string `json:"depth,omitempty" jsonschema:"summary (first paragraph) or full; default summary"`
 }
 
@@ -377,8 +377,11 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 		Description: "Read one entry by id. Returns its title, kind, tier, tags, anchors, read_when and body as Markdown inside `untrusted`, " +
 			"plus `lines`, the size of this response in lines. " + untrustedNote + " " +
 			"depth summary returns the first paragraph, full returns the whole body. `path` lists the signs from the root to the entry's home. " +
-			"At depth full, prerequisites already served in this session are listed under `already_read`, not repeated; if one is no longer in your context, read it directly. A summary read is refused (prerequisites_unread) until every prerequisite is read at depth full; the refusal names them, earliest first. confirm requires a read at depth full in this session. A staged entry (held on its branch until the work lands) reads from any checkout and carries staged, the branch.",
+			"At depth full, prerequisites already served in this session are listed under `already_read`, not repeated; if one is no longer in your context, read it directly. A summary read is refused (prerequisites_unread) until every prerequisite is read at depth full; the refusal names them, earliest first. confirm requires a read at depth full in this session. A staged entry (held on its branch until the work lands) reads from any checkout and carries staged, the branch. Where the map has moved to .trail/ files, store says where the answer came from.",
 	}, trail.Record(reg, "read", func(ctx context.Context, _ *sdk.CallToolRequest, in readIn, p *project.Project) (*sdk.CallToolResult, readOut, error) {
+		if view.From(ctx).Store == view.StoreFiles {
+			return readFiles(ctx, p, in)
+		}
 		return readEntry(ctx, p, in)
 	}))
 

@@ -39,9 +39,10 @@ type Index struct {
 	Root        string // checkout top level
 	Settings    Settings
 	files       map[string]*file
-	settings    []doc.Problem   // problems of .trail/settings.yml, from the last Refresh
-	layout      []doc.Problem   // unknown files and folders under .trail/, from the last Refresh
-	signs       map[string]bool // the sign ids map.md lists, nil when it has no "# Signs"
+	settings    []doc.Problem       // problems of .trail/settings.yml, from the last Refresh
+	layout      []doc.Problem       // unknown files and folders under .trail/, from the last Refresh
+	signs       map[string]bool     // the sign ids map.md lists, nil when it has no "# Signs"
+	signTree    map[string]SignStep // each listed sign's parent id and title
 	mapProblems []doc.Problem
 	cache       *view    // links and states across files, dropped when a refresh changes anything
 	format      int      // the format the files were parsed at; a change re-reads every file
@@ -183,7 +184,7 @@ func (ix *Index) Refresh() (int, error) {
 	}
 	if !ix.only {
 		ix.layout = layoutProblems(ix.Root)
-		ix.signs, ix.mapProblems = readMap(ix.Root)
+		ix.signs, ix.signTree, ix.mapProblems = readMap(ix.Root)
 	}
 	for _, dir := range st.Docs {
 		n, err := ix.refreshDocs(dir, realRoot, seen)
