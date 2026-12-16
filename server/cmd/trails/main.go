@@ -89,7 +89,7 @@ const usage = `usage: trails <command> [flags]
   read      print one section (id#section) or one document
   search    the best matching sections for some words (--in <spec>)
   look      list the documents, or --path <file> to see what names that file
-  hook      a Claude Code hook (subagent-start, pre-read, bash-read, guard), payload on stdin; no server needed
+  hook      what a runtime's hook scripts run (session-start, pre-read, guard, edited, stop and more), payload on stdin
   export    write an old database out as files under .trail/ (a dry run; --apply writes; the server must be stopped)
 
 Flags go after the command; each command takes --help.

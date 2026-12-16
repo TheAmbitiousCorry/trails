@@ -24,7 +24,7 @@ Verified against each runtime's official documentation on 2026-10-27. Anything m
 | Path field on read | verified: Read `tool_input.file_path`, Grep and Glob `tool_input.path` | n/a | unverified, tool param is `file_path` | unverified |
 | Path field on edit | `tool_input.file_path` | n/a | n/a | `file_path` (unverified) |
 
-All five hook scripts take the repo from `CLAUDE_PROJECT_DIR` when set, else stdin `cwd` when the payload has it, else their own working directory; `cwd` is unverified outside Claude Code. The nearest `.trail/id` at or above the repo gives the project id the scripts send as `project`; the server address is `TRAILS_URL`, else `TRAILS_ADDR`, else `127.0.0.1:7777`.
+Every hook takes the repo from `CLAUDE_PROJECT_DIR` when set, else stdin `cwd` when the payload has it, else their own working directory; `cwd` is unverified outside Claude Code. The nearest `.trail/id` at or above the repo gives the project id the scripts send as `project`; the server address is `TRAILS_URL`, else `TRAILS_ADDR`, else `127.0.0.1:7777`; the scripts are stubs for `trails hook <event>`, see adapters.md.
 
 The before-read rows were added with `trails-pre-read.sh` and are not part of the 2026-10-27 verification: a runtime may have a before-tool event that this file does not record (Gemini CLI `BeforeTool`, Cursor `preToolUse`, Codex `PreToolUse` are believed to exist, all unverified), and until one is checked against the docs and a real payload is captured it keeps the after-read signpost. The pre-read script reads the same path fields as the after-read one, `tool_input.file_path` for `Read` and `tool_input.path` for `Grep` and `Glob`, which stay unverified for `PreToolUse`; a `Grep` or `Glob` with no `path` has nothing to ask about and passes.
 

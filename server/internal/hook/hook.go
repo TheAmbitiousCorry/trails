@@ -19,7 +19,13 @@ type Env struct {
 	ProjectDir string // CLAUDE_PROJECT_DIR
 	Cwd        string // the process's working directory
 	GateOff    bool   // TRAILS_GATE=off
+
+	Getenv func(string) string    // reads the TRAILS_* knobs of the hooks that talk to the server; nil is os.Getenv
+	Spawn  func(bin, addr string) // starts the server when none answers; nil runs `<bin> serve --addr <addr>` detached
 }
+
+// Events are the names `trails hook` answers to. The first four read the checkout's files and need no server; the rest are the shell scripts' work, asking the server over HTTP.
+var Events = []string{"subagent-start", "pre-read", "bash-read", "guard", "session-start", "read-gate", "off-trail", "bash-off-trail", "subagent-ids", "edited", "stop"}
 
 // NoticeMax is the most characters of the subagent notice.
 const NoticeMax = 600
@@ -42,14 +48,23 @@ func (in input) str(key string) string {
 
 // Run handles one hook event (subagent-start, pre-read or bash-read) with the JSON Claude Code sent on stdin. It returns the JSON to print, empty to print nothing. An error means the hook could not read its input or does not know the event; the caller prints nothing and lets the call through.
 func Run(event string, stdin []byte, env Env) (string, error) {
+	serverHook := map[string]func([]byte, Env) string{
+		"session-start": sessionStart, "read-gate": readGate, "off-trail": offTrail, "bash-off-trail": bashOffTrail,
+		"subagent-ids": subagentIDs, "edited": edited, "stop": stop,
+	}[event]
 	switch event {
 	case "subagent-start", "pre-read", "bash-read", "guard":
 	default:
-		return "", fmt.Errorf("unknown hook event %q: want subagent-start, pre-read, bash-read or guard", event)
+		if serverHook == nil {
+			return "", fmt.Errorf("unknown hook event %q: want %s", event, strings.Join(Events, ", "))
+		}
 	}
 	var in input
 	if err := json.Unmarshal(stdin, &in); err != nil {
 		return "", fmt.Errorf("hook input is not JSON: %w", err)
+	}
+	if serverHook != nil {
+		return serverHook(stdin, env), nil
 	}
 	root, project := findRoot(in, env)
 	if root == "" {
@@ -160,7 +175,7 @@ func Run(event string, stdin []byte, env Env) (string, error) {
 	return encode(map[string]any{"hookSpecificOutput": map[string]any{
 		"hookEventName":            "PreToolUse",
 		"permissionDecision":       "deny",
-		"permissionDecisionReason": reason(use),
+		"permissionDecisionReason": reason(use, st.Store == "files"),
 	}}), nil
 }
 
@@ -250,9 +265,10 @@ func coveredCandidate(root, cwd, p string, docs []string) string {
 }
 
 type candidate struct {
-	doc  string // the document: a plain file's path, or an entry id
-	ref  string
-	text string
+	doc   string // the document: a plain file's path, or an entry id
+	ref   string
+	text  string
+	entry bool // an entry, which `write` updates; else a section of a plain file
 }
 
 // candidates are the entries anchored on the files and the sections that name them by their whole path, in file order. A section that only names the folder is for `trails look`, not for a refusal.
@@ -264,7 +280,7 @@ func candidates(ix *index.Index, rels []string) []candidate {
 		for _, d := range h.Entries {
 			if !seen[d.ID] {
 				seen[d.ID] = true
-				out = append(out, candidate{d.ID, d.ID, d.Title + "\n\n" + d.Body})
+				out = append(out, candidate{d.ID, d.ID, d.Title + "\n\n" + d.Body, true})
 			}
 		}
 		for _, sh := range h.Sections {
@@ -273,16 +289,22 @@ func candidates(ix *index.Index, rels []string) []candidate {
 				continue
 			}
 			seen[ref] = true
-			out = append(out, candidate{sh.Doc.ID, ref, sh.Section.Full})
+			out = append(out, candidate{sh.Doc.ID, ref, sh.Section.Full, false})
 		}
 	}
 	return out
 }
 
 // reason is the refusal: the text of each rule that names the file, 1,200 words in all, then the command that prints each in full. The room is shared: a rule shorter than its share is shown whole and what it leaves over goes to the longer ones, so one long section cannot push a short one out.
-func reason(cs []candidate) string {
+//
+// In a checkout on files (files) it says that the read was refused and, under each rule, how to fix it when it no longer matches the file: `write(entry_id: <id>)` for an entry, an edit of the file for a section. A repo that never moved keeps the shorter wording.
+func reason(cs []candidate, files bool) string {
 	var b strings.Builder
-	b.WriteString("Trails: this repo's written rules name this file. Their text is below; read it, then run your command again if you still need the file.\n")
+	if files {
+		b.WriteString("Read refused because this repo's written rules name this file. Their text is below; read it, then run your command again if you still need the file.\n")
+	} else {
+		b.WriteString("Trails: this repo's written rules name this file. Their text is below; read it, then run your command again if you still need the file.\n")
+	}
 	room := allowances(cs, ReasonWords)
 	for i, c := range cs {
 		fmt.Fprintf(&b, "\n[%s]\n", c.ref)
@@ -292,9 +314,14 @@ func reason(cs []candidate) string {
 		}
 		if len(strings.Fields(c.text)) <= room[i] {
 			b.WriteString(c.text + "\n")
-			continue
+		} else {
+			b.WriteString(firstWords(c.text, room[i]) + "\n... (cut at " + fmt.Sprint(room[i]) + " words)\n")
 		}
-		b.WriteString(firstWords(c.text, room[i]) + "\n... (cut at " + fmt.Sprint(room[i]) + " words)\n")
+		if files && c.entry {
+			b.WriteString("If the entry no longer matches the file, update it with write(entry_id: " + c.ref + ") so it is current.\n")
+		} else if files {
+			b.WriteString("If the section no longer matches the file, edit it in " + c.doc + ".\n")
+		}
 	}
 	b.WriteString("\n")
 	for _, c := range cs {
