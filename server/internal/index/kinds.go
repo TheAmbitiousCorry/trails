@@ -282,6 +282,7 @@ func (ix *Index) crossProblems() []doc.Problem {
 	}
 	out = append(out, ix.logProblems(v)...)
 	out = append(out, ix.mergeProblems(v)...)
+	out = append(out, ix.fanOutProblems()...)
 	// a chain of replaces or supersedes that comes back to where it began leaves nothing live
 	for _, d := range ix.Docs() {
 		if !typed(d) || v.clash[d] {

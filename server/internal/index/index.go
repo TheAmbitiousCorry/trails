@@ -43,6 +43,8 @@ type Index struct {
 	layout      []doc.Problem       // unknown files and folders under .trail/, from the last Refresh
 	signs       map[string]bool     // the sign ids map.md lists, nil when it has no "# Signs"
 	signTree    map[string]SignStep // each listed sign's parent id and title
+	signOrder   []string            // the listed signs in map.md order
+	signLine    map[string]int      // the map.md line of each listed sign
 	mapProblems []doc.Problem
 	cache       *view    // links and states across files, dropped when a refresh changes anything
 	format      int      // the format the files were parsed at; a change re-reads every file
@@ -184,7 +186,7 @@ func (ix *Index) Refresh() (int, error) {
 	}
 	if !ix.only {
 		ix.layout = layoutProblems(ix.Root)
-		ix.signs, ix.signTree, ix.mapProblems = readMap(ix.Root)
+		ix.signs, ix.signTree, ix.signOrder, ix.signLine, ix.mapProblems = readMap(ix.Root)
 	}
 	for _, dir := range st.Docs {
 		n, err := ix.refreshDocs(dir, realRoot, seen)

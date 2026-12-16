@@ -24,9 +24,20 @@ type Settings struct {
 
 	RoadmapNowCap  int // most roadmap items in the now lane, default 3
 	RoadmapNextCap int // most in the next lane, default 8
+
+	// Numbers holds the database settings that moved here (fan_out_cap, the thresholds, cap_<kind>_words) as written; see Number.
+	Numbers map[string]float64
 }
 
-// reservedSettings are keys of the database's settings table that move to settings.yml; this version accepts a number for each and does not use it yet.
+// Number is the setting key from settings.yml, else def.
+func (st Settings) Number(key string, def float64) float64 {
+	if v, ok := st.Numbers[key]; ok {
+		return v
+	}
+	return def
+}
+
+// reservedSettings are keys of the database's settings table that move to settings.yml. The write path of a files checkout reads fan_out_cap, search_threshold, duplicate_threshold, paraphrase_threshold and cap_<kind>_words; the others are accepted and not used yet.
 var reservedSettings = map[string]bool{"fan_out_cap": true, "search_threshold": true, "duplicate_threshold": true, "paraphrase_threshold": true, "open_gap_cap": true, "dismiss_cap": true, "coverage_limit": true, "coverage_limit_max": true, "coverage_window_days": true, "coverage_dir_max": true}
 
 // LoadSettings reads .trail/settings.yml. A missing file is the zero value with the gate on, at format 1. A bad value is a problem with its line and the rest of the file still counts. A key this version does not know is an error at format 1 and a warning at a newer format, which may define it.
@@ -82,9 +93,15 @@ func LoadSettings(root string) (Settings, []doc.Problem) {
 			st.Store = v.Value
 		default:
 			if strings.HasPrefix(k.Value, "cap_") && strings.HasSuffix(k.Value, "_words") || reservedSettings[k.Value] {
-				if _, err := strconv.ParseFloat(v.Value, 64); v.Kind != yaml.ScalarNode || err != nil {
-					bad(v.Line, "bad_setting", k.Value+" must be a number")
+				f, err := strconv.ParseFloat(v.Value, 64)
+				if v.Kind != yaml.ScalarNode || err != nil || f < 0 {
+					bad(v.Line, "bad_setting", k.Value+" must be a number of 0 or more")
+					continue
 				}
+				if st.Numbers == nil {
+					st.Numbers = map[string]float64{}
+				}
+				st.Numbers[k.Value] = f
 				continue
 			}
 			sev := doc.Error
