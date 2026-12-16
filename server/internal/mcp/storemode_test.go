@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -171,5 +172,67 @@ func TestStoreFilesInACheckoutMarksTheProjectWhenItOpens(t *testing.T) {
 	since, ok := store.Moved(home, reg.List()[0].ID)
 	if !ok || since != "2026-12-16T09:00:00Z" {
 		t.Fatalf("marker after open: %q %v", since, ok)
+	}
+}
+
+// mapDump is every row of the tables that hold the map, as one string.
+func mapDump(t *testing.T, st *store.Store) string {
+	t.Helper()
+	var b strings.Builder
+	for _, tbl := range []string{"entries", "anchors", "signs", "tags", "links", "versions", "entry_aliases", "ids", "entries_fts"} {
+		rows, err := st.DB.Query(`SELECT * FROM ` + tbl + ` ORDER BY 1, 2`)
+		if err != nil {
+			t.Fatalf("%s: %v", tbl, err)
+		}
+		cols, _ := rows.Columns()
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			rows.Scan(ptrs...)
+			fmt.Fprintf(&b, "%s %v\n", tbl, vals)
+		}
+		rows.Close()
+	}
+	return b.String()
+}
+
+// In a moved project the database stays as it was at the export: opening it again, the sweep, a read on any checkout, a search, a look, coverage, the hook endpoints and a session's end change no tier and no entry, even when an anchor has broken since.
+func TestAMovedProjectsDatabaseDoesNotChangeWhateverIsReadOrSwept(t *testing.T) {
+	main, linked := gitWorktrees(t)
+	home := t.TempDir()
+	reg, addr := serveHome(t, home, main)
+	st := reg.List()[0].Store
+	id := newAgent(t, addr, "").ok("write", map[string]any{"parent_sign_id": "root", "kind": "decision", "decided_by": "ana", "decided_at": "2026-10-27", "title": "Rounding", "read_when": "you round",
+		"body": "Rounding lives in a.go.", "anchors": []map[string]any{{"type": "file", "path": "src/a.go"}}})["entry_id"].(string)
+	setStoreFiles(t, main)
+	if err := store.MarkMoved(home, st.ProjectID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	writeRel(t, main, ".trail/entries/"+id+".md", entryMD("root", "Rounding", "Rounding lives in a.go.", "anchors:\n  - file: src/a.go\n    hash: "+sha("package changed\n")+"\n"))
+	putFile(t, main, "src/a.go", "package changed more\n") // the anchor no longer holds
+	before := mapDump(t, st)
+	st.DB.Close()
+	reg.Close()
+
+	// A new server on the same home: open runs its migrations, seed and search reindex again.
+	reg2, addr2 := serveHome(t, home, main)
+	st2 := reg2.List()[0].Store
+	for _, repo := range []string{main, linked} {
+		if _, err := reg2.Sweep(context.Background(), reg2.List()[0]); err != nil {
+			t.Fatal(err)
+		}
+		a := newAgentAt(t, addr2, repo)
+		a.ok("read", map[string]any{"entry_id": id, "depth": "full"})
+		a.ok("search", map[string]any{"query": "rounding lives"})
+		a.ok("look", map[string]any{})
+		a.ok("coverage", map[string]any{})
+		postAPI(t, addr2, "/api/pre-read", map[string]any{"project": st2.ProjectID, "runtime_session_id": "none", "path": "src/a.go"})
+		a.ok("session_end", map[string]any{})
+	}
+	if after := mapDump(t, st2); after != before {
+		t.Errorf("the map tables of a moved project changed:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 }
