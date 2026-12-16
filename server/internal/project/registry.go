@@ -113,6 +113,8 @@ func (r *Registry) open(repo string, move bool) (*Project, error) {
 	p = newProject(st, paths, r.home)
 	r.byID[id] = p
 	p.countLate(context.Background())
+	r.DrainPending(r.ctx, p)
+	r.startDrain(p)
 	r.startSweep(p)
 	return p, nil
 }
@@ -224,6 +226,24 @@ func (r *Registry) Sweep(ctx context.Context, p *Project) (trail.SweepReport, er
 		return rep, err
 	}
 	return trail.Sweep(ctx, p.DB(), p.Checker(), time.Now)
+}
+
+// startDrain applies the project's pending file every minute, for events a sender left while no server answered.
+func (r *Registry) startDrain(p *Project) {
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		tick := time.NewTicker(time.Minute)
+		defer tick.Stop()
+		for {
+			select {
+			case <-r.ctx.Done():
+				return
+			case <-tick.C:
+				r.DrainPending(r.ctx, p)
+			}
+		}
+	}()
 }
 
 func (r *Registry) startSweep(p *Project) {

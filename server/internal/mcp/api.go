@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/TheAmbitiousCorry/trails/internal/anchor"
+	"github.com/TheAmbitiousCorry/trails/internal/hookevent"
 	"github.com/TheAmbitiousCorry/trails/internal/project"
 	"github.com/TheAmbitiousCorry/trails/internal/search"
 	"github.com/TheAmbitiousCorry/trails/internal/store"
@@ -38,6 +39,7 @@ func registerAPI(mux *http.ServeMux, reg *project.Registry, addr string) {
 		writeJSON(w, http.StatusOK, map[string]any{"projects": out})
 	})))
 	mux.Handle("POST /api/projects", guard(addr, registerProject(reg)))
+	mux.Handle("POST /api/hook-event", guard(addr, hookEvent(reg)))
 	mux.Handle("/api/pre-read", guard(addr, hookJSONMiss(reg, preReadReply{Decision: decisionUnmapped}, preRead, preReadMiss)))
 	mux.Handle("/api/off-trail", guard(addr, hookJSON(reg, struct{}{}, offTrail)))
 	mux.Handle("/api/edited", guard(addr, hookJSON(reg, editedReply{Entries: []signpost{}}, edited)))
@@ -504,4 +506,29 @@ func stopCheck(ctx context.Context, st *project.Project, sid string, in map[stri
 		edits = append(edits, editRef{e.ID, e.Path})
 	}
 	return stopReply{Open: true, SessionID: sid, Task: task, Blocks: blocks, Gaps: gaps, Edits: edits}, nil
+}
+
+// hookEvent records one event of `trails hook` or the CLI's read; the format is in adapters.md.
+func hookEvent(reg *project.Registry) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var e hookevent.Event
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, hookevent.MaxBytes)).Decode(&e); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_event", "fix": "the body must be one JSON object, see adapters.md"})
+			return
+		}
+		if err := e.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_event", "fix": err.Error()})
+			return
+		}
+		res, err := reg.ApplyHookEvent(r.Context(), e)
+		if errors.Is(err, project.ErrProjectUnknown) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "project_unknown", "fix": "run trails register in the repo"})
+			return
+		}
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
 }

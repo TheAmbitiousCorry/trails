@@ -28,6 +28,8 @@ type Project struct {
 	ancestors sync.Map
 	// idx holds one index per checkout that read from its files.
 	idx indexes
+	// hookSeen holds the ids of the hook events recorded lately.
+	hookSeen seenIDs
 	// sweeping serialises the periodic sweep and a forced one.
 	sweeping sync.Mutex
 }

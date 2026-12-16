@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/TheAmbitiousCorry/trails/internal/hookevent"
 	"github.com/TheAmbitiousCorry/trails/internal/store"
 )
 
@@ -127,5 +129,48 @@ func TestHookEndpointsFindTheirProject(t *testing.T) {
 	// An unknown project is a 404, not a quiet pass.
 	if code, _ := post(t, addr, "/api/stop-check", map[string]any{"project": "nope", "runtime_session_id": "rt-a"}); code != http.StatusNotFound {
 		t.Errorf("unknown project: status %d", code)
+	}
+}
+
+func TestHookEventEndpointAndPendingDrainOnOneServer(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	writeRel(t, repo, ".trail/id", "he\n")
+	_, addr := serveHome(t, home, repo)
+	a := newAgent(t, addr, "rt-he")
+	ev := hookevent.New("he", repo, "rt-he", hookevent.Read, "some-entry")
+	ev.Depth = "full"
+	b, _ := json.Marshal(ev)
+	resp, err := http.Post("http://"+addr+"/api/hook-event", "application/json", bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res map[string]any
+	json.NewDecoder(resp.Body).Decode(&res)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || res["recorded"] != true || res["session_id"] != a.sid {
+		t.Fatalf("hook-event: %d %v", resp.StatusCode, res)
+	}
+	for _, bad := range []string{`{`, `{"v":1}`} {
+		resp, _ := http.Post("http://"+addr+"/api/hook-event", "application/json", strings.NewReader(bad))
+		if resp.StatusCode != 400 {
+			t.Errorf("%q answered %d", bad, resp.StatusCode)
+		}
+		resp.Body.Close()
+	}
+	unknown := hookevent.New("zz", "", "rt-he", hookevent.Edit, "a.go")
+	ub, _ := json.Marshal(unknown)
+	resp, _ = http.Post("http://"+addr+"/api/hook-event", "application/json", bytes.NewReader(ub))
+	if resp.StatusCode != 404 {
+		t.Errorf("unknown project answered %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	// An event left in the pending file while no server answered is applied at the next call.
+	left := hookevent.New("he", repo, "rt-he", hookevent.Edit, "left.go")
+	if err := hookevent.AppendPending(home, left); err != nil {
+		t.Fatal(err)
+	}
+	a.ok("look", map[string]any{})
+	if _, err := os.Stat(hookevent.PendingPath(home, "he")); err == nil {
+		t.Error("the pending file survived a call")
 	}
 }
