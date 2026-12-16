@@ -222,3 +222,12 @@ func TestTrustKeepsTheSeenOfTheNewestHoldingLine(t *testing.T) {
 		t.Errorf("after s2 retracts its line: %+v", tr)
 	}
 }
+
+// The log reader keeps a seen value as written, whatever it holds; drift is what refuses to look it up.
+func TestAMalformedSeenValueSurvivesTheLogReader(t *testing.T) {
+	src := `{"unit":"entry:x","text":"sha256:aa","by":"user:corry","at":"2026-12-15T10:02:00Z","seen":{"a.go":"blob:HEAD:secret.txt","b.go":"tree:--all","c.go":"blob:aa\nbb"}}` + "\n"
+	lg, ps := ParseLog(".trail/confirm/entry/x.jsonl", []byte(src), Format)
+	if len(lg.Confirms) != 1 || len(ps) != 0 || lg.Confirms[0].Seen["c.go"] != "blob:aa\nbb" {
+		t.Fatalf("%+v %v", lg.Confirms, ps)
+	}
+}

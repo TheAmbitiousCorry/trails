@@ -76,7 +76,7 @@ func file(ctx context.Context, ck anchor.Checker, g Gate, a doc.Anchor, was stri
 	if err != nil {
 		return gone(a)
 	}
-	id, ok := strings.CutPrefix(was, "blob:")
+	id, ok := objectID(was, "blob:")
 	if !ok || blobID(cur) == id {
 		return ""
 	}
@@ -92,7 +92,7 @@ func folder(ctx context.Context, ck anchor.Checker, g Gate, a doc.Anchor, was st
 	if err != nil || len(files) == 0 {
 		return a.Path + " is gone"
 	}
-	tree, ok := strings.CutPrefix(was, "tree:")
+	tree, ok := objectID(was, "tree:")
 	if !ok || len(files) > maxFiles {
 		return ""
 	}
@@ -203,8 +203,25 @@ func blobID(b []byte) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
+// objectID is the id after prefix when it is a full lower-case hex object name, and the only place a seen value becomes something git is asked about: the value comes from a committed file, so one that is a revision, an option or several lines is no verdict.
+func objectID(seen, prefix string) (string, bool) {
+	id, ok := strings.CutPrefix(seen, prefix)
+	if !ok || len(id) != 40 && len(id) != 64 {
+		return "", false
+	}
+	for _, c := range id {
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
+			return "", false
+		}
+	}
+	return id, true
+}
+
 // lsTree is the blob id of every file under a tree object, by path relative to it; nil when git has no such tree.
 func lsTree(ctx context.Context, top, tree string) map[string]string {
+	if t, err := exec.CommandContext(ctx, "git", "-C", top, "cat-file", "-t", tree).Output(); err != nil || strings.TrimSpace(string(t)) != "tree" {
+		return nil
+	}
 	out, err := exec.CommandContext(ctx, "git", "-C", top, "ls-tree", "-r", "-z", tree).Output()
 	if err != nil {
 		return nil

@@ -282,3 +282,28 @@ func TestABinaryFileIsNotCounted(t *testing.T) {
 		t.Fatalf("lines of a binary file mean nothing: %+v", got)
 	}
 }
+
+// A seen value comes from a committed file, so it is not trusted to name an object: only a full lower-case hex id after blob: or tree: is looked up, and anything else is no verdict.
+func TestAMalformedSeenValueIsNotJudged(t *testing.T) {
+	r := repo(t)
+	write(t, r, "src/a.go", body(60, span(1, 50)...))
+	write(t, r, "src/pkg/x.go", body(40, span(1, 40)...))
+	head := git(t, r, "rev-parse", "HEAD")
+	bad := []string{
+		"HEAD:src/a.go", "HEAD", "--all", "-h", head[:12], strings.ToUpper(head), head + "\n" + head, head + "\n", " " + head,
+		strings.Repeat("a", 39), strings.Repeat("a", 41), strings.Repeat("g", 40),
+	}
+	for _, v := range bad {
+		for _, seen := range []map[string]string{
+			{"src/a.go": "blob:" + v, "src/pkg": "tree:" + v},
+			{"src/a.go": "tree:" + v, "src/pkg": "blob:" + v},
+		} {
+			if got := check(r, drift.Default, seen, file, dir); len(got) != 0 {
+				t.Errorf("seen %q gave a verdict: %+v", v, got)
+			}
+		}
+	}
+	if got := check(r, drift.Default, map[string]string{"src/a.go": "blob:" + head, "src/pkg": "tree:" + head}, file, dir); len(got) != 0 {
+		t.Errorf("a well formed id of the wrong kind of object: %+v", got)
+	}
+}
