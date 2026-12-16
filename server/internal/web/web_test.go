@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -455,7 +456,7 @@ func TestGraphSessionRoute(t *testing.T) {
 	f := seed(t)
 	_, m := f.get("/api/graph?session=" + f.session)
 	sess := m["session"].(map[string]any)
-	if sess["id"] != f.session || sess["task"] != "write the invoice report" || sess["ended_by"] == "" {
+	if sess["id"] != f.session || sess["task"] != "write the invoice report" {
 		t.Errorf("session = %v", sess)
 	}
 	var read, query bool
@@ -564,5 +565,54 @@ func TestSupersedeFromTheBrowser(t *testing.T) {
 	f.st.DB.QueryRow(`SELECT COUNT(*) FROM events WHERE session_id = 'user' AND tool = 'supersede' AND result = 'ok'`).Scan(&ev)
 	if links != 1 || ev != 1 {
 		t.Errorf("supersedes links %d, events %d", links, ev)
+	}
+}
+
+// One session shows its tasks in order, each step carries its task's number, and a compaction is a mark among them; the list says how many of each.
+func TestASessionShowsItsTasksAndWhereTheContextWasCompacted(t *testing.T) {
+	f := seed(t)
+	a := &agent{t: t, sid: f.session}
+	client := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "0"}, nil)
+	sess, err := client.Connect(context.Background(), &sdk.StreamableClientTransport{Endpoint: "http://" + f.addr + "/mcp", HTTPClient: http.DefaultClient}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sess.Close() })
+	a.sess = sess
+	a.must("session_end", map[string]any{})
+	for _, task := range []string{"second task", "third task"} {
+		a.call("session_start", map[string]any{"task": task, "runtime_session_id": "rt-web"})
+		a.must("look", map[string]any{"sign_id": "root"})
+		if task == "second task" {
+			if _, err := f.st.DB.Exec(`INSERT INTO marks (session_id, at, kind) VALUES (?, ?, 'compact')`, f.session, time.Now().UTC().Add(time.Second).Format(time.RFC3339Nano)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.must("session_end", map[string]any{})
+	}
+	_, m := f.get("/api/sessions/" + f.session)
+	tasks := m["tasks"].([]any)
+	if len(tasks) != 3 || tasks[0].(map[string]any)["task"] != "write the invoice report" || tasks[2].(map[string]any)["task"] != "third task" || tasks[1].(map[string]any)["ended_by"] != "agent" {
+		t.Fatalf("tasks = %v", tasks)
+	}
+	if marks := m["marks"].([]any); len(marks) != 1 || marks[0].(map[string]any)["kind"] != "compact" {
+		t.Fatalf("marks = %v", m["marks"])
+	}
+	perTask := map[float64]int{}
+	for _, s := range m["route"].([]any) {
+		perTask[s.(map[string]any)["task"].(float64)]++
+	}
+	if perTask[1] == 0 || perTask[2] == 0 || perTask[3] == 0 {
+		t.Errorf("route steps per task = %v, want some in each", perTask)
+	}
+	_, list := f.get("/api/sessions")
+	var row map[string]any
+	for _, r := range list["sessions"].([]any) {
+		if r.(map[string]any)["id"] == f.session {
+			row = r.(map[string]any)
+		}
+	}
+	if row["tasks"] != float64(3) || row["marks"] != float64(1) {
+		t.Errorf("list row = %v, want 3 tasks and 1 mark", row)
 	}
 }

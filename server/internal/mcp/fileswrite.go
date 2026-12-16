@@ -73,9 +73,16 @@ func (s eventSession) Wrote(ctx context.Context, u doc.Unit, text string) (bool,
 
 // ReadFull is a completed full read of the whole unit while its words hashed to text.
 func (s eventSession) ReadFull(ctx context.Context, u doc.Unit, text string) (bool, error) {
+	floor, err := trail.ReadFloor(ctx, s.db, s.id)
+	if err != nil {
+		return false, err
+	}
+	after, args := "", []any{s.id, unitTarget(u), `"text:` + text + `"`}
+	if floor != "" {
+		after, args = " AND "+trail.AtKey("at")+" > ?", append(args, floor)
+	}
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'read' AND depth = 'full' AND result = 'ok' AND target = ? AND instr(shown_json, ?) > 0`,
-		s.id, unitTarget(u), `"text:`+text+`"`).Scan(&n)
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'read' AND depth = 'full' AND result = 'ok' AND target = ? AND instr(shown_json, ?) > 0`+after, args...).Scan(&n)
 	return n > 0, err
 }
 

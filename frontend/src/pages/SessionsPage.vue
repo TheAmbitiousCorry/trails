@@ -13,7 +13,7 @@ const { data, error, loading } = useApi<{ sessions: SessionRow[] }>(() => projec
       <li v-for="s in data.sessions" :key="s.id" class="card">
         <h2 class="card-title"><RouterLink :to="{ name: 'session', params: { id: s.id } }">{{ s.task }}</RouterLink></h2>
         <p class="muted small">
-          {{ s.actor }}, {{ when(s.started_at) }},
+          {{ s.actor }}, {{ when(s.started_at) }}, {{ s.tasks }} {{ s.tasks === 1 ? 'task' : 'tasks' }},
           <template v-if="s.ended_by">ended by {{ s.ended_by }}</template><template v-else>still open</template>
         </p>
         <p class="badges">
@@ -22,6 +22,7 @@ const { data, error, loading } = useApi<{ sessions: SessionRow[] }>(() => projec
           <span class="count">{{ s.counts.reads }} reads</span>
           <span v-if="s.counts.writes" class="count">{{ s.counts.writes }} writes</span>
           <span v-if="s.counts.confirms" class="count">{{ s.counts.confirms }} confirms</span>
+          <span v-if="s.marks" class="chip chip-kind">{{ s.marks }} {{ s.marks === 1 ? 'compaction' : 'compactions' }}</span>
           <span v-if="s.counts.off_trail" class="chip chip-kind">{{ s.counts.off_trail }} off trail</span>
           <span v-if="s.counts.misses" class="chip chip-gap">{{ s.counts.misses }} {{ s.counts.misses === 1 ? 'miss' : 'misses' }}</span>
         </p>

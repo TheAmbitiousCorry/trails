@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "TRAILS_CONTEXT_FORMAT=hook-json \"$(git rev-parse --show-toplevel)\"/.trail/hooks/trails-session-start.sh"
+            "command": "TRAILS_REPORTS_COMPACTION=1 TRAILS_CONTEXT_FORMAT=hook-json \"$(git rev-parse --show-toplevel)\"/.trail/hooks/trails-session-start.sh"
           }
         ]
       }
@@ -16,6 +16,26 @@
           {
             "type": "command",
             "command": "TRAILS_BLOCK_FORMAT=block \"$(git rev-parse --show-toplevel)\"/.trail/hooks/trails-stop.sh"
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(git rev-parse --show-toplevel)\"/.trail/hooks/trails-compact.sh"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(git rev-parse --show-toplevel)\"/.trail/hooks/trails-session-end.sh"
           }
         ]
       }

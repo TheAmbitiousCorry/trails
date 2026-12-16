@@ -20,18 +20,14 @@ func TestMigration8WritesACopyOfAnExistingDatabaseFirst(t *testing.T) {
 	if _, err := os.Stat(copyPath); err == nil {
 		t.Fatal("a fresh database wrote a pre-0008 copy")
 	}
-	// Put the database back at schema 7 with a row to lose.
-	for _, q := range []string{
-		`DROP INDEX entries_staged`,
-		`ALTER TABLE entries DROP COLUMN staged_branch`, `ALTER TABLE entries DROP COLUMN staged_base_name`, `ALTER TABLE entries DROP COLUMN staged_base`,
-		`ALTER TABLE entries DROP COLUMN staged_landing`, `ALTER TABLE entries DROP COLUMN stages_over`, `ALTER TABLE entries DROP COLUMN stages_over_version`,
-		`DELETE FROM settings WHERE key LIKE 'coverage_%' OR key = 'gap_close_cap'`, `ALTER TABLE gaps DROP COLUMN resolved_by`, `DELETE FROM schema_version WHERE version >= 8`,
-	} {
-		if _, err := st.DB.Exec(q); err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
-	}
 	st.Close()
+	home, repo = t.TempDir(), t.TempDir()
+	old, err := store.OpenAtSchema(home, repo, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyPath = old.Path + ".pre-0008"
+	old.Close()
 
 	st, err = store.Open(home, repo)
 	if err != nil {

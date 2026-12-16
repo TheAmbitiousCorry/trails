@@ -456,11 +456,11 @@ func stop(stdin []byte, env Env) string {
 	var reason string
 	switch {
 	case edits != "" && n > 0:
-		reason = "Trails session " + r.SessionID + " (" + r.Task + ") still open with " + strconv.Itoa(n) + " gaps: call session_end, resolve each gap with resolve_gap, then stop. Trails: entries anchored to files you edited, not yet updated or confirmed: " + edits
+		reason = "Trails task (" + r.Task + ") of session " + r.SessionID + " is still open with " + strconv.Itoa(n) + " gaps: resolve each gap with resolve_gap, then call session_end to end the task (the session stays open), then stop. Trails: entries anchored to files you edited, not yet updated or confirmed: " + edits
 	case edits != "":
-		reason = "Trails: entries anchored to files you edited, not yet updated or confirmed for session " + r.SessionID + ": " + edits
+		reason = "Trails: entries anchored to files you edited, not yet updated or confirmed for this task of session " + r.SessionID + ": " + edits
 	default:
-		reason = "Trails session " + r.SessionID + " (" + r.Task + ") still open with " + strconv.Itoa(n) + " gaps: call session_end, resolve each gap with resolve_gap, then stop"
+		reason = "Trails task (" + r.Task + ") of session " + r.SessionID + " is still open with " + strconv.Itoa(n) + " gaps: resolve each gap with resolve_gap, then call session_end to end the task (the session stays open), then stop"
 	}
 	switch env.getenv("TRAILS_BLOCK_FORMAT") {
 	case "deny":
@@ -484,10 +484,13 @@ func stop(stdin []byte, env Env) string {
 const binLine = "Trails: the trails binary is not on PATH; the MCP entry runs trails mcp, see adapters/README.md"
 
 // register tells the server about repo and returns the HTTP status (0 when nothing answered) and the fix of a 409.
-func register(base, repo, id string) (code int, fix string) {
+func register(base, repo, id string, reports bool) (code int, fix string) {
 	body := map[string]any{"repo": repo}
 	if id != "" {
 		body["runtime_session_id"] = id
+		if reports {
+			body["reports_compaction"] = true
+		}
 	}
 	b, _ := json.Marshal(body)
 	c := &http.Client{Timeout: time.Second, Transport: &http.Transport{DialContext: (&net.Dialer{Timeout: time.Second}).DialContext, DisableKeepAlives: true}}
@@ -567,8 +570,10 @@ func sessionStart(stdin []byte, env Env) string {
 			return env.context("SessionStart", "Trails: this repo has no .trail/id; run trails register to put it on the trail")
 		}
 	}
+	// The adapter's hook says whether its runtime reports a compaction (TRAILS_REPORTS_COMPACTION=1); unknown means it does not.
+	reports := env.getenv("TRAILS_REPORTS_COMPACTION") == "1"
 	var notes []string
-	code, fix := register(h.base, repos[0], h.id)
+	code, fix := register(h.base, repos[0], h.id, reports)
 	if code == 0 {
 		addr := strings.TrimPrefix(strings.TrimPrefix(h.base, "http://"), "https://")
 		if i := strings.IndexByte(addr, '/'); i >= 0 {
@@ -577,7 +582,7 @@ func sessionStart(stdin []byte, env Env) string {
 		startServer(env, bin, addr)
 		for i := 0; code == 0 && i < 15; i++ {
 			time.Sleep(200 * time.Millisecond)
-			code, fix = register(h.base, repos[0], h.id)
+			code, fix = register(h.base, repos[0], h.id, reports)
 		}
 	}
 	if fix != "" {
@@ -585,7 +590,7 @@ func sessionStart(stdin []byte, env Env) string {
 	}
 	if code != 0 {
 		for _, r := range repos[1:] {
-			_, fix := register(h.base, r, h.id)
+			_, fix := register(h.base, r, h.id, reports)
 			if fix != "" {
 				notes = append(notes, "Trails: "+fix)
 			}
@@ -603,6 +608,9 @@ func sessionStart(stdin []byte, env Env) string {
 	}
 	if line := orient(h.root, h.id); line != "" {
 		text = append(text, line)
+	}
+	if recap := afterContextReset(h, env); recap != "" {
+		text = append(text, recap)
 	}
 	if len(text) == 0 {
 		return ""

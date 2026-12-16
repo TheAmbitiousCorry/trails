@@ -10,6 +10,7 @@ import (
 
 	"github.com/TheAmbitiousCorry/trails/internal/anchor"
 	"github.com/TheAmbitiousCorry/trails/internal/store"
+	"github.com/TheAmbitiousCorry/trails/internal/trail"
 )
 
 // Project is everything one project owns while the server runs.
@@ -79,14 +80,17 @@ func (p *Project) Title(ctx context.Context) (string, error) {
 	return t, err
 }
 
-// OpenSession finds the most recently started open session for an agent runtime's own session id, and when it started.
+// OpenSession finds the most recently started session for an agent runtime's own session id, and when it started. A session the sweep closed for idle time is opened again: its agent is calling. One the runtime's end event closed stays closed until the agent calls session_start.
 func (p *Project) OpenSession(ctx context.Context, runtimeID string) (id, startedAt string, found bool, err error) {
 	if runtimeID == "" {
 		return "", "", false, nil
 	}
-	err = p.DB().QueryRowContext(ctx, `SELECT id, started_at FROM sessions WHERE runtime_session_id = ? AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1`, runtimeID).Scan(&id, &startedAt)
+	err = p.DB().QueryRowContext(ctx, `SELECT id, started_at FROM sessions WHERE runtime_session_id = ? AND (ended_at IS NULL OR ended_by = 'timeout') ORDER BY started_at DESC, rowid DESC LIMIT 1`, runtimeID).Scan(&id, &startedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", false, nil
+	}
+	if err == nil {
+		_, err = trail.Reopen(ctx, p.DB(), id)
 	}
 	return id, startedAt, err == nil, err
 }

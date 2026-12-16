@@ -156,7 +156,36 @@ func LatestSchema() (int, error) {
 }
 
 // migrate is forward-only: a database newer than this binary is refused, never downgraded.
-func (s *Store) migrate() error {
+func (s *Store) migrate() error { return s.migrateTo(1 << 30) }
+
+// OpenAtSchema opens <home>/<id>/trail.db migrated only up to schema limit and seeded, with no map applied and no search index built: the database an older release left behind, for the tests that open it with this one. Production code never calls it.
+func OpenAtSchema(home, repo string, limit int) (*Store, error) {
+	id, err := EnsureID(repo)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(home, id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "trail.db")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_txlock=immediate")
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{DB: db, ProjectID: id, Path: path, Repo: repo}
+	if err := s.migrateTo(limit); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.seed(filepath.Base(repo)); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) migrateTo(limit int) error {
 	if _, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
 		return err
 	}
@@ -172,7 +201,7 @@ func (s *Store) migrate() error {
 		return fmt.Errorf("database is at schema %d, newer than this binary (%d)", current, ms[len(ms)-1].version)
 	}
 	for _, m := range ms {
-		if m.version <= current {
+		if m.version <= current || m.version > limit {
 			continue
 		}
 		if err := s.backupBefore(m.version, current); err != nil {
@@ -197,8 +226,8 @@ func (s *Store) migrate() error {
 	return nil
 }
 
-// backupFor lists the migrations that first write a copy of the database beside it, named trail.db.pre-<version>: an older binary refuses a newer schema, so rolling back means restoring that copy.
-var backupFor = map[int]bool{8: true}
+// backupFor lists the migrations that first write a copy of the database beside it, named trail.db.pre-<version>: an older binary refuses a newer schema, so rolling back means restoring that copy. 11 is the first migration past schema 10, the schema 0.9.1 uses; 12 covers a database that reached 11 with no copy.
+var backupFor = map[int]bool{8: true, 11: true, 12: true}
 
 // backupBefore copies a database that already holds data before migration version changes its schema. A fresh database has nothing to lose, and an existing copy is kept: it is the state before the first upgrade.
 func (s *Store) backupBefore(version, current int) error {
@@ -207,6 +236,10 @@ func (s *Store) backupBefore(version, current int) error {
 	}
 	dst := fmt.Sprintf("%s.pre-%04d", s.Path, version)
 	if _, err := os.Stat(dst); err == nil {
+		return nil
+	}
+	// Migration 11 changes nothing, so the copy made before it already holds what 12 would save.
+	if _, err := os.Stat(fmt.Sprintf("%s.pre-%04d", s.Path, 11)); version == 12 && err == nil {
 		return nil
 	}
 	// VACUUM INTO writes a consistent copy that includes what is still in the WAL.

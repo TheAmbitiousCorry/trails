@@ -44,6 +44,7 @@ func registerAPI(mux *http.ServeMux, reg *project.Registry, addr string) {
 	mux.Handle("/api/pre-read", guard(addr, hookJSONMiss(reg, preReadReply{Decision: decisionUnmapped}, preRead, preReadMiss)))
 	mux.Handle("/api/off-trail", guard(addr, hookJSON(reg, struct{}{}, offTrail)))
 	mux.Handle("/api/edited", guard(addr, hookJSON(reg, editedReply{Entries: []signpost{}}, edited)))
+	mux.Handle("/api/recap", guard(addr, hookJSON(reg, map[string]string{"recap": ""}, recapFor)))
 	mux.Handle("/api/stop-check", guard(addr, hookJSON(reg, map[string]bool{"open": false}, stopCheck)))
 }
 
@@ -138,6 +139,9 @@ func registerProject(reg *project.Registry) http.Handler {
 			return
 		}
 		reg.RememberRuntime(str(in, "runtime_session_id"), p.ID)
+		if b, _ := in["reports_compaction"].(bool); b {
+			reg.RuntimeReportsCompaction(str(in, "runtime_session_id"))
+		}
 		writeJSON(w, http.StatusOK, ref)
 	})
 }
@@ -252,11 +256,11 @@ func preRead(ctx context.Context, st *project.Project, sid string, in map[string
 	if len(anchors) > 0 {
 		reply.Decision = decisionTurnedBack
 		for _, a := range anchors {
-			var n int
-			if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'read' AND result = 'ok' AND target = ?`, sid, a.EntryID).Scan(&n); err != nil {
+			read, err := trail.ReadAtAnyDepth(ctx, st.DB(), sid, a.EntryID)
+			if err != nil {
 				return nil, err
 			}
-			if n > 0 {
+			if read {
 				reply.Decision = decisionChecked
 				break
 			}
@@ -270,11 +274,11 @@ func preRead(ctx context.Context, st *project.Project, sid string, in map[string
 		shown = string(b)
 	}
 	if reply.Decision == decisionTurnedBack {
-		var n int
-		if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'off_trail' AND result = 'turned_back' AND target = ?`, sid, rel).Scan(&n); err != nil {
+		seen, err := trail.TurnedBackSince(ctx, st.DB(), sid, rel)
+		if err != nil {
 			return nil, err
 		}
-		if n > 0 {
+		if seen {
 			return reply, nil
 		}
 	}
@@ -457,6 +461,16 @@ func deepestCover(live []anchor.Live, scope anchor.Scope, rel string) (signpost,
 	return best, bestLen >= 0
 }
 
+// recapFor tells the agent what it had read before its context was compacted or cleared, once per mark.
+func recapFor(ctx context.Context, st *project.Project, sid string, in map[string]any) (any, error) {
+	var titles func([]string) map[string]string
+	if st.StoreOf("") == view.StoreFiles {
+		titles = recapTitles(st, "")
+	}
+	text, err := trail.TakeRecap(ctx, st.DB(), sid, titles)
+	return map[string]string{"recap": text}, err
+}
+
 type gapRef struct {
 	ID    int64  `json:"id"`
 	Query string `json:"query"`
@@ -477,36 +491,22 @@ type editRef struct {
 	Path string `json:"path"`
 }
 
+// stopCheck answers the runtime's stop hook for the session's current task. A turn is held only while the task holds open gaps or edited entries that nobody settled, so a stop to ask the user something, with nothing unresolved, passes and is not counted; the hook may hold a turn at most twice, and the third call closes the task as forced: its gaps stay in the queue and the next task does not inherit them. The session is never closed here.
 func stopCheck(ctx context.Context, st *project.Project, sid string, in map[string]any) (any, error) {
+	cur, err := trail.CurrentTask(ctx, st.DB(), sid)
+	if err != nil {
+		return nil, err
+	}
 	var blocks int
 	var task string
-	err := st.DB().QueryRowContext(ctx, `UPDATE sessions SET blocks = blocks + 1 WHERE id = ? RETURNING blocks, task`, sid).Scan(&blocks, &task)
-	if err != nil {
-		return nil, err
-	}
-	if blocks >= forceAfter {
-		if _, err := st.DB().ExecContext(ctx, `UPDATE sessions SET ended_at = ?, ended_by = 'forced' WHERE id = ? AND ended_at IS NULL`, store.Now(), sid); err != nil {
-			return nil, err
-		}
-		return stopReply{SessionID: sid, Task: task, Blocks: blocks, Forced: true, Gaps: []gapRef{}, Edits: []editRef{}}, nil
-	}
-	rows, err := st.DB().QueryContext(ctx, `SELECT id, COALESCE(query, paths_json, '') FROM gaps WHERE session_id = ? AND state = 'open' ORDER BY id`, sid)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	gaps := []gapRef{}
-	for rows.Next() {
-		var g gapRef
-		if err := rows.Scan(&g.ID, &g.Query); err != nil {
-			return nil, err
-		}
-		gaps = append(gaps, g)
-	}
-	if err := rows.Err(); err != nil {
+	if err := st.DB().QueryRowContext(ctx, `SELECT blocks, task FROM tasks WHERE id = ?`, cur).Scan(&blocks, &task); err != nil {
 		return nil, err
 	}
 	scope, err := coverScope(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	found, err := trail.OpenGaps(ctx, st.DB(), sid)
 	if err != nil {
 		return nil, err
 	}
@@ -514,9 +514,28 @@ func stopCheck(ctx context.Context, st *project.Project, sid string, in map[stri
 	if err != nil {
 		return nil, err
 	}
-	edits := []editRef{}
+	gaps, edits := []gapRef{}, []editRef{}
+	for _, g := range found {
+		gaps = append(gaps, gapRef{g.ID, g.Query})
+	}
 	for _, e := range pending {
 		edits = append(edits, editRef{e.ID, e.Path})
+	}
+	// Only open gaps or edited entries hold a turn: an agent that stops to ask its user something mid-task, with nothing unresolved, is let through and the stop is not counted.
+	if len(gaps) == 0 && len(edits) == 0 {
+		return stopReply{SessionID: sid, Task: task, Blocks: blocks, Gaps: gaps, Edits: edits}, nil
+	}
+	if blocks >= forceAfter {
+		return stopReply{SessionID: sid, Task: task, Blocks: blocks, Forced: true, Gaps: []gapRef{}, Edits: []editRef{}}, nil
+	}
+	if err := st.DB().QueryRowContext(ctx, `UPDATE tasks SET blocks = blocks + 1 WHERE id = ? RETURNING blocks`, cur).Scan(&blocks); err != nil {
+		return nil, err
+	}
+	if blocks >= forceAfter {
+		if _, err := trail.CloseTask(ctx, st.DB(), sid, "forced"); err != nil {
+			return nil, err
+		}
+		return stopReply{SessionID: sid, Task: task, Blocks: blocks, Forced: true, Gaps: []gapRef{}, Edits: []editRef{}}, nil
 	}
 	return stopReply{Open: true, SessionID: sid, Task: task, Blocks: blocks, Gaps: gaps, Edits: edits}, nil
 }

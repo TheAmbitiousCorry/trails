@@ -61,6 +61,8 @@ func TestAHookEventIsRecordedOnTheSessionWithItsOwnTimeAndOnce(t *testing.T) {
 	if len(rows) != 1 || rows[0] != "read|base-rule|full|ok|2026-12-01T10:00:00Z" {
 		t.Errorf("rows %q", rows)
 	}
+	// The runtime reports compactions, so no read lifetime hides a read from 2026-12-01.
+	p.DB().Exec(`UPDATE sessions SET reports_compaction = 1 WHERE id = 's1'`)
 	if full, _ := trail.FullReadIDs(ctx, p.DB(), "s1"); !full["base-rule"] {
 		t.Error("a read reported by the CLI does not count as a full read for the session")
 	}
@@ -203,5 +205,36 @@ func TestASenderThatOpenedBeforeTheDrainIsNotLost(t *testing.T) {
 	reg.DrainPending(ctx, p)
 	if rows := eventRows(t, p); len(rows) != 1 || !strings.HasPrefix(rows[0], "read|late-writer|full") {
 		t.Errorf("the late line is gone: %q", rows)
+	}
+}
+
+// A compaction reported while the server was down waits in the pending file with the time the hook sent, and counts once when the server drains it, however often it is drained.
+func TestACompactionReportedWhileTheServerWasDownCountsOnceItIsBack(t *testing.T) {
+	reg, p, home, _ := hookProject(t)
+	ctx := context.Background()
+	p.DB().Exec(`UPDATE sessions SET reports_compaction = 1 WHERE id = 's1'`)
+	sent := time.Now().Add(-10 * time.Minute)
+	before := hookevent.New("hk", "", "rt-1", hookevent.Read, "r-before")
+	before.Depth, before.At = "full", sent.Add(-time.Minute).UTC().Format(time.RFC3339Nano)
+	after := hookevent.New("hk", "", "rt-1", hookevent.Read, "r-after")
+	after.Depth, after.At = "full", sent.Add(time.Minute).UTC().Format(time.RFC3339Nano)
+	m := hookevent.New("hk", "", "rt-1", hookevent.Compact, "compact")
+	m.At = sent.UTC().Format(time.RFC3339Nano)
+	for _, e := range []hookevent.Event{before, m, after} {
+		if err := hookevent.AppendPending(home, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg.DrainPending(ctx, p)
+	hookevent.AppendPending(home, m)
+	reg.DrainPending(ctx, p)
+	var marks int
+	p.DB().QueryRow(`SELECT COUNT(*) FROM marks WHERE session_id = 's1'`).Scan(&marks)
+	if marks != 1 {
+		t.Errorf("%d marks, want 1", marks)
+	}
+	full, _ := trail.FullReadIDs(ctx, p.DB(), "s1")
+	if full["r-before"] || !full["r-after"] {
+		t.Errorf("reads that count = %v, want only the one after the mark's own time", full)
 	}
 }

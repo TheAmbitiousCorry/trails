@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "TRAILS_CONTEXT_FORMAT=hook-json TRAILS_SESSION_ENV=GEMINI_SESSION_ID \"$GEMINI_PROJECT_DIR/.trail/hooks/trails-session-start.sh\""
+            "command": "TRAILS_REPORTS_COMPACTION=1 TRAILS_CONTEXT_FORMAT=hook-json TRAILS_SESSION_ENV=GEMINI_SESSION_ID \"$GEMINI_PROJECT_DIR/.trail/hooks/trails-session-start.sh\""
           }
         ]
       }
@@ -27,6 +27,26 @@
           {
             "type": "command",
             "command": "TRAILS_BLOCK_FORMAT=deny TRAILS_SESSION_ENV=GEMINI_SESSION_ID \"$GEMINI_PROJECT_DIR/.trail/hooks/trails-stop.sh\""
+          }
+        ]
+      }
+    ],
+    "PreCompress": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "TRAILS_SESSION_ENV=GEMINI_SESSION_ID \"$GEMINI_PROJECT_DIR/.trail/hooks/trails-compact.sh\""
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "TRAILS_SESSION_ENV=GEMINI_SESSION_ID \"$GEMINI_PROJECT_DIR/.trail/hooks/trails-session-end.sh\""
           }
         ]
       }

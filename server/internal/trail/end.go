@@ -19,14 +19,19 @@ type OpenGapRow struct {
 	Query string
 }
 
-// EndCounts is what a closed session did.
+// EndCounts is what the task that was closed did, and its number in the session.
 type EndCounts struct {
+	Task                    int
 	Reads, Writes, Confirms int
 }
 
-// OpenGaps lists the session's unresolved gaps, oldest first.
+// OpenGaps lists the unresolved gaps of the session's current task, oldest first, with those of earlier tasks that never passed their check (see CheckFloor).
 func OpenGaps(ctx context.Context, db *sql.DB, sessionID string) ([]OpenGapRow, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id, COALESCE(query, paths_json, '') FROM gaps WHERE session_id = ? AND state = 'open' ORDER BY id`, sessionID)
+	floor, err := CheckFloor(ctx, db, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id, COALESCE(query, paths_json, '') FROM gaps WHERE session_id = ? AND state = 'open' AND COALESCE(task_id, 0) > ? ORDER BY id`, sessionID, floor)
 	if err != nil {
 		return nil, err
 	}
@@ -90,14 +95,18 @@ type EditedEntry struct {
 	ID, Path string
 }
 
-// UnconfirmedEdits lists the session's edited and unresolved entries the Viewer in ctx is shown, in entry id order. An entry is unresolved when the latest ok edit event on a path it anchors is newer than the latest ok write, scores or confirm event that targets it.
+// UnconfirmedEdits lists the edited and unresolved entries of the session's current task, and of earlier tasks that never passed their check, that the Viewer in ctx is shown, in entry id order. An entry is unresolved when the latest ok edit event on a path it anchors is newer than the latest ok write, scores or confirm event that targets it.
 func UnconfirmedEdits(ctx context.Context, db *sql.DB, scope anchor.Scope, sessionID string) ([]EditedEntry, error) {
+	floor, err := CheckFloor(ctx, db, sessionID)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := db.QueryContext(ctx, `SELECT e.id, a.type, a.path_or_url, ed.id, ed.target,
 			COALESCE((SELECT MAX(r.id) FROM events r WHERE r.session_id = ed.session_id AND r.target = e.id AND r.result = 'ok' AND r.tool IN ('write', 'write_scores', 'confirm')), 0)
 		FROM events ed, anchors a JOIN entries e ON e.id = a.entry_id
-		WHERE ed.session_id = ? AND ed.tool = 'edit' AND ed.result = 'ok'
+		WHERE ed.session_id = ? AND ed.tool = 'edit' AND ed.result = 'ok' AND COALESCE(ed.task_id, 0) > ?
 			AND a.type IN ('file', 'range', 'dir') AND e.tier != 'dormant' AND e.superseded_by IS NULL
-		ORDER BY e.id, ed.id`, sessionID)
+		ORDER BY e.id, ed.id`, sessionID, floor)
 	if err != nil {
 		return nil, err
 	}
@@ -145,8 +154,8 @@ func UnconfirmedEdits(ctx context.Context, db *sql.DB, scope anchor.Scope, sessi
 	return out, nil
 }
 
-// EndSession closes the session for the agent, or refuses with its open gaps listed. A session already closed is reported, not changed.
-func EndSession(ctx context.Context, db *sql.DB, scope anchor.Scope, sessionID string) (EndCounts, error) {
+// EndTask closes the session's current task for the agent, or refuses with its open gaps and edited entries listed. It never closes the session. A task already closed is reported, not changed.
+func EndTask(ctx context.Context, db *sql.DB, scope anchor.Scope, sessionID string) (EndCounts, error) {
 	gaps, err := OpenGaps(ctx, db, sessionID)
 	if err != nil {
 		return EndCounts{}, err
@@ -176,17 +185,21 @@ func EndSession(ctx context.Context, db *sql.DB, scope anchor.Scope, sessionID s
 		}
 		return EndCounts{}, &Refusal{Rule: "unconfirmed_edits", Fix: "re-read each entry, then write it with the change or confirm it unchanged, and call session_end again. " + strings.Join(parts, "; ")}
 	}
-	return CloseSession(ctx, db, sessionID)
+	return CloseTask(ctx, db, sessionID, "agent")
 }
 
-// CloseSession ends the session without the gap and edit checks, and returns its counts. EndSession calls it once the checks pass; a session in a checkout that cannot write calls it directly, since only a write could settle what the checks ask for.
-func CloseSession(ctx context.Context, db *sql.DB, sessionID string) (EndCounts, error) {
-	if _, err := db.ExecContext(ctx, `UPDATE sessions SET ended_at = ?, ended_by = 'agent' WHERE id = ? AND ended_at IS NULL`, store.Now(), sessionID); err != nil {
+// CloseTask ends the session's current task without the gap and edit checks, and returns its counts. EndTask calls it once the checks pass; a session in a checkout that cannot write calls it directly, since only a write could settle what the checks ask for, and the stop hook calls it with by "forced". The task is settled either way: the next one does not inherit what is open. The session stays open.
+func CloseTask(ctx context.Context, db *sql.DB, sessionID, by string) (EndCounts, error) {
+	cur, err := CurrentTask(ctx, db, sessionID)
+	if err != nil {
+		return EndCounts{}, err
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE tasks SET ended_at = COALESCE(ended_at, ?), ended_by = COALESCE(ended_by, ?), settled = 1 WHERE id = ?`, store.Now(), by, cur); err != nil {
 		return EndCounts{}, err
 	}
 	var c EndCounts
-	err := db.QueryRowContext(ctx, `SELECT
+	err = db.QueryRowContext(ctx, `SELECT COALESCE((SELECT seq FROM tasks WHERE id = ?), 0),
 		COALESCE(SUM(tool = 'read'), 0), COALESCE(SUM(tool = 'write'), 0), COALESCE(SUM(tool = 'confirm'), 0)
-		FROM events WHERE session_id = ? AND result = 'ok'`, sessionID).Scan(&c.Reads, &c.Writes, &c.Confirms)
+		FROM events WHERE session_id = ? AND task_id = ? AND result = 'ok'`, cur, sessionID, cur).Scan(&c.Task, &c.Reads, &c.Writes, &c.Confirms)
 	return c, err
 }

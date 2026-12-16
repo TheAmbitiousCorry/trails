@@ -65,7 +65,15 @@ func (r *Registry) ApplyHookEvent(ctx context.Context, e hookevent.Event) (hooke
 }
 
 func (p *Project) applyHookEvent(ctx context.Context, e hookevent.Event) (hookevent.Result, error) {
-	sid, _, found, err := p.OpenSession(ctx, e.RuntimeSessionID)
+	var sid string
+	var found bool
+	var err error
+	if e.Event == hookevent.SessionEnd {
+		// An end is told to a session whatever its state; it never opens one.
+		sid, found, err = trail.SessionOfRuntime(ctx, p.DB(), e.RuntimeSessionID)
+	} else {
+		sid, _, found, err = p.OpenSession(ctx, e.RuntimeSessionID)
+	}
 	if err != nil {
 		return hookevent.Result{}, err
 	}
@@ -78,9 +86,11 @@ func (p *Project) applyHookEvent(ctx context.Context, e hookevent.Event) (hookev
 		return hookevent.Result{Recorded: true, SessionID: sid}, nil
 	}
 	// The ids in memory do not outlive the server; the rows do, so a line a killed server had applied and not yet removed counts once when it is replayed.
-	done, err := trail.HookEventRecorded(ctx, p.DB(), sid, e)
-	if err != nil {
-		return hookevent.Result{}, err
+	done := false
+	if e.Event != hookevent.Compact && e.Event != hookevent.SessionEnd {
+		if done, err = trail.HookEventRecorded(ctx, p.DB(), sid, e); err != nil {
+			return hookevent.Result{}, err
+		}
 	}
 	if !done {
 		if err := trail.RecordHookEvent(ctx, p.DB(), sid, e); err != nil {

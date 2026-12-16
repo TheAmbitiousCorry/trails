@@ -14,7 +14,7 @@ import (
 )
 
 // RefusalRules names every rule this package refuses with; the mcp golden file pins them and a test keeps the list equal to the source.
-var RefusalRules = []string{"task_empty", "unknown_session", "unknown_entry", "unread", "self", "stale", "unknown_gap", "gap_closed", "fill_target", "reason", "dismiss_cap", "gap_mismatch", "gap_close_cap", "action", "gaps_open", "unconfirmed_edits", "closed_session", "project_unknown"}
+var RefusalRules = []string{"task_empty", "unknown_session", "unknown_entry", "unread", "self", "stale", "unknown_gap", "gap_closed", "fill_target", "reason", "dismiss_cap", "gap_mismatch", "gap_close_cap", "action", "gaps_open", "unconfirmed_edits", "project_unknown"}
 
 // Refusal is a handler error that the trail logs as refused:<Rule> and the agent sees with its fix.
 type Refusal struct {
@@ -35,6 +35,10 @@ type Call struct {
 	Project string
 	// Runtime is the runtime's own session id a minting call carries; empty otherwise.
 	Runtime string
+	// Session is the session a minting call asks to record its task in; empty when it names none. It outranks Runtime.
+	Session string
+	// ReportsCompaction is set on a minting call whose runtime's hook said it reports compactions.
+	ReportsCompaction bool
 	// Hint is the X-Trails-Project header of the request, set by Record on a minting call; Project outranks it.
 	Hint string
 	// Checkout is the checkout path a minting call names in its input; it outranks CheckoutHint.
@@ -118,7 +122,11 @@ func Record[P any, In Input, Out any](r Resolver[P], tool string, h func(context
 			return nil, zero, err
 		}
 		if c.Mint {
-			c.SessionID = "s-" + store.RandomSlug(12)
+			// One session_start at a time per project: two that name one runtime id at once find one session between them.
+			defer LockStarts(db)()
+			if c.SessionID, err = startSessionID(ctx, db, c); err != nil {
+				return nil, zero, err
+			}
 		}
 		res, err := db.ExecContext(ctx,
 			`INSERT INTO events (session_id, at, tool, target, depth, result) VALUES (?, ?, ?, ?, ?, 'pending')`,
@@ -142,12 +150,9 @@ func Record[P any, In Input, Out any](r Resolver[P], tool string, h func(context
 		}()
 
 		if !c.Mint {
-			var ended sql.NullString
-			err := db.QueryRowContext(ctx, `SELECT ended_at FROM sessions WHERE id = ?`, c.SessionID).Scan(&ended)
-			if err == nil && ended.Valid {
-				ref := &Refusal{Rule: "closed_session", Fix: "this session has ended; start a new one with session_start"}
-				result = "refused:" + ref.Rule
-				return nil, zero, ref
+			// A session closed by idle time or by the runtime's end event is open again once its agent calls.
+			if _, err := Reopen(ctx, db, c.SessionID); err != nil {
+				return nil, zero, err
 			}
 		}
 
@@ -172,16 +177,22 @@ func Record[P any, In Input, Out any](r Resolver[P], tool string, h func(context
 	}
 }
 
-// StartSession creates the session row for an id the recorder already issued.
-// runtimeID is the agent runtime's own session id, which hook endpoints use to find the session; it may be empty.
-func StartSession(ctx context.Context, db *sql.DB, id, actor, task, taskType, runtimeID string) error {
-	task = strings.TrimSpace(task)
-	if task == "" {
-		return &Refusal{Rule: "task_empty", Fix: "pass a one-line task describing what you are about to do"}
+// startSessionID is the session a minting call records its task in: the one it names, else the newest of its runtime id, else a new one.
+func startSessionID(ctx context.Context, db *sql.DB, c Call) (string, error) {
+	if c.Session != "" {
+		ok, err := SessionExists(ctx, db, c.Session)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", &Refusal{Rule: "unknown_session", Fix: "the session_id you passed is not one this project issued; omit it to start a new session"}
+		}
+		return c.Session, nil
 	}
-	_, err := db.ExecContext(ctx, `INSERT INTO sessions (id, actor, task, task_type, runtime_session_id, started_at) VALUES (?, ?, ?, ?, NULLIF(?,''), ?)`,
-		id, actor, task, taskType, strings.TrimSpace(runtimeID), store.Now())
-	return err
+	if id, found, err := SessionOfRuntime(ctx, db, strings.TrimSpace(c.Runtime)); err != nil || found {
+		return id, err
+	}
+	return "s-" + store.RandomSlug(12), nil
 }
 
 // LogRead records an entry served inside another call's response as a read event of its own.
@@ -191,17 +202,53 @@ func LogRead(ctx context.Context, db *sql.DB, sessionID, entryID, depth string) 
 	return err
 }
 
-// ReadAtFull reports whether the session has already been served the entry at full by a completed read.
+// ReadAtFull reports whether the session has been served the entry at full by a completed read that still counts (see ReadFloor).
 func ReadAtFull(ctx context.Context, db *sql.DB, sessionID, entryID string) (bool, error) {
+	floor, err := ReadFloor(ctx, db, sessionID)
+	if err != nil {
+		return false, err
+	}
+	cond, args := readsAfter(floor)
 	var n int
-	err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'read' AND depth = 'full' AND target = ? AND result = 'ok'`,
-		sessionID, entryID).Scan(&n)
+	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'read' AND depth = 'full' AND target = ? AND result = 'ok'`+cond,
+		append([]any{sessionID, entryID}, args...)...).Scan(&n)
 	return n > 0, err
 }
 
-// FullReadIDs returns the entries the session has been served at full by completed reads, in one query.
+// ReadAtAnyDepth is ReadAtFull for a read of either depth, as the read gate counts it.
+func ReadAtAnyDepth(ctx context.Context, db *sql.DB, sessionID, entryID string) (bool, error) {
+	floor, err := ReadFloor(ctx, db, sessionID)
+	if err != nil {
+		return false, err
+	}
+	cond, args := readsAfter(floor)
+	var n int
+	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'read' AND target = ? AND result = 'ok'`+cond,
+		append([]any{sessionID, entryID}, args...)...).Scan(&n)
+	return n > 0, err
+}
+
+// TurnedBackSince reports whether the session was already turned back from the path since its reads last stopped counting.
+func TurnedBackSince(ctx context.Context, db *sql.DB, sessionID, path string) (bool, error) {
+	floor, err := ReadFloor(ctx, db, sessionID)
+	if err != nil {
+		return false, err
+	}
+	cond, args := readsAfter(floor)
+	var n int
+	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE session_id = ? AND tool = 'off_trail' AND result = 'turned_back' AND target = ?`+cond,
+		append([]any{sessionID, path}, args...)...).Scan(&n)
+	return n > 0, err
+}
+
+// FullReadIDs returns the entries the session has been served at full by completed reads that still count, in one query.
 func FullReadIDs(ctx context.Context, db *sql.DB, sessionID string) (map[string]bool, error) {
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT target FROM events WHERE session_id = ? AND tool = 'read' AND depth = 'full' AND result = 'ok'`, sessionID)
+	floor, err := ReadFloor(ctx, db, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	cond, args := readsAfter(floor)
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT target FROM events WHERE session_id = ? AND tool = 'read' AND depth = 'full' AND result = 'ok'`+cond, append([]any{sessionID}, args...)...)
 	if err != nil {
 		return nil, err
 	}
