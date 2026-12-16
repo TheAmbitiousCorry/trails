@@ -102,6 +102,8 @@ func TestPlanRoadmapDecisionProblemsHavePathAndLine(t *testing.T) {
 		{"computed key", ".trail/plans/a.md", plan("status: live\nreplaced_by: [plan:b]\n"), []string{"computed_key 6"}},
 		{"step with no check", ".trail/plans/a.md", plan("status: live\n") + "- [ ] one\n- [x] two\n  check: go test\n", []string{"step_no_check 8"}},
 		{"step with an empty check", ".trail/plans/a.md", plan("status: live\n") + "- [ ] one\n  check:\n", []string{"step_no_check 8"}},
+		{"two steps with one slug", ".trail/plans/a.md", plan("status: live\n") + "- [ ] Add the void route\n  check: a\n- [ ] add the VOID route!\n  check: b\n", []string{"dup_step 10"}},
+		{"a step with no letters or digits", ".trail/plans/a.md", plan("status: live\n") + "- [ ] ???\n  check: a\n", []string{"bad_step 8"}},
 		{"replaces a roadmap item", ".trail/plans/a.md", plan("status: live\nreplaces: [roadmap:x]\n"), []string{"bad_ref 6"}},
 		{"roadmap link is a list", ".trail/plans/a.md", plan("status: live\nroadmap: [roadmap:x]\n"), []string{"bad_value 6"}},
 		{"ref with no kind word", ".trail/plans/a.md", plan("status: live\nchanges: [\"code:/etc/passwd\"]\n"), []string{"bad_ref 6"}},
@@ -163,5 +165,12 @@ func TestParseRef(t *testing.T) {
 		if _, why := ParseRef(bad); why == "" {
 			t.Errorf("%q parsed", bad)
 		}
+	}
+}
+
+func TestStepIDIsTheSlugOfItsText(t *testing.T) {
+	d, _ := Parse(".trail/plans/a.md", []byte("---\nkind: plan\ntitle: T\nread_when: r\nstatus: live\n---\n## Steps\n- [ ] Add the void route (POST /void)\n  check: x\n"))
+	if len(d.Steps) != 1 || d.Steps[0].ID() != "add-the-void-route-post-void" {
+		t.Fatalf("%+v", d.Steps)
 	}
 }

@@ -10,7 +10,7 @@ import (
 )
 
 // RefusalRules names the rules this package refuses with beyond today's write rules (entries.RefusalRules), which it applies to files under the same names.
-var RefusalRules = []string{"secret", "unsafe_path", "not_confirmed", "private", "newer_format"}
+var RefusalRules = []string{"secret", "unsafe_path", "not_confirmed", "private", "newer_format", "unknown_step"}
 
 // Env is where a change goes: the session's own checkout, which the caller has checked it may use, and this machine's folder for private notes.
 type Env struct {

@@ -27,6 +27,9 @@ type Step struct {
 	Check string
 }
 
+// ID names the step to plan_step: the slug of its text, so inserting a step moves no other step's id and rewording one makes it a new step.
+func (s Step) ID() string { return Slug(s.Text) }
+
 // refRule says what a front matter key holds when it is a link: a list or one value, and the kinds it may point at (nil: any).
 type refRule struct {
 	list  bool
@@ -194,6 +197,7 @@ var stepRe = regexp.MustCompile(`^- \[( |x|X)\] +(\S.*)$`)
 func (p *parser) steps(lines []string, first int) {
 	var open byte
 	openLen := 0
+	seen := map[string]int{}
 	for i := 0; i < len(lines); i++ {
 		l := strings.TrimRight(lines[i], " \t\r")
 		if ch, n, rest, ok := fence(l); ok {
@@ -224,6 +228,13 @@ func (p *parser) steps(lines []string, first int) {
 		}
 		if st.Check == "" {
 			p.add(st.Line, "step_no_check", Error, "step %q has no `check:` line: add an indented line saying how to tell it is done", clipText(st.Text, 60))
+		}
+		if id := st.ID(); id == "" {
+			p.add(st.Line, "bad_step", Error, "step %q has no letter or digit, so it cannot be named: reword it", clipText(st.Text, 60))
+		} else if prev, dup := seen[id]; dup {
+			p.add(st.Line, "dup_step", Warning, "step %q has the id %q of the step on line %d: plan_step cannot tell them apart, reword one", clipText(st.Text, 60), id, prev)
+		} else {
+			seen[id] = st.Line
 		}
 		p.d.Steps = append(p.d.Steps, st)
 	}
