@@ -1,0 +1,123 @@
+package mcp_test
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+// filesFixture is a checkout on files with two signs, a tag, a stale entry, a dormant one, a broken file and a docs section.
+func filesFixture(t *testing.T, repo string) {
+	t.Helper()
+	writeRel(t, repo, ".trail/id", "ff\n")
+	writeRel(t, repo, ".trail/settings.yml", "format: 1\nstore: files\ndocs: [docs]\n")
+	writeRel(t, repo, ".trail/map.md", "# Signs\n\n- Billing\n  - Rounding\n- Shipping\n\n# Tags\n\n- backend: server code\n")
+	writeRel(t, repo, "src/a.go", "package a\n")
+	writeRel(t, repo, ".trail/entries/round.md", entryMD("rounding", "Invoice rounding", "Invoices round half up at the line.\n\nSecond paragraph.", "tags: [backend]\nanchors:\n  - file: src/a.go\n    hash: "+sha("package a\n")+"\n"))
+	writeRel(t, repo, ".trail/entries/old.md", entryMD("billing", "Legacy tax table", "The legacy tax table lists zebra rates.", "anchors:\n  - file: src/a.go\n    hash: "+sha("package a // old\n")+"\n"))
+	writeRel(t, repo, ".trail/entries/gone.md", entryMD("billing", "Gone page", "A dormant walrus page.", "dormant: true\n"))
+	writeRel(t, repo, ".trail/entries/ship.md", entryMD("shipping", "Carrier labels", "Labels print on the carrier's own stock.", ""))
+	writeRel(t, repo, ".trail/entries/broken.md", "---\nkind: summary\ntitle: [unclosed\n---\nx\n")
+	writeRel(t, repo, "docs/billing.md", "# Billing\n\n## Voiding\n\nA voided invoice keeps its number forever.\n")
+}
+
+func TestOrientSearchAndLookFromFiles(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	filesFixture(t, repo)
+	_, addr := serveHome(t, home, repo)
+	a := newAgentAt(t, addr, repo)
+
+	start := a.ok("session_start", map[string]any{"task": "orient from files"})
+	if !strings.HasPrefix(storeOf(t, start), "files") {
+		t.Errorf("session_start store %q", storeOf(t, start))
+	}
+	o := start["orient"].(map[string]any)
+	if o["entry_count"].(float64) != 3 || o["stale_count"].(float64) != 1 {
+		t.Errorf("counts: entries %v stale %v, want 3 and 1 (dormant and broken left out)", o["entry_count"], o["stale_count"])
+	}
+	if tags, _ := json.Marshal(o["tags"]); !strings.Contains(string(tags), `"backend"`) {
+		t.Errorf("tags %s", tags)
+	}
+	if n, _ := o["notice"].(string); !strings.Contains(n, "problems in .trail/ files") || !strings.Contains(n, "broken.md") {
+		t.Errorf("notice does not name the broken file: %q", n)
+	}
+
+	hits := a.ok("search", map[string]any{"query": "round half up"})
+	b, _ := json.Marshal(hits["hits"])
+	if !strings.Contains(string(b), `"id":"round"`) || !strings.Contains(string(b), `"sign_path":["`) || !strings.HasPrefix(storeOf(t, hits), "files") {
+		t.Errorf("search hits %s store %q", b, storeOf(t, hits))
+	}
+	if strings.Contains(string(b), "dormant") || strings.Contains(string(b), "walrus") {
+		t.Errorf("a dormant entry was found: %s", b)
+	}
+	doc := a.ok("search", map[string]any{"query": "voided invoice number"})
+	if b, _ := json.Marshal(doc["hits"]); !strings.Contains(string(b), "docs/billing.md#voiding") {
+		t.Errorf("docs section not found: %s", b)
+	}
+	miss := a.ok("search", map[string]any{"query": "quantum helicopter manifest"})
+	if miss["miss"] != true {
+		t.Errorf("no miss: %v", miss)
+	}
+
+	root := a.ok("look", map[string]any{})
+	if !strings.HasPrefix(storeOf(t, root), "files") {
+		t.Errorf("look store %q", storeOf(t, root))
+	}
+	rb, _ := json.Marshal(root["edges"])
+	for _, want := range []string{`"id":"billing"`, `"id":"shipping"`} {
+		if !strings.Contains(string(rb), want) {
+			t.Errorf("root edges %s lack %s", rb, want)
+		}
+	}
+	if !strings.Contains(string(rb), `"stale_count":1`) {
+		t.Errorf("root edges do not count the stale entry: %s", rb)
+	}
+	bill := a.ok("look", map[string]any{"sign_id": "billing"})
+	bb, _ := json.Marshal(bill["edges"])
+	if !strings.Contains(string(bb), `"id":"rounding"`) || !strings.Contains(string(bb), `"id":"old"`) || strings.Contains(string(bb), `"gone"`) {
+		t.Errorf("billing edges %s", bb)
+	}
+	if tier := lookTier(bill, "old"); tier != "stale" {
+		t.Errorf("old tier %q", tier)
+	}
+	tagged := a.ok("look", map[string]any{"tag": "backend"})
+	if tb, _ := json.Marshal(tagged["edges"]); !strings.Contains(string(tb), `"id":"round"`) {
+		t.Errorf("tag look %s", tb)
+	}
+	a.refused("look", map[string]any{"sign_id": "nowhere"}, "unknown_sign")
+}
+
+func lookTier(v map[string]any, id string) string {
+	edges, _ := v["edges"].([]any)
+	for _, e := range edges {
+		m := e.(map[string]any)
+		if m["id"] == id {
+			s, _ := m["tier"].(string)
+			return s
+		}
+	}
+	return ""
+}
+
+// Two worktrees on one server answer search and look from their own files.
+func TestSearchAndLookFollowTheCheckout(t *testing.T) {
+	main, linked := gitWorktrees(t)
+	home := t.TempDir()
+	_, addr := serveHome(t, home, main)
+	for _, c := range []struct{ repo, body string }{{main, "Zebra rule in main."}, {linked, "Okapi rule in linked."}} {
+		setStoreFiles(t, c.repo)
+		writeRel(t, c.repo, ".trail/map.md", "# Signs\n\n- Billing\n")
+		writeRel(t, c.repo, ".trail/entries/rule.md", entryMD("billing", "The rule", c.body, ""))
+	}
+	a, b := newAgentAt(t, addr, main), newAgentAt(t, addr, linked)
+	if got, _ := json.Marshal(a.ok("search", map[string]any{"query": "zebra rule"})["hits"]); !strings.Contains(string(got), `"id":"rule"`) {
+		t.Errorf("main did not find its own text: %s", got)
+	}
+	if got := b.ok("search", map[string]any{"query": "zebra rule"}); got["miss"] != true {
+		t.Errorf("linked found main's text: %v", got["hits"])
+	}
+	lb := b.ok("look", map[string]any{"sign_id": "billing"})
+	if eb, _ := json.Marshal(lb["edges"]); !strings.Contains(string(eb), "Okapi") && !strings.Contains(string(eb), "okapi") {
+		t.Errorf("linked look shows %s", eb)
+	}
+}

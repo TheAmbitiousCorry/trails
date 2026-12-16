@@ -365,11 +365,17 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 		if err := trail.StartSession(ctx, p.DB(), id, "agent", in.Task, in.TaskType, in.RuntimeSessionID); err != nil {
 			return nil, sessionStartOut{}, err
 		}
-		o, err := orientView(ctx, p.DB())
+		var o orient
+		var err error
+		if onFiles(ctx) {
+			o, err = orientFiles(ctx, p)
+		} else {
+			o, err = orientView(ctx, p.DB())
+		}
 		if err != nil {
 			return nil, sessionStartOut{}, err
 		}
-		return nil, sessionStartOut{SessionID: id, Contract: Contract, Orient: o, Store: storeNote(ctx, p, false)}, nil
+		return nil, sessionStartOut{SessionID: id, Contract: Contract, Orient: o, Store: storeNote(ctx, p, onFiles(ctx))}, nil
 	}))
 
 	sdk.AddTool(srv, &sdk.Tool{
@@ -379,7 +385,7 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 			"depth summary returns the first paragraph, full returns the whole body. `path` lists the signs from the root to the entry's home. " +
 			"At depth full, prerequisites already served in this session are listed under `already_read`, not repeated; if one is no longer in your context, read it directly. A summary read is refused (prerequisites_unread) until every prerequisite is read at depth full; the refusal names them, earliest first. confirm requires a read at depth full in this session. A staged entry (held on its branch until the work lands) reads from any checkout and carries staged, the branch. Where the map has moved to .trail/ files, store says where the answer came from.",
 	}, trail.Record(reg, "read", func(ctx context.Context, _ *sdk.CallToolRequest, in readIn, p *project.Project) (*sdk.CallToolResult, readOut, error) {
-		if view.From(ctx).Store == view.StoreFiles {
+		if onFiles(ctx) {
 			return readFiles(ctx, p, in)
 		}
 		return readEntry(ctx, p, in)
@@ -448,6 +454,10 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 			limit = defaultSearchLimit
 		}
 		limit = min(limit, maxSearchLimit)
+		if onFiles(ctx) {
+			out, err := searchFiles(ctx, p, in, limit)
+			return nil, out, err
+		}
 		hits, miss, err := search.Query(ctx, p.DB(), in.Query, in.TaskType, limit)
 		if err != nil {
 			return nil, searchOut{}, err
@@ -491,6 +501,10 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 			"depth 1 to 3 nests child signs; task_type folds edges outside that task. " + untrustedNote,
 	}, trail.Record(reg, "look", func(ctx context.Context, _ *sdk.CallToolRequest, in lookIn, p *project.Project) (*sdk.CallToolResult, any, error) {
 		// any, not signs.View: the SDK cannot derive an output schema for a recursive type.
+		if onFiles(ctx) {
+			v, err := lookFiles(ctx, p, in)
+			return nil, v, err
+		}
 		v, err := signs.Look(ctx, p.DB(), signs.LookRequest{SignID: in.SignID, EntryID: in.EntryID, Tag: in.Tag, Kind: in.Kind,
 			Within: in.Within, Depth: in.Depth, TaskType: in.TaskType})
 		if err != nil {

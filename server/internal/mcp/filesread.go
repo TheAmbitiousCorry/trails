@@ -17,7 +17,6 @@ import (
 	"github.com/TheAmbitiousCorry/trails/internal/project"
 	"github.com/TheAmbitiousCorry/trails/internal/signs"
 	"github.com/TheAmbitiousCorry/trails/internal/trail"
-	"github.com/TheAmbitiousCorry/trails/internal/view"
 )
 
 // filesReader serves one call from a checkout's index; it holds what every document of the answer needs.
@@ -25,15 +24,13 @@ type filesReader struct {
 	ix      *index.Index
 	checker anchor.Checker
 	root    string // the root sign's title
+	tiers   map[*doc.Doc]string
 }
 
 // readFiles is read for a checkout whose map is its own .trail/ files: the same answer and the same rules as readEntry (prerequisites, the summary gate, read events in the database), taken from the checkout's index instead of the database's tables. Besides an entry id it takes plan:, roadmap: and decision: refs and a docs file or section.
 func readFiles(ctx context.Context, p *project.Project, in readIn) (*sdk.CallToolResult, readOut, error) {
 	var out readOut
-	checkout := view.From(ctx).Checkout
-	err := p.Index(checkout, func(ix *index.Index) error {
-		base := p.Checker()
-		fr := filesReader{ix: ix, checker: anchor.Checker{Repo: ix.Root, Fetcher: base.Fetcher, Paths: base.Paths}, root: filepath.Base(p.Repo())}
+	err := withFiles(ctx, p, func(fr *filesReader) error {
 		var err error
 		out, err = fr.read(ctx, p, in)
 		return err
@@ -46,7 +43,7 @@ func readFiles(ctx context.Context, p *project.Project, in readIn) (*sdk.CallToo
 	return nil, out, nil
 }
 
-func (fr filesReader) read(ctx context.Context, p *project.Project, in readIn) (readOut, error) {
+func (fr *filesReader) read(ctx context.Context, p *project.Project, in readIn) (readOut, error) {
 	var out readOut
 	depth := normDepth(in.Depth)
 	d, sec, err := fr.ix.Resolve(in.EntryID)
@@ -103,7 +100,7 @@ func (fr filesReader) read(ctx context.Context, p *project.Project, in readIn) (
 }
 
 // missing is the fix for a ref that names nothing readable: the index's own message, and the problem of a file of that name that does not parse.
-func (fr filesReader) missing(ref string, err error) string {
+func (fr *filesReader) missing(ref string, err error) string {
 	fix := "entry ids come from the orient view, a sign or search; check the id"
 	if err != nil {
 		fix = err.Error()
@@ -121,7 +118,7 @@ func (fr filesReader) missing(ref string, err error) string {
 }
 
 // chain is d's prerequisites from its requires links, transitively, depth first with the earliest first, as entries.Chain gives them from the database. A link to an entry the checkout lacks is skipped; trails check reports it.
-func (fr filesReader) chain(d *doc.Doc) []*doc.Doc {
+func (fr *filesReader) chain(d *doc.Doc) []*doc.Doc {
 	visited := map[string]bool{d.ID: true}
 	var out []*doc.Doc
 	var visit func(cur *doc.Doc)
@@ -146,7 +143,7 @@ func (fr filesReader) chain(d *doc.Doc) []*doc.Doc {
 }
 
 // check is each anchor of d as read returns it, with whether it holds in this checkout now, and the ones that do not. An anchor with no hash (written by hand) or of a kind from a newer format is shown and not checked, and so is a url anchor: it needs the network, and this runs while the checkout's index is locked, so one slow page would stall every call in that checkout.
-func (fr filesReader) check(ctx context.Context, d *doc.Doc) ([]anchorOut, []anchor.Anchor) {
+func (fr *filesReader) check(ctx context.Context, d *doc.Doc) ([]anchorOut, []anchor.Anchor) {
 	outs := []anchorOut{}
 	var failed []anchor.Anchor
 	for _, a := range d.Anchors {
@@ -183,21 +180,25 @@ func toCheck(a doc.Anchor) anchor.Anchor {
 }
 
 // tier is what a reader sees for a document: dormant, stale when an anchor fails, else what the committed lines say.
-func (fr filesReader) tier(ctx context.Context, d *doc.Doc) string {
+func (fr *filesReader) tier(ctx context.Context, d *doc.Doc) string {
 	if doc.UnitOf(d).Kind == "" {
 		return ""
 	}
+	if t, ok := fr.tiers[d]; ok {
+		return t
+	}
+	t := fr.ix.Trust(d).Tier()
 	if d.Dormant {
-		return "dormant"
+		t = "dormant"
+	} else if _, failed := fr.check(ctx, d); len(failed) > 0 {
+		t = "stale"
 	}
-	if _, failed := fr.check(ctx, d); len(failed) > 0 {
-		return "stale"
-	}
-	return fr.ix.Trust(d).Tier()
+	fr.tiers[d] = t
+	return t
 }
 
 // serve is one document, or one section of a plain file, in the shape read returns.
-func (fr filesReader) serve(ctx context.Context, d *doc.Doc, sec *doc.Section, depth string) (entryOut, error) {
+func (fr *filesReader) serve(ctx context.Context, d *doc.Doc, sec *doc.Section, depth string) (entryOut, error) {
 	out := entryOut{ID: d.Ref(), Title: d.Title, Kind: d.Kind, ReadWhen: d.ReadWhen, Tags: append([]string{}, d.Tags...)}
 	anchors, failed := fr.check(ctx, d)
 	out.Anchors = anchors
@@ -250,7 +251,7 @@ func (fr filesReader) serve(ctx context.Context, d *doc.Doc, sec *doc.Section, d
 }
 
 // edges are d's see_also links and its backlinks from every entry of the checkout, as entries.Edges gives them from the database: see_also from either end is related; every link to d, and d's own see_also and conflicts_with, is a backlink.
-func (fr filesReader) edges(ctx context.Context, d *doc.Doc) (related, backlinks []entries.Edge) {
+func (fr *filesReader) edges(ctx context.Context, d *doc.Doc) (related, backlinks []entries.Edge) {
 	edge := func(id, rel string) (entries.Edge, bool) {
 		o, _, err := fr.ix.Resolve(id)
 		if err != nil || o.Dir != "entries" || o.Broken {
@@ -295,7 +296,7 @@ func (fr filesReader) edges(ctx context.Context, d *doc.Doc) (related, backlinks
 }
 
 // path is the signs from the root to d's sign, from map.md, each with the first paragraph of its oldest live summary, the line look shows.
-func (fr filesReader) path(d *doc.Doc) []signs.PathSign {
+func (fr *filesReader) path(d *doc.Doc) []signs.PathSign {
 	out := []signs.PathSign{}
 	for _, st := range fr.ix.SignPath(d.Sign, fr.root) {
 		out = append(out, signs.PathSign{ID: st.ID, Title: st.Title, Summary: fr.signSummary(st.ID, st.Title)})
@@ -303,7 +304,7 @@ func (fr filesReader) path(d *doc.Doc) []signs.PathSign {
 	return out
 }
 
-func (fr filesReader) signSummary(sign, title string) string {
+func (fr *filesReader) signSummary(sign, title string) string {
 	var best *doc.Doc
 	for _, o := range fr.ix.Docs() {
 		if o.Dir != "entries" || o.Kind != "summary" || o.Dormant || o.Broken {

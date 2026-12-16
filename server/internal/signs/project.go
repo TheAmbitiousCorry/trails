@@ -32,6 +32,15 @@ type project struct {
 	bySign  map[string][]*entryRow
 	entries []*entryRow
 	df      map[string]int
+	// tier, when set, says an entry's tier lazily; a map held in memory computes it only for what a view shows.
+	tier func(entryID string) string
+}
+
+func (p *project) tierOf(e *entryRow) string {
+	if p.tier != nil {
+		return p.tier(e.ID)
+	}
+	return e.Tier
 }
 
 // querier is what load and the cap check need; a *sql.DB and a *sql.Tx both satisfy it.

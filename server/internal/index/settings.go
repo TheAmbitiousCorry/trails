@@ -24,6 +24,7 @@ type Settings struct {
 
 	RoadmapNowCap  int // most roadmap items in the now lane, default 3
 	RoadmapNextCap int // most in the next lane, default 8
+	FanOutCap      int // most edges a sign holds, 0 for the server's default of 8
 }
 
 // reservedSettings are keys of the database's settings table that move to settings.yml; this version accepts a number for each and does not use it yet.
@@ -82,8 +83,11 @@ func LoadSettings(root string) (Settings, []doc.Problem) {
 			st.Store = v.Value
 		default:
 			if strings.HasPrefix(k.Value, "cap_") && strings.HasSuffix(k.Value, "_words") || reservedSettings[k.Value] {
-				if _, err := strconv.ParseFloat(v.Value, 64); v.Kind != yaml.ScalarNode || err != nil {
+				n, err := strconv.ParseFloat(v.Value, 64)
+				if v.Kind != yaml.ScalarNode || err != nil {
 					bad(v.Line, "bad_setting", k.Value+" must be a number")
+				} else if k.Value == "fan_out_cap" && n >= 1 {
+					st.FanOutCap = int(n)
 				}
 				continue
 			}
