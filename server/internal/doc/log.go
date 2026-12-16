@@ -177,7 +177,7 @@ func ParseLog(rel string, src []byte, format int) (*Log, []Problem) {
 				p.add(n, "bad_line", Error, "retract %q names no one: write user:<name>, agent:<session>, export or *", c.Retract)
 				continue
 			}
-			if c.Retract != "" && strings.HasPrefix(by, "agent:") && c.Retract != by {
+			if c.Retract != "" && c.Retract != "*" && strings.HasPrefix(by, "agent:") && c.Retract != by {
 				p.add(n, "bad_line", Error, "an agent may retract only its own lines: %s cannot retract %s", by, c.Retract)
 				continue
 			}

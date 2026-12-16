@@ -231,3 +231,16 @@ func TestAMalformedSeenValueSurvivesTheLogReader(t *testing.T) {
 		t.Fatalf("%+v %v", lg.Confirms, ps)
 	}
 }
+
+// An agent may withdraw every line of a unit (an in-place correction of a stale verified entry writes one), because a withdrawal only lowers trust; it still may not name one other signer.
+func TestAnAgentMayWithdrawEveryLineButNotNameAnotherSigner(t *testing.T) {
+	line := func(retract string) []byte {
+		return []byte(`{"unit":"entry:x","text":"sha256:now","by":"agent:s1","at":"2026-12-15T12:00:00Z","retract":"` + retract + `"}` + "\n")
+	}
+	if _, ps := ParseLog(".trail/confirm/entry/x.jsonl", line("*"), Format); len(ps) != 0 {
+		t.Errorf("an agent's * retract: %v", ps)
+	}
+	if _, ps := ParseLog(".trail/confirm/entry/x.jsonl", line("user:corry"), Format); len(ps) != 1 {
+		t.Errorf("an agent naming a person: %v", ps)
+	}
+}

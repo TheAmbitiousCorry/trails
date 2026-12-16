@@ -157,7 +157,7 @@ func TestFilesModeWriteSignAndResolveGap(t *testing.T) {
 	if string(m) != "# Signs\n\n- Billing\n  - Totals\n" {
 		t.Errorf("map.md = %q", m)
 	}
-	if r := a.ok("read", map[string]any{"entry_id": id}); !strings.Contains(string(mustJSON(t, r["path"])), `"id":"totals"`) {
+	if r := a.ok("read", map[string]any{"entry_id": id}); !strings.Contains(string(mustJSON(t, r["path"])), "Totals (totals)") {
 		t.Errorf("path after the move: %v", r["path"])
 	}
 	// a gap of b's, merged by b onto the entry: its query becomes an alias in the file

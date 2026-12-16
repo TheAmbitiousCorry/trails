@@ -68,12 +68,16 @@ type ConflictOffer struct {
 
 // WriteResult is what a write did. Refusal set with an EntryID means a conflict copy was written; Base is the written file's hash, for the next update.
 type WriteResult struct {
-	EntryID  string
-	Tier     string
-	Base     string
-	Text     string // doc.UnitHash of the words written (the conflict copy's on a conflict), for the self rule
-	Merged   bool
-	Private  bool
+	EntryID string
+	Tier    string
+	Base    string
+	Text    string // doc.UnitHash of the words written (the conflict copy's on a conflict), for the self rule
+	Merged  bool
+	Private bool
+	// Corrected is true when a verified entry that had gone stale was changed where it stands: it is provisional now, and its earlier confirmations no longer hold.
+	Corrected bool
+	// Retired are the entries a retire put off their signs: the originals of the pair the call ended.
+	Retired  []string
 	Refusal  *trail.Refusal
 	Conflict *ConflictOffer
 }
@@ -83,4 +87,7 @@ type ConfirmResult struct {
 	ID          string
 	Tier        string
 	ConfirmedBy int // distinct agent sessions whose lines hold for the current text
+	// Previous is the tier before this call, and StillNeeded how many more agent sessions would verify the unit (0 once it is verified); a person's confirmation verifies it alone.
+	Previous    string
+	StillNeeded int
 }

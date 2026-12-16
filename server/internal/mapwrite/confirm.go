@@ -63,6 +63,7 @@ func Confirm(ctx context.Context, env Env, s Session, ref string, retract bool) 
 		}
 	}
 	text := doc.UnitHash(d)
+	was := ix.Trust(d).Tier()
 	me := "agent:" + s.ID()
 	peers, err := s.Peers(ctx)
 	if err != nil {
@@ -110,7 +111,7 @@ func Confirm(ctx context.Context, env Env, s Session, ref string, retract bool) 
 			return ConfirmResult{}, refusal("unread", "read it in this session with the MCP read tool at depth full (a trails read at the shell does not count for confirm), check it against its anchors, then confirm; a read of an earlier version, a section or a summary does not count")
 		}
 		if held(false) {
-			return result(ix, d), nil
+			return result(ix, d, was), nil
 		}
 		seen, entry, ref2 := reanchor(ctx, env, h, d, raw)
 		if ref2 != nil {
@@ -151,7 +152,7 @@ func Confirm(ctx context.Context, env Env, s Session, ref string, retract bool) 
 		return ConfirmResult{}, err
 	}
 	d, _, _ = ix.Resolve(ref)
-	return result(ix, d), nil
+	return result(ix, d, was), nil
 }
 
 func hasError(ps []doc.Problem) bool {
@@ -163,9 +164,13 @@ func hasError(ps []doc.Problem) bool {
 	return false
 }
 
-func result(ix interface{ Trust(*doc.Doc) doc.Trust }, d *doc.Doc) ConfirmResult {
+func result(ix interface{ Trust(*doc.Doc) doc.Trust }, d *doc.Doc, was string) ConfirmResult {
 	t := ix.Trust(d)
-	return ConfirmResult{ID: d.Ref(), Tier: t.Tier(), ConfirmedBy: len(t.Agents)}
+	need := 0
+	if !t.Verified {
+		need = max(1, 2-len(t.Agents))
+	}
+	return ConfirmResult{ID: d.Ref(), Tier: t.Tier(), Previous: was, ConfirmedBy: len(t.Agents), StillNeeded: need}
 }
 
 // lastAt is the latest `at` of the unit's confirmation lines.

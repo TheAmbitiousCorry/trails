@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/TheAmbitiousCorry/trails/internal/anchor"
 	"path"
+	"sort"
 	"strings"
 
 	"github.com/TheAmbitiousCorry/trails/internal/search"
@@ -154,8 +155,57 @@ func UnconfirmedEdits(ctx context.Context, db *sql.DB, scope anchor.Scope, sessi
 	return out, nil
 }
 
+// UnconfirmedEditsOf is UnconfirmedEdits for a project whose live entries are not in the database: live is their file, range and dir anchors, read from the checkout's files by the caller.
+func UnconfirmedEditsOf(ctx context.Context, db *sql.DB, scope anchor.Scope, sessionID string, live []anchor.Live) ([]EditedEntry, error) {
+	floor, err := CheckFloor(ctx, db, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id, target FROM events WHERE session_id = ? AND tool = 'edit' AND result = 'ok' AND COALESCE(task_id, 0) > ? ORDER BY id`, sessionID, floor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type edit struct {
+		id     int64
+		target string
+	}
+	latest := map[string]edit{}
+	for rows.Next() {
+		var e edit
+		if err := rows.Scan(&e.id, &e.target); err != nil {
+			return nil, err
+		}
+		for _, l := range live {
+			if scope.Covers(anchor.Live{Type: l.Type, Path: l.Path}, e.target) {
+				latest[l.EntryID] = e
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var out []EditedEntry
+	for id, e := range latest {
+		var resolved int64
+		if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM events WHERE session_id = ? AND target = ? AND result = 'ok' AND tool IN ('write', 'write_scores', 'confirm')`, sessionID, id).Scan(&resolved); err != nil {
+			return nil, err
+		}
+		if e.id > resolved {
+			out = append(out, EditedEntry{id, e.target})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
 // EndTask closes the session's current task for the agent, or refuses with its open gaps and edited entries listed. It never closes the session. A task already closed is reported, not changed.
 func EndTask(ctx context.Context, db *sql.DB, scope anchor.Scope, sessionID string) (EndCounts, error) {
+	return EndTaskWith(ctx, db, sessionID, func() ([]EditedEntry, error) { return UnconfirmedEdits(ctx, db, scope, sessionID) })
+}
+
+// EndTaskWith is EndTask with the edited entries read by the caller: a project whose map is .trail/ files finds them there, since its database holds no live entries.
+func EndTaskWith(ctx context.Context, db *sql.DB, sessionID string, unconfirmed func() ([]EditedEntry, error)) (EndCounts, error) {
 	gaps, err := OpenGaps(ctx, db, sessionID)
 	if err != nil {
 		return EndCounts{}, err
@@ -174,7 +224,7 @@ func EndTask(ctx context.Context, db *sql.DB, scope anchor.Scope, sessionID stri
 		}
 		return EndCounts{}, &Refusal{Rule: "gaps_open", Fix: "resolve each with resolve_gap (gap_id as an integer, action fill, merge or dismiss; entry_id for fill or merge, reason for dismiss), then call session_end again. " + strings.Join(parts, "; ")}
 	}
-	edits, err := UnconfirmedEdits(ctx, db, scope, sessionID)
+	edits, err := unconfirmed()
 	if err != nil {
 		return EndCounts{}, err
 	}
@@ -198,8 +248,11 @@ func CloseTask(ctx context.Context, db *sql.DB, sessionID, by string) (EndCounts
 		return EndCounts{}, err
 	}
 	var c EndCounts
+	// A write refused as verified that left the linked copy of a verified entry has the words it wrote in shown_json (text:<hash>); a refusal that wrote nothing has none.
 	err = db.QueryRowContext(ctx, `SELECT COALESCE((SELECT seq FROM tasks WHERE id = ?), 0),
-		COALESCE(SUM(tool = 'read'), 0), COALESCE(SUM(tool = 'write'), 0), COALESCE(SUM(tool = 'confirm'), 0)
-		FROM events WHERE session_id = ? AND task_id = ? AND result = 'ok'`, cur, sessionID, cur).Scan(&c.Task, &c.Reads, &c.Writes, &c.Confirms)
+		COALESCE(SUM(tool = 'read' AND result = 'ok'), 0),
+		COALESCE(SUM(tool = 'write' AND (result = 'ok' OR result = 'refused:verified' AND instr(COALESCE(shown_json, ''), '"text:') > 0)), 0),
+		COALESCE(SUM(tool = 'confirm' AND result = 'ok'), 0)
+		FROM events WHERE session_id = ? AND task_id = ?`, cur, sessionID, cur).Scan(&c.Task, &c.Reads, &c.Writes, &c.Confirms)
 	return c, err
 }

@@ -132,8 +132,8 @@ func TestACheckoutThatSaysFilesTakesNoWriteIntoTheDatabase(t *testing.T) {
 	if signs != 1 {
 		t.Errorf("signs %d: a files-mode write_sign reached the database", signs)
 	}
-	// A tool that does not read the files yet says where its answer came from.
-	if got := storeOf(t, a.ok("session_end", map[string]any{})); !strings.Contains(got, "does not read .trail/ files yet") {
+	// session_end reads the checkout's files for the entries of edited files, so it says files.
+	if got := storeOf(t, a.ok("session_end", map[string]any{})); !strings.HasPrefix(got, "files") {
 		t.Errorf("session_end store = %q", got)
 	}
 }

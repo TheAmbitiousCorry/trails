@@ -9,8 +9,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
@@ -19,6 +21,7 @@ import (
 	"github.com/TheAmbitiousCorry/trails/internal/content"
 	"github.com/TheAmbitiousCorry/trails/internal/content/markdown"
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
+	"github.com/TheAmbitiousCorry/trails/internal/filesview"
 	"github.com/TheAmbitiousCorry/trails/internal/index"
 	"github.com/TheAmbitiousCorry/trails/internal/trail"
 )
@@ -68,6 +71,7 @@ type writer struct {
 
 	merge, supersede *doc.Doc
 	distinct         string
+	correct          bool // a stale verified entry changed where it stands: its confirmations are withdrawn in the same change
 }
 
 // Write writes one entry file. The rules are the database's (entries.Write) in its order, with secret first: secret, schema, cap, anchor, duplicate, paraphrase, fan-out; then immutable, verified and stale_edit on an update. A refusal comes back in the result and nothing is written; err is for a failure of the files themselves.
@@ -158,7 +162,7 @@ func (w *writer) run(ctx context.Context) (WriteResult, error) {
 		}
 		if r.Base != cur {
 			if r.Base == "" {
-				return WriteResult{Refusal: refusal("stale_edit", "an update of a file needs base: the base a read of %s returned, so a change made since is never overwritten", r.EntryID)}, nil
+				return WriteResult{Refusal: refusal("stale_edit", "an update of a file needs base: read %s (any depth returns base), then send that base with entry_id, so a change made since is never overwritten", r.EntryID)}, nil
 			}
 			return WriteResult{Refusal: stale(w.rel)}, nil
 		}
@@ -173,6 +177,9 @@ func (w *writer) run(ctx context.Context) (WriteResult, error) {
 			return WriteResult{Refusal: refusal("schema", "%s: %v", w.rel, err)}, nil
 		}
 		w.prev, w.prevRaw, w.fm = d, raw, fm
+		if r.Resolution == "replace" && len(d.Links["conflicts_with"]) > 0 && w.priv == nil {
+			return w.retire(ctx)
+		}
 		if r.Kind == "" {
 			r.Kind = d.Kind
 		}
@@ -208,7 +215,10 @@ func (w *writer) run(ctx context.Context) (WriteResult, error) {
 		return w.mergeAlias()
 	}
 	if w.prev != nil && w.priv == nil && w.ix.Trust(w.prev).Verified {
-		return w.conflictCopy()
+		if !w.isStale(ctx, w.prev) {
+			return w.conflictCopy()
+		}
+		w.correct = true
 	}
 	return w.store()
 }
@@ -597,10 +607,96 @@ func (w *writer) store() (WriteResult, error) {
 	if w.prev != nil {
 		base = Hash(w.prevRaw)
 	}
-	if err := w.files().apply("write", []change{{Path: w.rel, Base: base, Data: b}}); err != nil {
+	changes := []change{{Path: w.rel, Base: base, Data: b}}
+	if w.correct {
+		c, err := w.withdraw()
+		if err != nil {
+			return WriteResult{}, err
+		}
+		changes = append(changes, c)
+	}
+	if err := w.files().apply("write", changes); err != nil {
 		return refusedOr(err)
 	}
-	return WriteResult{EntryID: id, Tier: "provisional", Base: Hash(b), Text: doc.UnitHash(d), Private: w.priv != nil}, nil
+	return WriteResult{EntryID: id, Tier: "provisional", Base: Hash(b), Text: doc.UnitHash(d), Private: w.priv != nil, Corrected: w.correct}, nil
+}
+
+// isStale is whether an anchor of d fails in this checkout now, as a reader sees it: the tier a reader gives d is stale.
+func (w *writer) isStale(ctx context.Context, d *doc.Doc) bool {
+	return filesview.New(w.ix, anchor.Checker{Repo: w.h.top, Fetcher: w.env.Fetcher}, "").Tier(ctx, d) == "stale"
+}
+
+// withdraw is the confirmation line that ends the trust of a stale verified entry changed where it stands: it withdraws every earlier line for the words as they were, and the lines stay in the log. Only a line made after it can verify the correction.
+func (w *writer) withdraw() (change, error) {
+	u := doc.UnitOf(w.prev)
+	rel := doc.LogPath("confirm", u)
+	raw, base, _, err := w.h.fs.read(rel)
+	if err != nil {
+		return change{}, err
+	}
+	now := w.env.now()
+	if last := lastAt(w.ix, u); !now.After(last) {
+		now = last.Add(time.Microsecond)
+	}
+	b, err := doc.MarshalLine(doc.Confirm{UnitRaw: u.String(), Text: doc.UnitHash(w.prev), By: "agent:" + w.req.Actor, At: now.Format(time.RFC3339Nano), Retract: "*"})
+	if err != nil {
+		return change{}, err
+	}
+	next := append([]byte{}, raw...)
+	if len(next) > 0 && next[len(next)-1] != '\n' {
+		next = append(next, '\n')
+	}
+	next = append(next, b...)
+	if _, ps := doc.ParseLog(rel, next, doc.Format); hasError(ps) {
+		return change{}, errors.New(rel + " would not pass check after this line; nothing was written")
+	}
+	return change{Path: rel, Base: base, Data: next}, nil
+}
+
+// retire ends a pair: the entry the call names, linked conflicts_with to the original or originals it was written against, takes their place. Each original stays as a file, off its sign, named by a supersedes link on the replacement. An original that is verified and not stale is retired only when the replacement is verified, which no session can say of its own words; a stale or unverified one is not trusted now, so any replacement may take its place.
+func (w *writer) retire(ctx context.Context) (WriteResult, error) {
+	r, prev := w.req, w.prev
+	if r.Title != "" || r.ReadWhen != "" || r.Body != "" || r.Anchors != nil || r.Tags != nil || r.Requires != nil || r.SeeAlso != nil || r.DecidedBy != "" || r.DecidedAt != "" || r.Kind != "" || r.Sign != "" {
+		return WriteResult{Refusal: refusal("duplicate", "resolution replace on %s, which is linked conflicts_with, retires the original and changes nothing else: send entry_id, base and resolution only, and write the words in a separate call", prev.ID)}, nil
+	}
+	var origs []string
+	for _, id := range prev.Links["conflicts_with"] {
+		o, _, err := w.ix.Resolve(id)
+		if err != nil || o.Dir != "entries" || o.Broken {
+			continue
+		}
+		if w.ix.Trust(o).Verified && !w.isStale(ctx, o) && !w.ix.Trust(prev).Verified {
+			return WriteResult{Refusal: refusal("verified", "%s is verified and still holds, so it is retired only when %s is verified by sessions other than its writer: have two other sessions read %s at depth full and confirm it, then call this again", o.ID, prev.ID, prev.ID)}, nil
+		}
+		origs = append(origs, id)
+	}
+	if len(origs) == 0 {
+		return WriteResult{Refusal: refusal("unknown_entry", "%s links conflicts_with to no entry that exists, so there is no pair to end", prev.ID)}, nil
+	}
+	links := map[string][]string{"requires": prev.Links["requires"], "see_also": prev.Links["see_also"], "supersedes": append(append([]string{}, prev.Links["supersedes"]...), origs...)}
+	for _, id := range prev.Links["conflicts_with"] {
+		if !slices.Contains(origs, id) {
+			links["conflicts_with"] = append(links["conflicts_with"], id)
+		}
+	}
+	f := w.fm
+	if n := linksNode(links); n != nil {
+		f.set("links", n)
+	} else {
+		f.set("links", nil)
+	}
+	b, err := f.bytes()
+	if err != nil {
+		return WriteResult{}, err
+	}
+	if _, err := parseClean(w.rel, b); err != nil {
+		return WriteResult{}, err
+	}
+	if err := w.h.apply("retire", []change{{Path: w.rel, Base: Hash(w.prevRaw), Data: b}}); err != nil {
+		return refusedOr(err)
+	}
+	d, _ := parseClean(w.rel, b)
+	return WriteResult{EntryID: prev.ID, Tier: w.ix.Trust(d).Tier(), Base: Hash(b), Text: doc.UnitHash(d), Retired: origs}, nil
 }
 
 // conflictCopy stores an agent's update of a verified entry as a new provisional entry linked conflicts_with, leaving the verified file as it is.
@@ -627,7 +723,7 @@ func (w *writer) conflictCopy() (WriteResult, error) {
 		return refusedOr(err)
 	}
 	return WriteResult{EntryID: id, Tier: "provisional", Base: Hash(b), Text: doc.UnitHash(d),
-		Refusal:  refusal("verified", "%s is verified and an agent cannot overwrite it; your text was written as provisional entry %s with a conflicts_with link, and a person resolves the pair", prevID, id),
+		Refusal:  refusal("verified", "%s is verified and still holds, so an agent cannot overwrite it; your text was written as provisional entry %s with a conflicts_with link. Once two other sessions have confirmed %s, any agent ends the pair with write(entry_id: %q, base: <the base a read of %s returns>, resolution: \"replace\"), which puts %s off its sign and keeps its file; a person may also resolve it", prevID, id, id, id, id, prevID),
 		Conflict: &ConflictOffer{VerifiedID: prevID, NewID: id}}, nil
 }
 

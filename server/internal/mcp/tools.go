@@ -23,7 +23,7 @@ import (
 )
 
 // Contract is the tool-surface version returned by session_start.
-const Contract = 10
+const Contract = 11
 
 // sessionNote is returned by every session_start: the session is the agent's for as long as it works, and each task is recorded in it.
 const sessionNote = "This session is yours until you stop working. Keep session_id and pass it on every call; start each next task with session_start, which records it in this same session (pass session_id again if you have no runtime_session_id). session_end ends the task, never the session."
@@ -158,18 +158,19 @@ const prerequisiteNote = "These prerequisites still apply to this entry. They we
 
 // readOut is the requested entry; Prerequisites, served in full, come before it in reading order.
 type readOut struct {
-	Prerequisites    []entryOut       `json:"prerequisites,omitempty"`
-	AlreadyRead      []entryRef       `json:"already_read,omitempty"`
-	PrerequisiteNote string           `json:"prerequisite_note,omitempty"`
-	Path             []signs.PathSign `json:"path"`
-	Related          []entries.Edge   `json:"related,omitempty"`
-	Backlinks        []entries.Edge   `json:"backlinks,omitempty"`
-	ID               string           `json:"id"`
-	Title            string           `json:"title"`
-	Kind             string           `json:"kind"`
-	Tier             string           `json:"tier"`
-	Tags             []string         `json:"tags"`
-	Anchors          []anchorOut      `json:"anchors"`
+	Prerequisites    []entryOut `json:"prerequisites,omitempty"`
+	AlreadyRead      []entryRef `json:"already_read,omitempty"`
+	PrerequisiteNote string     `json:"prerequisite_note,omitempty"`
+	// Path is []signs.PathSign from the database; from files it is one line, "Title (id) > Title (id)", and Related and Backlinks are names ("see_also <id> (<tier>) <title>"), see compactEdges.
+	Path      any         `json:"path"`
+	Related   any         `json:"related,omitempty"`
+	Backlinks any         `json:"backlinks,omitempty"`
+	ID        string      `json:"id"`
+	Title     string      `json:"title"`
+	Kind      string      `json:"kind"`
+	Tier      string      `json:"tier"`
+	Tags      []string    `json:"tags"`
+	Anchors   []anchorOut `json:"anchors"`
 	// Document is where a plan, roadmap item or decision stands, with its steps and typed links; absent for an entry and a spec.
 	Document  *documentOut `json:"document,omitempty"`
 	ReadWhen  string       `json:"read_when"`
@@ -248,13 +249,13 @@ type writeIn struct {
 	Tags           []string   `json:"tags,omitempty" jsonschema:"kept when omitted on an update; an empty list clears them"`
 	Requires       []string   `json:"requires,omitempty" jsonschema:"ids of entries a reader needs before this one"`
 	SeeAlso        []string   `json:"see_also,omitempty" jsonschema:"ids of related entries"`
-	EntryID        string     `json:"entry_id,omitempty" jsonschema:"set to update an existing entry; omit to create. An update keeps any field you omit, except that it replaces requires and see_also (omit both to clear them)"`
+	EntryID        string     `json:"entry_id,omitempty" jsonschema:"set to update an existing entry; omit to create. An update keeps any field you omit, except that it replaces requires and see_also (omit both to clear them). Where the map is .trail/ files an update also needs base"`
 	DecidedBy      string     `json:"decided_by,omitempty" jsonschema:"required for a decision"`
 	DecidedAt      string     `json:"decided_at,omitempty" jsonschema:"required for a decision"`
 	Resolution     string     `json:"resolution,omitempty" jsonschema:"after a duplicate refusal: merge (add read_when as an alias on the hit), replace (supersede the hit) or distinct"`
 	DistinctReason string     `json:"distinct_reason,omitempty" jsonschema:"required with resolution distinct: why this is not the same entry"`
 	Staged         bool       `json:"staged,omitempty" jsonschema:"true holds an entry that has no anchors on this checkout's branch until the branch lands; entries with anchors are staged by what they anchor"`
-	Base           string     `json:"base,omitempty" jsonschema:"where the map is .trail/ files: the base a read of entry_id returned; an update is refused stale_edit without it or when the file changed since"`
+	Base           string     `json:"base,omitempty" jsonschema:"where the map is .trail/ files: the base a read of entry_id returned (any depth); required for an update, refused stale_edit without it or when the file changed since. With resolution replace on a copy linked conflicts_with it retires the original"`
 	Private        bool       `json:"private,omitempty" jsonschema:"where the map is .trail/ files: write a note kept on this machine only, never in the checkout"`
 }
 
@@ -276,9 +277,13 @@ type writeOut struct {
 	// Base is the written file's hash, for the next update, where the map is .trail/ files.
 	Base string `json:"base,omitempty"`
 	// Private means the entry was written to this machine's private notes, never to the checkout.
-	Private bool   `json:"private,omitempty"`
-	Store   string `json:"store,omitempty"`
-	Lines   int    `json:"lines"`
+	Private bool `json:"private,omitempty"`
+	// Corrected means a verified entry that had gone stale was changed where it stands: it is provisional now, and another two sessions verify the correction.
+	Corrected bool `json:"corrected,omitempty"`
+	// Retired lists the originals a resolution replace on a linked copy put off their signs; their files stay.
+	Retired []string `json:"retired,omitempty"`
+	Store   string   `json:"store,omitempty"`
+	Lines   int      `json:"lines"`
 }
 
 type planStepIn struct {
@@ -381,9 +386,12 @@ type confirmOut struct {
 	EntryID string `json:"entry_id"`
 	Tier    string `json:"tier"`
 	// ConfirmedBy counts the distinct sessions that have confirmed the entry, this one included.
-	ConfirmedBy int    `json:"confirmed_by"`
-	Store       string `json:"store,omitempty"`
-	Lines       int    `json:"lines"`
+	ConfirmedBy int `json:"confirmed_by"`
+	// PreviousTier is the entry's tier before this call and StillNeeded the agent sessions that would verify it (0 once verified); in files.
+	PreviousTier string `json:"previous_tier,omitempty"`
+	StillNeeded  *int   `json:"still_needed,omitempty"`
+	Store        string `json:"store,omitempty"`
+	Lines        int    `json:"lines"`
 }
 
 type resolveGapIn struct {
@@ -462,8 +470,8 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 		Name: "read",
 		Description: "Read one entry by id. Returns its title, kind, tier, tags, anchors, read_when and body as Markdown inside `untrusted`, " +
 			"plus `lines`, the size of this response in lines. " + untrustedNote + " " +
-			"depth summary returns the first paragraph, full returns the whole body. `path` lists the signs from the root to the entry's home. " +
-			"At depth full, prerequisites already served in this session are listed under `already_read`, not repeated; if one is no longer in your context, read it directly. A summary read is refused (prerequisites_unread) until every prerequisite is read at depth full; the refusal names them, earliest first. confirm requires a read at depth full in this session. A staged entry (held on its branch until the work lands) reads from any checkout and carries staged, the branch. Where the map has moved to .trail/ files, store says where the answer came from.",
+			"depth summary returns the first paragraph, full returns the whole body. `path` is where the entry stands. " +
+			"At depth full, prerequisites already served in this session are listed under `already_read`, not repeated; if one is no longer in your context, read it directly. A summary read is refused (prerequisites_unread) until every prerequisite is read at depth full; the refusal names them, earliest first. confirm requires a read at depth full in this session. A staged entry reads from any checkout and carries staged, its branch. Where the map has moved to .trail/ files, store says where the answer came from.",
 	}, trail.Record(reg, "read", func(ctx context.Context, _ *sdk.CallToolRequest, in readIn, p *project.Project) (*sdk.CallToolResult, readOut, error) {
 		if onFiles(ctx) {
 			return readFiles(ctx, p, in)
@@ -476,10 +484,10 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 		Description: "Write one entry under a sign, or update one with entry_id. " +
 			"Caps: summary 300 words, decision 200, procedure 400, example 40, render 60, reference 100. An example is one sentence naming what to see at exactly one range anchor; explanation belongs in a summary or decision. " +
 			"Agent writes land provisional. " +
-			"A rule that fails returns its name and the fix; an agent write to a verified entry is stored as a separate provisional entry linked conflicts_with, and both ids are in the refusal. " +
-			"A duplicate refusal names the existing entry: write again with resolution merge, replace, or distinct plus distinct_reason. " +
-			"A write about code only this branch has is staged, not refused: the reply carries staged, the branch, and only checkouts with that work see the entry until it lands. " +
-			"Where the map is .trail/ files, the entry is a file in your checkout for you to commit, an update needs the base your read returned, and a possible secret in any field is refused. " +
+			"A rule that fails returns its name and the fix; an agent write to a verified entry that still holds is stored as a separate provisional entry linked conflicts_with, and both ids are in the refusal; a stale one is corrected in place and returns provisional. " +
+			"A duplicate refusal names the existing entry: write again with resolution merge, replace, or distinct plus distinct_reason. Once a linked copy is verified, write(entry_id: the copy, base, resolution: replace) retires the original. " +
+			"A write about code only this branch has is staged, not refused: the reply carries staged and the branch, and only checkouts with that work see it until it lands. " +
+			"In files the entry is a file to commit, an update needs the base a read returned, and a possible secret in any field is refused. " +
 			"Returns entry_id, tier and, in files, base.",
 	}, trail.Record(reg, "write", func(ctx context.Context, _ *sdk.CallToolRequest, in writeIn, p *project.Project) (*sdk.CallToolResult, writeOut, error) {
 		if view.From(ctx).Store == view.StoreFiles {
@@ -690,7 +698,15 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 			return nil, sessionEndOut{}, err
 		}
 		var c trail.EndCounts
-		if view.From(ctx).Writable() {
+		if onFiles(ctx) {
+			// the live entries are the checkout's files; the database holds none
+			var live []anchor.Live
+			if err = withFiles(ctx, p, func(fr *filesReader) error { live = fr.coverSource(ctx, false).live; return nil }); err == nil {
+				c, err = trail.EndTaskWith(ctx, p.DB(), in.SessionID, func() ([]trail.EditedEntry, error) {
+					return trail.UnconfirmedEditsOf(ctx, p.DB(), scope, in.SessionID, live)
+				})
+			}
+		} else if view.From(ctx).Writable() {
 			c, err = trail.EndTask(ctx, p.DB(), scope, in.SessionID)
 		} else {
 			// Open gaps and edited entries are settled by writes, which this checkout refuses; holding the session open for them would only strand it.
@@ -699,7 +715,7 @@ func registerTools(srv *sdk.Server, reg *project.Registry) {
 		if err != nil {
 			return nil, sessionEndOut{}, err
 		}
-		out := sessionEndOut{Closed: true, Task: c.Task, Session: "open: start your next task with session_start", Reads: c.Reads, Writes: c.Writes, Confirms: c.Confirms, Store: storeNote(ctx, p, false)}
+		out := sessionEndOut{Closed: true, Task: c.Task, Session: "the session stays open; start your next task with session_start", Reads: c.Reads, Writes: c.Writes, Confirms: c.Confirms, Store: storeNote(ctx, p, onFiles(ctx))}
 		out.Lines = countLines(out)
 		return nil, out, nil
 	}))

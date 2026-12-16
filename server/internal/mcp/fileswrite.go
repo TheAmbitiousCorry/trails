@@ -110,7 +110,7 @@ func writeFiles(ctx context.Context, p *project.Project, in writeIn) (*sdk.CallT
 	if res.Refusal != nil {
 		return nil, writeOut{}, res.Refusal
 	}
-	out := writeOut{EntryID: res.EntryID, Tier: res.Tier, Merged: res.Merged, Base: res.Base, Private: res.Private, Store: noteFiles}
+	out := writeOut{EntryID: res.EntryID, Tier: res.Tier, Merged: res.Merged, Base: res.Base, Private: res.Private, Corrected: res.Corrected, Retired: res.Retired, Store: noteFiles}
 	out.Lines = countLines(out)
 	return nil, out, nil
 }
@@ -122,7 +122,8 @@ func confirmFiles(ctx context.Context, p *project.Project, in confirmIn) (*sdk.C
 		return nil, confirmOut{}, err
 	}
 	trail.SetTarget(ctx, res.ID)
-	out := confirmOut{EntryID: res.ID, Tier: res.Tier, ConfirmedBy: res.ConfirmedBy, Store: noteFiles}
+	need := res.StillNeeded
+	out := confirmOut{EntryID: res.ID, Tier: res.Tier, ConfirmedBy: res.ConfirmedBy, PreviousTier: res.Previous, StillNeeded: &need, Store: noteFiles}
 	out.Lines = countLines(out)
 	return nil, out, nil
 }

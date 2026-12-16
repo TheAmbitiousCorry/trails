@@ -18,9 +18,9 @@ Every entry under a sign is checked against the files it anchors and the source 
    - **read_when.** It names a need someone would search for, in their words, not the title restated.
    - **Kind.** A summary says what the area owns, why it exists and what it must never do. A decision names who, when, why and what was rejected. A procedure's steps run in the written order from a clean checkout. An example's range anchor shows the thing the sentence names.
 5. Verdict, one per entry:
-   - **Right:** `confirm(entry_id)`.
+   - **Right:** `confirm(entry_id)`. The answer's `tier`, `previous_tier` and `still_needed` say whether it is verified now.
    - **Right, but stale because an anchored file changed:** `confirm(entry_id)`; the confirm re-anchors it.
-   - **Wrong in a detail:** `write(entry_id, <the corrected fields only>)` and do not confirm; the next pass confirms it, by a session that did not write it. An update replaces `requires` and `see_also`, so send both lists again, in full, with every correction.
+   - **Wrong in a detail:** `write(entry_id, base, <the corrected fields only>)`, with the `base` of your read, and do not confirm; the next pass confirms it, by a session that did not write it. An update replaces `requires` and `see_also`, so send both lists again, in full, with every correction.
    - **Wrong anchor:** `write(entry_id, anchors: <the full corrected list>)`.
    - **Unverifiable:** the claim is about behaviour nothing in the repo shows. Leave it unconfirmed and report the claim.
    - **Outdated:** the source moved on and the entry no longer describes it. Correct it when the fix is under a paragraph, otherwise report it with the file and line that contradicts it.

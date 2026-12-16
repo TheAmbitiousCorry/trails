@@ -80,7 +80,7 @@ func TestEachCheckoutReadsItsOwnMap(t *testing.T) {
 	}
 	// The path comes from map.md.
 	path, _ := json.Marshal(ra["path"])
-	if !strings.Contains(string(path), `"id":"billing"`) || !strings.Contains(string(path), `"id":"rounding"`) {
+	if !strings.Contains(string(path), "Billing (billing)") || !strings.Contains(string(path), "Rounding (rounding)") {
 		t.Errorf("path %s", path)
 	}
 	// A file edited after the last call is read again.

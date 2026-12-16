@@ -92,9 +92,10 @@ func (fr *filesReader) read(ctx context.Context, p *project.Project, in readIn) 
 		out.PrerequisiteNote = prerequisiteNote
 	}
 	if d.Dir == "entries" {
-		out.Related, out.Backlinks = fr.edges(ctx, d)
+		related, backlinks := fr.edges(ctx, d)
+		out.Related, out.Backlinks = compactEdges(related, backlinks)
 	}
-	out.Path = fr.path(d)
+	out.Path = pathLine(fr.path(d))
 	out.ID, out.Title, out.Kind, out.Tier, out.ReadWhen = main.ID, main.Title, main.Kind, main.Tier, main.ReadWhen
 	out.Tags, out.Anchors, out.Untrusted, out.Notice, out.Drift = main.Tags, main.Anchors, main.Untrusted, main.Notice, main.Drift
 	if sec == nil {
@@ -242,6 +243,49 @@ func (fr *filesReader) edges(ctx context.Context, d *doc.Doc) (related, backlink
 		}
 	}
 	return related, backlinks
+}
+
+// pathLine is where an entry stands in one line: each sign's title and id from the root, joined by " > ". A summary of every sign on the way is what look and orient are for.
+func pathLine(p []signs.PathSign) string {
+	parts := make([]string, len(p))
+	for i, s := range p {
+		parts[i] = s.Title + " (" + s.ID + ")"
+	}
+	return strings.Join(parts, " > ")
+}
+
+// edgeLimit is how many neighbours of each kind a read names before it only counts the rest.
+const edgeLimit = 5
+
+// compactEdges names each neighbour once, as "<relation> <id> (<tier>) <title>": a backlink that is also related is not repeated, and a list longer than edgeLimit ends with how many more there are. The reader finds a neighbour's read_when with a read or a search.
+func compactEdges(related, backlinks []entries.Edge) (any, any) {
+	var rel, back []string
+	listed := map[string]bool{}
+	name := func(e entries.Edge) string {
+		return e.Relation + " " + e.ID + " (" + e.Tier + ") " + e.Title
+	}
+	cut := func(in []string) any {
+		if len(in) == 0 {
+			return nil
+		}
+		if len(in) > edgeLimit {
+			return append(in[:edgeLimit:edgeLimit], fmt.Sprintf("and %d more", len(in)-edgeLimit))
+		}
+		return in
+	}
+	for _, e := range related {
+		if !listed[e.Relation+" "+e.ID] {
+			listed[e.Relation+" "+e.ID] = true
+			rel = append(rel, name(e))
+		}
+	}
+	for _, e := range backlinks {
+		if !listed[e.Relation+" "+e.ID] {
+			listed[e.Relation+" "+e.ID] = true
+			back = append(back, name(e))
+		}
+	}
+	return cut(rel), cut(back)
 }
 
 // path is the signs from the root to d's sign, from map.md, each with the first paragraph of its oldest live summary, the line look shows.
