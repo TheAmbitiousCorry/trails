@@ -29,8 +29,13 @@ const at = (path) => `/p/${encodeURIComponent(project)}${path === '/' ? '' : pat
 
 const graph = await getJSON(`${api}/graph`)
 const sessions = (await getJSON(`${api}/sessions`)).sessions || []
-const sign = graph.nodes.find((n) => n.type === 'sign' && n.id !== 'root') || graph.nodes.find((n) => n.type === 'sign')
-const entry = graph.nodes.find((n) => n.type === 'entry')
+// A project on files: the graph is still the database's (see web_ui), so the sign and the entry come from the signs the checkout's map.md names.
+// An older server has no /status: it keeps its map in the database.
+const files0 = await getJSON(`${api}/status`).then((s) => s.store === 'files', () => false)
+const firstSign = files0 ? (await getJSON(`${api}/signs/root`)).view.edges.find((e) => e.type === 'sign') : null
+const firstEntries = firstSign ? (await getJSON(`${api}/signs/${firstSign.id}`)).groups.flatMap((g) => g.entries) : []
+const sign = files0 ? firstSign && { id: firstSign.id } : graph.nodes.find((n) => n.type === 'sign' && n.id !== 'root') || graph.nodes.find((n) => n.type === 'sign')
+const entry = files0 ? firstEntries[0] && { id: firstEntries[0].id } : graph.nodes.find((n) => n.type === 'entry')
 const session = sessions[0]
 // A project holding no staged entries skips the entry badge shot; the Staged page itself is captured either way, so its empty state is a project with none.
 const stagedEntry = (await getJSON(`${api}/staged`)).branches.flatMap((b) => b.entries)[0]
@@ -44,14 +49,29 @@ const conflict = graph.edges.filter((e) => e.relation === 'conflicts_with')
 // A server holding none skips the shots. The conflict shot saves a change from the script mid-edit, so it changes that entry's body.
 const stagedIds = new Set((await getJSON(`${api}/staged`)).branches.flatMap((b) => b.entries.map((e) => e.id)))
 const details = []
-for (const n of graph.nodes.filter((n) => n.type === 'entry' && !stagedIds.has(n.id))) details.push(await getJSON(`${api}/entries/${encodeURIComponent(n.id)}`))
+for (const n of files0 ? [] : graph.nodes.filter((n) => n.type === 'entry' && !stagedIds.has(n.id))) details.push(await getJSON(`${api}/entries/${encodeURIComponent(n.id)}`))
 const editable = details.filter((d) => !d.entry.body_problem)
-const editTarget = (editable.find((d) => d.form_anchors.length && d.entry.tags.length && d.entry.kind !== 'decision' && !d.staged_copies.length) || editable.find((d) => d.form_anchors.length))?.entry.id
-const copyTarget = editable.find((d) => d.staged_copies.length)?.entry.id
+// A project on files has no browser edit of an entry words: its edit shots are skipped and its own pages and flows (plans, roadmap, new document, comments) are captured instead.
+const files = files0
+const editTarget = files ? undefined : (editable.find((d) => d.form_anchors.length && d.entry.tags.length && d.entry.kind !== 'decision' && !d.staged_copies.length) || editable.find((d) => d.form_anchors.length))?.entry.id
+const copyTarget = files ? undefined : editable.find((d) => d.staged_copies.length)?.entry.id
 // The replay shots want the longest walk, so the scrubber has hops to move through.
 const busiest = sessions.reduce((a, b) => (total(b) > total(a) ? b : a), sessions[0])
 
+const plans = files ? (await getJSON(`${api}/plans`)).plans : []
+const roadmap = files ? (await getJSON(`${api}/roadmap`)).lanes.flatMap((l) => l.items) : []
+const planId = plans.find((p) => p.state === 'live')?.id ?? plans[0]?.id
+const itemId = roadmap[0]?.id
 const shots = [
+  files && ['plans', at('/plans')],
+  files && ['plans-dark', at('/plans'), 'dark'],
+  planId && ['plan', at(`/plans/${encodeURIComponent(planId)}`)],
+  planId && ['plan-dark', at(`/plans/${encodeURIComponent(planId)}`), 'dark'],
+  files && ['roadmap', at('/roadmap')],
+  files && ['roadmap-dark', at('/roadmap'), 'dark'],
+  itemId && ['roadmap-item', at(`/roadmap/${encodeURIComponent(itemId)}`)],
+  files && ['problems', at('/problems')],
+  files && sign && ['sign-new-document', at(`/signs/${encodeURIComponent(sign.id)}`), 'new-document'],
   ['map', at('/')],
   ['graph-ridge', at('/graph'), 'ridge'],
   ['graph-topo', at('/graph'), 'topo'],
@@ -205,6 +225,10 @@ for (const width of widths) {
           const hit = clusterProblem(hulls, head)
           if (hit) problems.push(`${tag}: ${hit}`)
         }
+      }
+      if (mode === 'new-document') {
+        await page.getByRole('button', { name: 'Add a document' }).click()
+        await page.getByRole('form', { name: 'New document' }).waitFor({ timeout: 5000 })
       }
       if (mode === 'form' || mode === 'refusal') {
         const title = page.locator('#new-sign-title')
@@ -435,6 +459,85 @@ if (writes && flowBase) {
     await ctx.close()
   }
   await call('session_end', { session_id: session.session_id, summary: 'proof fixtures' }).catch(() => {})
+}
+
+// The browser flows of a project on files. They write files into the checkout (and a note into the Trails folder), so they run only with PROOF_WRITES=1 against a scratch repository.
+if (files0 && process.env.PROOF_WRITES === '1' && sign && entry && planId) {
+  // A file the checkout holds, for the anchor every summary needs.
+  const anchorPath = process.env.PROOF_ANCHOR || 'src/billing/void.go'
+  const expect = (tag, ok, what) => { if (!ok) problems.push(`${tag}: ${what}`) }
+  for (const width of widths) {
+    const ctx = await browser.newContext({ viewport: { width, height: 800 } })
+    const run = async (name, fn) => {
+      const page = await ctx.newPage()
+      const tag = `${name}-${width}`
+      page.on('pageerror', (e) => problems.push(`${tag}: page error: ${e.message}`))
+      page.on('console', (m) => { if (m.type() === 'error' && !/status of 4\d\d/.test(m.text())) problems.push(`${tag}: console error: ${m.text()}`) })
+      try { await fn(page, tag) } catch (e) { problems.push(`${tag}: ${e.message}`) }
+      await page.close()
+    }
+    const fill = async (form, title, body) => {
+      await form.getByLabel('Title').fill(title)
+      await form.getByLabel('Read when').fill(`You are asked ${words(4)}`)
+      await form.getByLabel('Body (Markdown)').fill(body)
+    }
+    await run('files-new-document', async (page, tag) => {
+      await page.goto(base + at(`/signs/${encodeURIComponent(sign.id)}`), { waitUntil: 'networkidle' })
+      await page.getByRole('button', { name: 'Add a document' }).click()
+      const form = page.getByRole('form', { name: 'New document' })
+      await fill(form, words(3), `The key is AKIA${'QX7EXAMPLE4FAKE9'} and ${words(5)}.`)
+      await form.getByRole('button', { name: 'Add anchor' }).click()
+      await form.getByRole('group', { name: 'Anchor 1' }).getByLabel('Path').fill(anchorPath)
+      await form.getByRole('button', { name: 'Add document' }).click()
+      const alert = page.locator('.refusal[role=alert]')
+      await alert.waitFor({ timeout: 5000 })
+      expect(tag, /^secret/.test(await alert.innerText()), 'a secret was not refused as secret')
+      expect(tag, (await form.getByLabel('Body (Markdown)').inputValue()).includes('AKIA'), 'the refusal did not keep what was typed')
+      await shoot(page, tag)
+      await form.getByLabel('Body (Markdown)').fill(`${words(8)}.`)
+      await form.getByRole('button', { name: 'Add document' }).click()
+      await page.waitForURL(/\/entries\//, { timeout: 5000 })
+      await page.getByRole('heading', { level: 1 }).waitFor()
+      await shoot(page, `files-new-document-saved-${width}`)
+    })
+    await run('files-private-note', async (page, tag) => {
+      await page.goto(base + at(`/signs/${encodeURIComponent(sign.id)}`), { waitUntil: 'networkidle' })
+      await page.getByRole('button', { name: 'Add a document' }).click()
+      const form = page.getByRole('form', { name: 'New document' })
+      await fill(form, words(3), `${words(8)}.`)
+      await form.getByRole('button', { name: 'Add anchor' }).click()
+      await form.getByRole('group', { name: 'Anchor 1' }).getByLabel('Path').fill(anchorPath)
+      await form.getByLabel(/Keep on this machine/).check()
+      await form.getByRole('button', { name: 'Keep note' }).click()
+      await page.getByText(/Kept on this machine as/).waitFor({ timeout: 5000 })
+      await shoot(page, tag)
+    })
+    await run('files-plan-approve', async (page, tag) => {
+      await page.goto(base + at(`/plans/${encodeURIComponent(planId)}`), { waitUntil: 'networkidle' })
+      // Approving twice writes nothing, so the second width only checks the state the first left.
+      const button = page.getByRole('button', { name: 'Approve this plan' })
+      if (await button.count()) {
+        await button.click()
+        await page.getByText(/Nothing is committed/).first().waitFor({ timeout: 5000 })
+      }
+      await page.locator('.chip-verified', { hasText: 'approved by' }).waitFor({ timeout: 5000 })
+      await shoot(page, tag)
+    })
+    await run('files-comment', async (page, tag) => {
+      await page.goto(base + at(`/plans/${encodeURIComponent(planId)}`), { waitUntil: 'networkidle' })
+      const form = page.getByRole('form', { name: 'Add a comment' })
+      await form.locator('textarea').fill(`Is this safe? ${words(3)}`)
+      await form.getByRole('button', { name: 'Comment' }).click()
+      await page.waitForFunction(() => document.querySelector('.comment-form textarea')?.value === '', null, { timeout: 5000 })
+      await page.getByText('Is this safe?').last().waitFor({ timeout: 5000 })
+      await form.locator('textarea').fill(`key AKIA${'QX7EXAMPLE4FAKE9'}`)
+      await form.getByRole('button', { name: 'Comment' }).click()
+      await page.locator('.refusal[role=alert]').waitFor({ timeout: 5000 })
+      expect(tag, (await form.locator('textarea').inputValue()).includes('AKIA'), 'the refusal did not keep what was typed')
+      await shoot(page, tag)
+    })
+    await ctx.close()
+  }
 }
 
 await browser.close()
