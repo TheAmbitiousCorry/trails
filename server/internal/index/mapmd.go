@@ -9,7 +9,7 @@ import (
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
 )
 
-// readMap reads the sign tree of .trail/map.md the way the server's map reader does (a bullet under "# Signs", two spaces per level, its id doc.SignID of its title), but never stops at a fault: it returns the sign ids it found, nil when there is no "# Signs", and a warning for a sign listed twice, which the server refuses to open. A merge of two branches that each added the same sign, or moved one, leaves exactly that.
+// readMap reads the sign tree of .trail/map.md the way the server's map reader does (a bullet under "# Signs", two spaces per level, its id doc.SignID of its title), but never stops at a fault: it returns the sign ids it found, nil when there is no "# Signs", and an error for a sign listed twice, which the server refuses to open. A merge of two branches that each added the same sign, or moved one, leaves exactly that.
 func readMap(root string) (map[string]bool, []doc.Problem) {
 	const rel = ".trail/map.md"
 	b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
@@ -57,7 +57,7 @@ func readMap(root string) (map[string]bool, []doc.Problem) {
 			if parentOf[id] != parent {
 				where = fmt.Sprintf("under %s as well as under %s", parent, parentOf[id])
 			}
-			out = append(out, doc.Problem{Path: rel, Line: n, Rule: "dup_sign", Severity: doc.Warning,
+			out = append(out, doc.Problem{Path: rel, Line: n, Rule: "dup_sign", Severity: doc.Error,
 				Msg: fmt.Sprintf("sign %s is listed %s (line %d), usually two branches that each added or moved it: keep one bullet; the server will not open the map until then", id, where, at)})
 			continue
 		}

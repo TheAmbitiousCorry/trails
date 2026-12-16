@@ -23,7 +23,7 @@ func plan(title, status, replaces, steps string) string {
 	return s + "---\n# " + title + "\n\nWhy it exists, at some length so a change to the steps\nsits well away from a change to the front matter.\n\nMore words.\n\n## Steps\n\n" + steps
 }
 
-// Each branch is fine on its own and git merges them without a conflict, but the result is wrong; trails check warns.
+// Each branch is fine on its own and git merges them without a conflict, but the result is wrong; trails check warns, and reports a sign listed twice as an error.
 func TestCheckWarnsAboutWhatMergesCleanlyButIsWrong(t *testing.T) {
 	root := gitRepo(t, map[string]string{
 		".trail/id":                        "p\n",
@@ -51,8 +51,9 @@ func TestCheckWarnsAboutWhatMergesCleanlyButIsWrong(t *testing.T) {
 
 	got := map[string]bool{}
 	for _, p := range load(t, root).Problems() {
-		if p.Severity == doc.Error {
-			t.Errorf("an error, not a warning: %v", p)
+		// dup_sign is an error: the server's map reader refuses that map, so the project would not open.
+		if (p.Severity == doc.Error) != (p.Rule == "dup_sign") {
+			t.Errorf("wrong severity: %v", p)
 		}
 		got[p.Rule+" "+p.Path] = true
 	}
