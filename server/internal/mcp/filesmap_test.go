@@ -121,3 +121,51 @@ func TestSearchAndLookFollowTheCheckout(t *testing.T) {
 		t.Errorf("linked look shows %s", eb)
 	}
 }
+
+func itemsOf(m map[string]any, list string) []map[string]any {
+	var out []map[string]any
+	l, _ := m[list].([]any)
+	for _, x := range l {
+		out = append(out, x.(map[string]any))
+	}
+	return out
+}
+
+// coverage and unmapped on a checkout on files read the checkout's own entry anchors and the code a live plan says it changes.
+func TestCoverageAndUnmappedFromFiles(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	gitIn(t, repo, "init", "-q")
+	for _, f := range []string{"a/x.go", "a/y.go", "b/p.go", "c/z.go", "d/w.go"} {
+		putFile(t, repo, f, "package x\n")
+	}
+	filesFixture(t, repo)
+	writeRel(t, repo, ".trail/entries/ax.md", entryMD("billing", "A x", "About a/x.", "anchors:\n  - file: a/x.go\n    hash: "+sha("package x\n")+"\n  - file: a/y.go\n    hash: "+sha("package changed\n")+"\n"))
+	writeRel(t, repo, ".trail/plans/work.md", "---\nkind: plan\ntitle: Work\nread_when: you touch c\nstatus: live\nchanges: [\"code:c/\"]\n---\n## Goal\nx\n## Steps\n- [ ] Do it\n  check: `true`\n")
+	commitAll(t, repo, "init")
+	_, addr := serveHome(t, home, repo)
+	a := newAgentAt(t, addr, repo)
+	cov := a.ok("coverage", map[string]any{"limit": 25})
+	if !strings.HasPrefix(storeOf(t, cov), "files") {
+		t.Errorf("coverage store %q", storeOf(t, cov))
+	}
+	stale := map[any]bool{}
+	for _, s := range itemsOf(cov, "stale") {
+		stale[s["id"]] = true
+	}
+	if len(stale) != 2 || !stale["ax"] || !stale["old"] {
+		t.Errorf("stale %v, want ax (its a/y.go changed) and old", stale)
+	}
+	paths := map[string]bool{}
+	for _, u := range itemsOf(cov, "unmapped") {
+		paths[u["path"].(string)] = true
+	}
+	if !paths["d"] || paths["c"] {
+		t.Errorf("unmapped %v: d has no cover, c is a live plan's folder", paths)
+	}
+	// The pre-read hook endpoint decides from the same files.
+	a.ok("read", map[string]any{"entry_id": "ax", "depth": "full"})
+	got := postAPI(t, addr, "/api/pre-read", map[string]any{"runtime_session_id": "none", "project": "ff", "path": "a/x.go"})
+	if got["decision"] != "unstarted" || got["entry_id"] != "ax" {
+		t.Errorf("pre-read from files without a session = %v", got)
+	}
+}

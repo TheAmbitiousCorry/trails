@@ -3,6 +3,8 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -249,4 +251,58 @@ func searchFiles(ctx context.Context, p *project.Project, in searchIn, limit int
 	out.Store = storeNote(ctx, p, true)
 	out.Lines = countLines(out)
 	return out, nil
+}
+
+// coverSource is what coverage and unmapped read of a checkout on files: the signs of map.md, the file, range and dir anchors of its live entries, and the code a live or waiting plan or a live decision says it changes (a `code:` link: a folder when written with a slash or an existing directory, else a file). The stale list, filled when withStale, is the entries whose anchors fail now, with the failed ones named. A section of a plain file names no code in a form that counts; `trails look --path` finds the ones that mention a path.
+func (fr *filesReader) coverSource(ctx context.Context, withStale bool) *coverSource {
+	t := signTree{root: "root", parent: map[string]string{"root": ""}, title: map[string]string{"root": fr.root}}
+	known := map[string]bool{"root": true}
+	for _, si := range fr.ix.SignList() {
+		t.parent[si.ID], t.title[si.ID] = si.Parent, si.Title
+		known[si.ID] = true
+	}
+	src := &coverSource{tree: t}
+	for _, d := range fr.liveEntries() {
+		sign := fr.signOf(d, known)
+		for _, a := range d.Anchors {
+			switch a.Type {
+			case "file", "range", "dir":
+				ap := strings.TrimSuffix(path.Clean(a.Path), "/")
+				src.live = append(src.live, anchor.Live{EntryID: d.ID, ReadWhen: d.ReadWhen, SignID: sign, Type: a.Type, Path: ap, CreatedAt: d.Created})
+				src.placed = append(src.placed, coveredAnchor{ap, sign})
+			}
+		}
+		if !withStale {
+			continue
+		}
+		if _, failed := fr.check(ctx, d); len(failed) > 0 {
+			labels := make([]string, len(failed))
+			for i, f := range failed {
+				labels[i] = f.Label()
+			}
+			titles := make([]string, 0, 4)
+			for _, st := range fr.ix.SignPath(sign, fr.root) {
+				titles = append(titles, st.Title)
+			}
+			src.stale = append(src.stale, coverageStale{ID: d.ID, Title: d.Title, Sign: sign, SignPath: titles, FailedAnchors: labels})
+		}
+	}
+	for _, dir := range []string{"plans", "decisions"} {
+		for _, d := range fr.ix.Typed(dir) {
+			if st := fr.ix.State(d); st != "live" && st != "waiting" {
+				continue
+			}
+			for _, r := range d.Refs {
+				if r.Key != "changes" || r.Kind != "code" {
+					continue
+				}
+				typ, p := "file", path.Clean(r.ID)
+				if fi, err := os.Stat(filepath.Join(fr.ix.Root, filepath.FromSlash(p))); strings.HasSuffix(r.ID, "/") || err == nil && fi.IsDir() {
+					typ = "dir"
+				}
+				src.live = append(src.live, anchor.Live{EntryID: d.Ref(), ReadWhen: d.ReadWhen, SignID: "root", Type: typ, Path: p, CreatedAt: d.Created})
+			}
+		}
+	}
+	return src
 }

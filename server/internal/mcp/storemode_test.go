@@ -121,8 +121,8 @@ func TestACheckoutThatSaysFilesTakesNoWriteIntoTheDatabase(t *testing.T) {
 	a.refused("write_sign", map[string]any{"parent_sign_id": "root", "title": "Billing"}, "store_files")
 	a.refused("confirm", map[string]any{"entry_id": entry}, "store_files")
 	// A tool that does not read the files yet says where its answer came from.
-	if got := storeOf(t, a.ok("coverage", map[string]any{})); !strings.Contains(got, "does not read .trail/ files yet") {
-		t.Errorf("coverage store = %q", got)
+	if got := storeOf(t, a.ok("session_end", map[string]any{})); !strings.Contains(got, "does not read .trail/ files yet") {
+		t.Errorf("session_end store = %q", got)
 	}
 }
 

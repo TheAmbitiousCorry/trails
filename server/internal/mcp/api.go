@@ -167,7 +167,9 @@ func hookJSONMiss(reg *project.Registry, empty any, h func(context.Context, *pro
 		case miss != nil:
 			mctx := r.Context()
 			if p != nil {
-				mctx = view.With(mctx, p.BaseViewer(mctx))
+				bv := p.BaseViewer(mctx)
+				bv.Store = p.StoreOf("")
+				mctx = view.With(mctx, bv)
 			}
 			out, err = miss(mctx, p, in)
 		}
@@ -225,7 +227,7 @@ func preRead(ctx context.Context, st *project.Project, sid string, in map[string
 	if err != nil {
 		return nil, err
 	}
-	anchors, err := anchoringEntries(ctx, st.DB(), scope, rel)
+	anchors, err := anchoringFor(ctx, st, scope, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +280,7 @@ func preReadMiss(ctx context.Context, p *project.Project, in map[string]any) (an
 	if err != nil {
 		return nil, err
 	}
-	anchors, err := anchoringEntries(ctx, p.DB(), scope, repoRelative(p.Paths(), path))
+	anchors, err := anchoringFor(ctx, p, scope, repoRelative(p.Paths(), path))
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +309,7 @@ func offTrail(ctx context.Context, st *project.Project, sid string, in map[strin
 	if err != nil {
 		return nil, err
 	}
-	sp, found, err := anchoredEntry(ctx, st.DB(), scope, rel)
+	sp, found, err := anchoredFor(ctx, st, scope, rel)
 	if err != nil || !found {
 		return struct{}{}, err
 	}
@@ -333,7 +335,7 @@ func edited(ctx context.Context, st *project.Project, sid string, in map[string]
 	if err != nil {
 		return nil, err
 	}
-	all, err := anchoringEntries(ctx, st.DB(), scope, rel)
+	all, err := anchoringFor(ctx, st, scope, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -360,6 +362,22 @@ func anchoringEntries(ctx context.Context, db *sql.DB, scope anchor.Scope, rel s
 	if err != nil {
 		return nil, err
 	}
+	return coveringOf(live, scope, rel), nil
+}
+
+// anchoringFor is anchoringEntries for the call's own map: the checkout's files when it keeps its map there, else the database.
+func anchoringFor(ctx context.Context, p *project.Project, scope anchor.Scope, rel string) ([]signpost, error) {
+	if !onFiles(ctx) {
+		return anchoringEntries(ctx, p.DB(), scope, rel)
+	}
+	var live []anchor.Live
+	if err := withFiles(ctx, p, func(fr *filesReader) error { live = fr.coverSource(ctx, false).live; return nil }); err != nil {
+		return nil, err
+	}
+	return coveringOf(live, scope, rel), nil
+}
+
+func coveringOf(live []anchor.Live, scope anchor.Scope, rel string) []signpost {
 	seen := map[string]bool{}
 	var out []signpost
 	for _, a := range live {
@@ -368,7 +386,7 @@ func anchoringEntries(ctx context.Context, db *sql.DB, scope anchor.Scope, rel s
 			out = append(out, signpost{a.EntryID, a.ReadWhen})
 		}
 	}
-	return out, nil
+	return out
 }
 
 // repoRelative reports p relative to the first bound checkout that contains it, else as given.
@@ -390,6 +408,24 @@ func anchoredEntry(ctx context.Context, db *sql.DB, scope anchor.Scope, rel stri
 	if err != nil {
 		return signpost{}, false, err
 	}
+	sp, ok := deepestCover(live, scope, rel)
+	return sp, ok, nil
+}
+
+// anchoredFor is anchoredEntry for the call's own map, see anchoringFor.
+func anchoredFor(ctx context.Context, p *project.Project, scope anchor.Scope, rel string) (signpost, bool, error) {
+	if !onFiles(ctx) {
+		return anchoredEntry(ctx, p.DB(), scope, rel)
+	}
+	var live []anchor.Live
+	if err := withFiles(ctx, p, func(fr *filesReader) error { live = fr.coverSource(ctx, false).live; return nil }); err != nil {
+		return signpost{}, false, err
+	}
+	sp, ok := deepestCover(live, scope, rel)
+	return sp, ok, nil
+}
+
+func deepestCover(live []anchor.Live, scope anchor.Scope, rel string) (signpost, bool) {
 	var best signpost
 	bestLen := -1
 	for _, a := range live {
@@ -397,13 +433,13 @@ func anchoredEntry(ctx context.Context, db *sql.DB, scope anchor.Scope, rel stri
 			continue
 		}
 		if a.Type != "dir" {
-			return signpost{a.EntryID, a.ReadWhen}, true, nil
+			return signpost{a.EntryID, a.ReadWhen}, true
 		}
 		if len(a.Path) > bestLen {
 			best, bestLen = signpost{a.EntryID, a.ReadWhen}, len(a.Path)
 		}
 	}
-	return best, bestLen >= 0, nil
+	return best, bestLen >= 0
 }
 
 type gapRef struct {
