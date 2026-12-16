@@ -260,6 +260,9 @@ func cleanList(in []string) []string {
 func (w *writer) schema(ctx context.Context) (*trail.Refusal, error) {
 	r := w.req
 	var problems []string
+	if strings.Contains(r.Body, "]("+doc.PrivatePrefix) {
+		return refusal("private", "the body links a private note, kept on this machine only: an entry that links it would dangle for everyone else. Link a committed entry, or put the words in this entry"), nil
+	}
 	if _, ok := defaultCaps[r.Kind]; !ok {
 		problems = append(problems, fmt.Sprintf("kind %q is not one of summary, decision, procedure, example, render, reference", r.Kind))
 	}
@@ -317,6 +320,9 @@ func (w *writer) schema(ctx context.Context) (*trail.Refusal, error) {
 		w.bodyMD = bodyText(md)
 	}
 	for _, id := range append(append([]string{}, r.Requires...), r.SeeAlso...) {
+		if strings.HasPrefix(id, doc.PrivatePrefix) {
+			return refusal("private", "%q is a private note, kept on this machine only: an entry that links it would dangle for everyone else, and no entry links a private note, this machine's included. Link a committed entry, or put the words in this entry", id), nil
+		}
 		if d, _, err := w.ix.Resolve(id); err != nil || d == nil || d.Dir != "entries" || !idRe.MatchString(id) {
 			return refusal("unknown_entry", "linked entry %q does not exist; entry ids come from a sign or a read", id), nil
 		}

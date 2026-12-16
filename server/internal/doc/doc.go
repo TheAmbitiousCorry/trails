@@ -223,6 +223,7 @@ func ParseAt(path_ string, src []byte, format int) (*Doc, []Problem) {
 		return d, p.ps
 	}
 	d.Body = strings.TrimSpace(strings.Join(lines[end+1:], "\n"))
+	p.privateLinks(lines[end+1:], end+2)
 	if _, typed := kindKeys[d.Dir]; typed {
 		if d.Dir == "plans" {
 			p.steps(lines[end+1:], end+2)
@@ -592,6 +593,10 @@ func (p *parser) links(n *yaml.Node) {
 			continue
 		}
 		for _, id := range p.strList(v, "links."+k.Value) {
+			if strings.HasPrefix(id, PrivatePrefix) {
+				p.add(ln(v), "bad_link", Error, "%s", privateWhy(id))
+				continue
+			}
 			if !idRe.MatchString(id) {
 				p.add(ln(v), "bad_link", Error, "link target %q is not an id", id)
 				continue
@@ -678,4 +683,31 @@ func (d *Doc) Section(id string) *Section {
 		return d.Section(slug)
 	}
 	return nil
+}
+
+// privateLinks reports a Markdown link in the body whose target is a private note, outside code fences: the same reason as a link key, so `trails check` says it on every machine, with or without the private folder.
+func (p *parser) privateLinks(body []string, first int) {
+	var open byte
+	openLen := 0
+	for i, l := range body {
+		if ch, n, rest, ok := fence(l); ok {
+			switch {
+			case open == 0:
+				open, openLen = ch, n
+			case ch == open && n >= openLen && rest == "":
+				open = 0
+			}
+			continue
+		}
+		if open != 0 {
+			continue
+		}
+		if at := strings.Index(l, "]("+PrivatePrefix); at >= 0 {
+			target := l[at+2:]
+			if end := strings.IndexAny(target, ") \t"); end >= 0 {
+				target = target[:end]
+			}
+			p.add(first+i, "private_link", Error, "%s", privateWhy(target))
+		}
+	}
 }

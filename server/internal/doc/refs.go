@@ -29,10 +29,24 @@ func (r Ref) String() string {
 // RefKinds are the words before the colon that name what a link points at.
 var RefKinds = map[string]bool{"plan": true, "roadmap": true, "decision": true, "entry": true, "spec": true, "code": true}
 
+// PrivatePrefix names a note kept on one machine wherever it is served, the way plan: names a plan: `private:<id>`. A bare id always means the committed entry, so a private note with the same id as a committed one is a different document.
+const PrivatePrefix = "private:"
+
+// IsPrivate reports whether d is a private note as served: its ID carries PrivatePrefix. The index never holds one.
+func IsPrivate(d *Doc) bool { return d != nil && strings.HasPrefix(d.ID, PrivatePrefix) }
+
+// privateWhy is the reason a committed file cannot name a private note.
+func privateWhy(raw string) string {
+	return "a committed file cannot link to " + raw + ": a private note exists on one machine only, so the link would dangle for everyone else; link a committed entry, or put the words in this file"
+}
+
 // ParseRef reads one link. The second result says what is wrong with it, or is "" when it parses; a ref that is wrong still comes back with what could be read.
 func ParseRef(raw string) (Ref, string) {
 	raw = strings.TrimSpace(raw)
 	r := Ref{Raw: raw}
+	if strings.HasPrefix(raw, PrivatePrefix) {
+		return r, privateWhy(raw)
+	}
 	kind, rest, typed := strings.Cut(raw, ":")
 	if !typed || !RefKinds[kind] {
 		if typed && idRe.MatchString(kind) && !strings.ContainsAny(raw, " ") {

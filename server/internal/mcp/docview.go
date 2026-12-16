@@ -75,6 +75,9 @@ func lookPath(ctx context.Context, fr *filesReader, raw string) (pathOut, error)
 		}
 		out.Entries = append(out.Entries, pathHit{ID: d.ID, Title: d.Title, ReadWhen: d.ReadWhen, Tier: fr.Tier(ctx, d)})
 	}
+	for _, d := range fr.PrivateOn(rel) {
+		out.Entries = append(out.Entries, pathHit{ID: d.ID, Title: d.Title, ReadWhen: d.ReadWhen, Tier: "provisional"})
+	}
 	for _, sh := range h.Sections {
 		out.Sections = append(out.Sections, pathHit{ID: sh.Doc.ID + "#" + sh.Section.ID, Title: sh.Doc.Title, Heading: strings.TrimSpace(sh.Section.Heading),
 			Names: sh.Via, Folder: sh.Via != rel && sh.Via != rel+"/"})

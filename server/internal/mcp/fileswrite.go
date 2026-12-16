@@ -91,6 +91,10 @@ func writeFiles(ctx context.Context, p *project.Project, in writeIn) (*sdk.CallT
 	req := mapwrite.WriteRequest{Actor: in.SessionID, Sign: in.ParentSignID, Kind: in.Kind, Title: in.Title, ReadWhen: in.ReadWhen, Body: in.Body,
 		Tags: in.Tags, Requires: in.Requires, SeeAlso: in.SeeAlso, DecidedBy: in.DecidedBy, DecidedAt: in.DecidedAt, EntryID: strings.TrimSpace(in.EntryID),
 		Base: in.Base, Resolution: in.Resolution, DistinctReason: in.DistinctReason, Private: in.Private}
+	// a note is named private:<id> wherever it is served, so that is also how an update names it
+	if id, ok := strings.CutPrefix(req.EntryID, doc.PrivatePrefix); ok {
+		req.EntryID, req.Private = id, true
+	}
 	if in.Anchors != nil {
 		req.Anchors = []anchor.Anchor{}
 	}
@@ -100,6 +104,9 @@ func writeFiles(ctx context.Context, p *project.Project, in writeIn) (*sdk.CallT
 	res, err := mapwrite.Write(ctx, filesEnv(ctx, p), req)
 	if err != nil {
 		return nil, writeOut{}, err
+	}
+	if res.Private && res.EntryID != "" {
+		res.EntryID = doc.PrivatePrefix + res.EntryID
 	}
 	if res.Conflict != nil || !res.Merged && res.Refusal == nil {
 		trail.SetTarget(ctx, res.EntryID)

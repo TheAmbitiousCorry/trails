@@ -3,6 +3,7 @@ package filesview
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -19,6 +20,8 @@ type Reader struct {
 	Ix      *index.Index
 	Checker anchor.Checker
 	Root    string // the root sign's title
+	// Private is this machine's private notes, served as `private:<id>` (mapwrite.ServedNotes). Only the MCP's serving path sets it, and only search, look and read look at it: the index never holds them, so nothing that counts, checks, lists or covers sees one.
+	Private []*doc.Doc
 	tiers   map[*doc.Doc]string
 }
 
@@ -67,6 +70,9 @@ func (r *Reader) Tier(ctx context.Context, d *doc.Doc) string {
 	if doc.UnitOf(d).Kind == "" {
 		return ""
 	}
+	if doc.IsPrivate(d) {
+		return "provisional"
+	}
 	if t, ok := r.tiers[d]; ok {
 		return t
 	}
@@ -90,6 +96,30 @@ func (r *Reader) Drift(ctx context.Context, d *doc.Doc) []drift.Finding {
 		return nil
 	}
 	return drift.Check(ctx, r.Checker, drift.Default, d.Anchors, t.Seen)
+}
+
+// Resolve is Ix.Resolve plus the private notes: `private:<id>` names this machine's note and a bare id the committed entry, never the other way.
+func (r *Reader) Resolve(ref string) (*doc.Doc, *doc.Section, error) {
+	if strings.HasPrefix(ref, doc.PrivatePrefix) {
+		for _, d := range r.Private {
+			if d.ID == ref {
+				return d, nil, nil
+			}
+		}
+		return nil, nil, fmt.Errorf("there is no private note %s on this machine", ref)
+	}
+	return r.Ix.Resolve(ref)
+}
+
+// PrivateOn is the private notes anchored on p (relative to the checkout, clean). look(path) names them; they never count as coverage.
+func (r *Reader) PrivateOn(p string) []*doc.Doc {
+	var out []*doc.Doc
+	for _, d := range r.Private {
+		if index.AnchoredOn(d, p) {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // Chain is d's prerequisites from its requires links, transitively, depth first with the earliest first. A link to an entry the checkout lacks is skipped; trails check reports it.
@@ -167,6 +197,18 @@ func (fr *Reader) Snapshot(ctx context.Context) (signs.Snapshot, map[string]*doc
 	return fr.snapshot(ctx, false)
 }
 
+// SnapshotForLook is SnapshotWithDocuments plus the private notes, each under its sign as an entry named `private:<id>`: what look shows. The counts of session_start and the coverage calls never take this one.
+func (fr *Reader) SnapshotForLook(ctx context.Context) (signs.Snapshot, map[string]*doc.Doc) {
+	s, byID := fr.snapshot(ctx, true)
+	known := fr.Known()
+	for _, d := range fr.Private {
+		byID[d.ID] = d
+		s.Entries = append(s.Entries, signs.EntrySpec{ID: d.ID, SignID: fr.SignOf(d, known), Kind: d.Kind, Title: d.Title, ReadWhen: d.ReadWhen,
+			Tags: append([]string{}, d.Tags...), Text: paragraphs(d.Body)})
+	}
+	return s, byID
+}
+
 // SnapshotWithDocuments is Snapshot plus the live decisions, each as an entry of the kind signs.DocumentsKind under its sign and keyed by its ref (decision:<id>), so a sign shows them as one edge. Plans and roadmap items hang under no sign.
 func (fr *Reader) SnapshotWithDocuments(ctx context.Context) (signs.Snapshot, map[string]*doc.Doc) {
 	return fr.snapshot(ctx, true)
@@ -229,7 +271,7 @@ func (fr *Reader) snapshot(ctx context.Context, withDocs bool) (signs.Snapshot, 
 // SearchHits are the good matches of query across entries, plans, roadmap items, decisions and the sections of the docs folders, best first, at most limit, as the database's search shapes a hit. A dormant entry is never one. A section or plan has no tier and an empty sign path; its id is the ref `read` takes.
 func (r *Reader) SearchHits(ctx context.Context, query string, limit int) []search.Hit {
 	out := []search.Hit{}
-	all, err := r.Ix.Search(query, "")
+	all, err := r.Ix.SearchWith(query, "", r.Private)
 	if err != nil {
 		return out
 	}

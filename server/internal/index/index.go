@@ -585,22 +585,29 @@ func (ix *Index) LookPath(p string) Hits {
 			}
 			continue
 		}
-		for _, a := range d.Anchors {
-			ok := false
-			switch a.Type {
-			case "file", "range":
-				ok = path.Clean(a.Path) == p
-			case "dir":
-				ok = p == path.Clean(a.Path) || strings.HasPrefix(p, path.Clean(a.Path)+"/")
-			}
-			if ok {
-				h.Entries = append(h.Entries, d)
-				break
-			}
+		if AnchoredOn(d, p) {
+			h.Entries = append(h.Entries, d)
 		}
 	}
 	h.Sections = append(h.Sections, folder...)
 	return h
+}
+
+// AnchoredOn reports whether d has a file or range anchor on p, or a dir anchor on p or a folder above it. p is clean and relative to the checkout root.
+func AnchoredOn(d *doc.Doc, p string) bool {
+	for _, a := range d.Anchors {
+		switch a.Type {
+		case "file", "range":
+			if path.Clean(a.Path) == p {
+				return true
+			}
+		case "dir":
+			if p == path.Clean(a.Path) || strings.HasPrefix(p, path.Clean(a.Path)+"/") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func pathByte(c byte) bool {

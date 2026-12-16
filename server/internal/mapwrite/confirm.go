@@ -36,6 +36,9 @@ func confirm(ctx context.Context, env Env, who signer, ref string, retract bool)
 	if r := secretRefusal([]field{{"entry_id", ref}}); r != nil {
 		return ConfirmResult{}, r
 	}
+	if strings.HasPrefix(ref, doc.PrivatePrefix) {
+		return ConfirmResult{}, refusal("private", "%s is one person's note kept on this machine, always shown as provisional; a confirmation vouches for what the whole project keeps, so it cannot name it. To share it, write it as a committed entry (write without private), then confirm that", ref)
+	}
 	if !retract && env.Fetcher != nil {
 		urls, err := confirmURLs(env, ref)
 		if err != nil {

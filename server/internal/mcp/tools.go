@@ -23,7 +23,7 @@ import (
 )
 
 // Contract is the tool-surface version returned by session_start.
-const Contract = 11
+const Contract = 12
 
 // sessionNote is returned by every session_start: the session is the agent's for as long as it works, and each task is recorded in it.
 const sessionNote = "This session is yours until you stop working. Keep session_id and pass it on every call; start each next task with session_start, which records it in this same session (pass session_id again if you have no runtime_session_id). session_end ends the task, never the session."
@@ -83,7 +83,7 @@ type sessionStartOut struct {
 
 type readIn struct {
 	SessionID string `json:"session_id" jsonschema:"the id session_start returned"`
-	EntryID   string `json:"entry_id" jsonschema:"an entry id; where the map is in .trail/ files also plan:<id>, roadmap:<id>, decision:<id> or a docs file path, any of them with #section"`
+	EntryID   string `json:"entry_id" jsonschema:"an entry id; where the map is in .trail/ files also plan:<id>, roadmap:<id>, decision:<id>, private:<id> (a note kept on this machine: one person's, always provisional, never confirmed) or a docs file path, any of them with #section"`
 	Depth     string `json:"depth,omitempty" jsonschema:"summary (first paragraph) or full; default summary"`
 }
 
@@ -245,7 +245,7 @@ type writeIn struct {
 	DistinctReason string     `json:"distinct_reason,omitempty" jsonschema:"required with resolution distinct: why this is not the same entry"`
 	Staged         bool       `json:"staged,omitempty" jsonschema:"true holds an entry that has no anchors on this checkout's branch until the branch lands; entries with anchors are staged by what they anchor"`
 	Base           string     `json:"base,omitempty" jsonschema:"where the map is .trail/ files: the base a read of entry_id returned (any depth); required for an update, refused stale_edit without it or when the file changed since. With resolution replace on a copy linked conflicts_with it retires the original"`
-	Private        bool       `json:"private,omitempty" jsonschema:"where the map is .trail/ files: write a note kept on this machine only, never in the checkout"`
+	Private        bool       `json:"private,omitempty" jsonschema:"where the map is .trail/ files: write a note kept on this machine only, never in the checkout. Search, look and read on this machine then return it as private:<id>, and entry_id private:<id> updates it; no committed entry links it"`
 }
 
 func (w writeIn) Call() trail.Call {

@@ -9,7 +9,7 @@ import (
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
 )
 
-// PrivateNotes lists the notes kept on this machine under env.Private, newest first. The index never reads them: they are not the project's map, and only the person who wrote one sees it, here. A file that does not parse is left out.
+// PrivateNotes lists the notes kept on this machine under env.Private, newest first. The index never reads them and nothing committed names them: they are not the project's map. Only this machine serves them, as `private:<id>` and always provisional (see ServedNotes). A file that does not parse is left out.
 func PrivateNotes(env Env) ([]*doc.Doc, error) {
 	if env.Private == "" {
 		return nil, nil
@@ -47,4 +47,13 @@ func PrivateNotes(env Env) ([]*doc.Doc, error) {
 // PrivatePath is where a private note's file is.
 func PrivatePath(env Env, id string) string {
 	return filepath.Join(env.Private, "entries", id+".md")
+}
+
+// ServedNotes are the private notes as the serving path shows them: each under the id `private:<id>`, so a bare id still means the committed entry of that name and a confirmation has something to refuse. They are parsed fresh from the files on every call and never enter an index, so index.md, check, export and every count stay without them.
+func ServedNotes(env Env) ([]*doc.Doc, error) {
+	notes, err := PrivateNotes(env)
+	for _, d := range notes {
+		d.ID = doc.PrivatePrefix + d.ID
+	}
+	return notes, err
 }

@@ -215,7 +215,7 @@ const isDuplicate = () => !!failed.value && 'rule' in failed.value && failed.val
         <button type="button" class="btn" :disabled="saving" @click="save()">Save with this choice</button>
       </fieldset>
 
-      <label v-if="create" class="move-item keep-here"><input v-model="keepHere" type="checkbox" />Keep on this machine. The note is saved outside the repository, so it is never committed or shared, and only this page lists it.</label>
+      <label v-if="create" class="move-item keep-here"><input v-model="keepHere" type="checkbox" />Keep on this machine. The note is saved outside the repository, so it is never committed or shared. Agents on this machine find it as private:&lt;id&gt;, always as provisional.</label>
 
       <RefusalNotice v-if="failed" ref="alertBox" :value="failed" />
 

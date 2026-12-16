@@ -259,7 +259,7 @@ func unspaced(w string) bool {
 }
 
 // units are the searchable pieces: every entry whole, and every section of every plain file, limited to the document `in` names when it is not empty.
-func (ix *Index) units(in string) ([]*unit, error) {
+func (ix *Index) units(in string, extra []*doc.Doc) ([]*unit, error) {
 	var units []*unit
 	var ids []string
 	var only *doc.Doc
@@ -302,16 +302,24 @@ func (ix *Index) units(in string) ([]*unit, error) {
 			units = append(units, newUnit(SearchHit{Doc: d, Section: s}, s.Heading, d.Title+" "+stem, s.Body, s.Text, s.Line, 1))
 		}
 	}
+	if in == "" {
+		for _, d := range extra {
+			units = append(units, newUnit(SearchHit{Doc: d}, d.Title, d.ReadWhen, d.Body, d.Raw, 1, 0))
+		}
+	}
 	return units, nil
 }
 
-// Search ranks the sections of every plain file, and every entry, against a query by word matching: the content words of the query, code-like tokens kept whole, quoted phrases and the whole query as a phrase, scored like BM25 over each section with extra weight for the heading and for the file's title and name, times the square of the share of words found. A hit is Good when it holds at least 60% of the query's words, or a whole code-like token or phrase of it. in limits it to one document. It reads only the loaded files.
-func (ix *Index) Search(query, in string) ([]SearchHit, error) {
+// Search is SearchWith with nothing extra.
+func (ix *Index) Search(query, in string) ([]SearchHit, error) { return ix.SearchWith(query, in, nil) }
+
+// SearchWith ranks the sections of every plain file, and every entry plus the extra documents (served notes the index does not hold: it never stores them), against a query by word matching: the content words of the query, code-like tokens kept whole, quoted phrases and the whole query as a phrase, scored like BM25 over each section with extra weight for the heading and for the file's title and name, times the square of the share of words found. A hit is Good when it holds at least 60% of the query's words, or a whole code-like token or phrase of it. in limits it to one document. It reads only the loaded files.
+func (ix *Index) SearchWith(query, in string, extra []*doc.Doc) ([]SearchHit, error) {
 	terms := parseQuery(query)
 	if len(terms) == 0 {
 		return nil, fmt.Errorf("no words to search for")
 	}
-	units, err := ix.units(in)
+	units, err := ix.units(in, extra)
 	if err != nil {
 		return nil, err
 	}
@@ -519,7 +527,7 @@ func (ix *Index) Nearest(query string, k int) []SearchHit {
 			seen[h.Ref()] = true
 		}
 	}
-	units, _ := ix.units("")
+	units, _ := ix.units("", nil)
 	q := trigrams(alnumNorm(query))
 	type scored struct {
 		h SearchHit

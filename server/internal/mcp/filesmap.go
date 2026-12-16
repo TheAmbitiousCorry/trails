@@ -12,6 +12,7 @@ import (
 	"github.com/TheAmbitiousCorry/trails/internal/doc"
 	"github.com/TheAmbitiousCorry/trails/internal/filesview"
 	"github.com/TheAmbitiousCorry/trails/internal/index"
+	"github.com/TheAmbitiousCorry/trails/internal/mapwrite"
 	"github.com/TheAmbitiousCorry/trails/internal/project"
 	"github.com/TheAmbitiousCorry/trails/internal/signs"
 	"github.com/TheAmbitiousCorry/trails/internal/trail"
@@ -27,7 +28,10 @@ func withFiles(ctx context.Context, p *project.Project, fn func(fr *filesReader)
 		base := p.Checker()
 		checker := anchor.Checker{Repo: ix.Root, Fetcher: base.Fetcher, Paths: base.Paths}
 		root := filepath.Base(p.Repo())
-		return fn(&filesReader{Reader: filesview.New(ix, checker, root), ix: ix, checker: checker, root: root})
+		r := filesview.New(ix, checker, root)
+		// every session of the project on this machine reads the same notes, the primary's and a worktree's alike; the index never holds them
+		r.Private, _ = mapwrite.ServedNotes(filesEnv(ctx, p))
+		return fn(&filesReader{Reader: r, ix: ix, checker: checker, root: root})
 	})
 }
 
@@ -53,7 +57,7 @@ func lookFiles(ctx context.Context, p *project.Project, in lookIn) (any, error) 
 			v = virtual
 			return nil
 		}
-		snap, _ := fr.SnapshotWithDocuments(ctx)
+		snap, _ := fr.SnapshotForLook(ctx)
 		var err error
 		v, err = signs.LookFrom(signs.LookRequest{SignID: in.SignID, EntryID: in.EntryID, Tag: in.Tag, Kind: in.Kind,
 			Within: in.Within, Depth: in.Depth, TaskType: in.TaskType}, snap)
@@ -143,7 +147,7 @@ func searchFiles(ctx context.Context, p *project.Project, in searchIn, limit int
 		}
 		for _, h := range fr.SearchHits(ctx, in.Query, limit) {
 			hit := searchHit{Hit: h}
-			if d, _, err := fr.ix.Resolve(h.EntryID); err == nil && typedDir(d) {
+			if d, _, err := fr.Resolve(h.EntryID); err == nil && typedDir(d) {
 				hit.State, hit.Vouch = fr.ix.Label(d), fr.ix.Vouch(d)
 			} else if err == nil && d.Dir == "entries" {
 				for _, c := range fr.Chain(d) {

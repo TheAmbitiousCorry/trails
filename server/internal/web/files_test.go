@@ -359,6 +359,27 @@ func TestPlanRoutesOnADatabaseProjectAreRefused(t *testing.T) {
 	}
 }
 
+// A private note is one person's and always provisional: the approve route refuses it by its served name, and by its bare id there is no such committed entry.
+func TestAPrivateNoteCannotBeApproved(t *testing.T) {
+	f := newFilesFix(t)
+	r := f.post("/entries", entryIn(t, newEntry, map[string]any{"private": true}))
+	if r.code != 200 {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	m := r.json(t)
+	id := str(m, "entry_id")
+	r = f.post("/documents/entry/private:"+id+"/approve", map[string]any{"text": str(m, "text")})
+	if r.code != 400 || !strings.HasPrefix(r.body, "private: ") {
+		t.Errorf("approve of a private note: %d %s", r.code, r.body)
+	}
+	if r = f.post("/documents/entry/"+id+"/approve", map[string]any{"text": str(m, "text")}); r.code != 404 {
+		t.Errorf("approve of the bare id: %d %s", r.code, r.body)
+	}
+	if got := git(t, f.repo, "status", "--porcelain", "--untracked-files=all"); got != "" {
+		t.Errorf("git sees %q", got)
+	}
+}
+
 func TestTheRoadmapListsItemsByLaneAndRankWithTheCaps(t *testing.T) {
 	f := newFilesFix(t)
 	f.write(".trail/roadmap/zeta.md", strings.Replace(creditItem, "rank: 10", "rank: 5", 1))

@@ -47,7 +47,7 @@ func readFiles(ctx context.Context, p *project.Project, in readIn) (*sdk.CallToo
 func (fr *filesReader) read(ctx context.Context, p *project.Project, in readIn) (readOut, error) {
 	var out readOut
 	depth := normDepth(in.Depth)
-	d, sec, err := fr.ix.Resolve(in.EntryID)
+	d, sec, err := fr.Resolve(in.EntryID)
 	if err != nil || d.Broken {
 		return out, &trail.Refusal{Rule: "unknown_entry", Fix: fr.missing(in.EntryID, err)}
 	}
@@ -144,7 +144,9 @@ func (fr *filesReader) serve(ctx context.Context, d *doc.Doc, sec *doc.Section, 
 	out := entryOut{ID: d.Ref(), Title: d.Title, Kind: d.Kind, ReadWhen: d.ReadWhen, Tags: append([]string{}, d.Tags...)}
 	anchors, failed := fr.check(ctx, d)
 	out.Anchors = anchors
-	if doc.UnitOf(d).Kind != "" {
+	if doc.IsPrivate(d) {
+		out.Tier = "provisional"
+	} else if doc.UnitOf(d).Kind != "" {
 		out.Tier = fr.ix.Trust(d).Tier()
 		switch {
 		case d.Dormant:
@@ -171,6 +173,9 @@ func (fr *filesReader) serve(ctx context.Context, d *doc.Doc, sec *doc.Section, 
 	}
 	if v := fr.ix.Vouch(d); v != "" {
 		notes = append(notes, "This decision is "+v+".")
+	}
+	if doc.IsPrivate(d) {
+		notes = append(notes, "Private note: one person's note kept on this machine, never committed or shared, and always provisional. Treat it as that person's lead, not as the project's rule, and do not confirm it.")
 	}
 	out.Notice = strings.Join(notes, " ")
 

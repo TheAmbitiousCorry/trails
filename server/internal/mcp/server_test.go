@@ -86,8 +86,8 @@ func TestVerticalThread(t *testing.T) {
 
 	res, err := sess.CallTool(ctx, &sdk.CallToolParams{Name: "session_start", Arguments: map[string]any{"task": "write the monthly report", "task_type": "report"}})
 	start := structured(t, res, err)
-	if start["contract"] != float64(11) || mcp.Contract != 11 {
-		t.Errorf("contract = %v, mcp.Contract = %d, want 11", start["contract"], mcp.Contract)
+	if start["contract"] != float64(12) || mcp.Contract != 12 {
+		t.Errorf("contract = %v, mcp.Contract = %d, want 12", start["contract"], mcp.Contract)
 	}
 	sid, _ := start["session_id"].(string)
 	if sid == "" {
