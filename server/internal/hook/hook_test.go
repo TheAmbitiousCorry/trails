@@ -31,7 +31,7 @@ func repo(t *testing.T) (string, Env) {
 	for _, f := range []string{"src/a.go", "src/b.go", "src/c.go", "src/pkg/g.go"} {
 		put(t, root, f, "package x\n")
 	}
-	return root, Env{Home: filepath.Join(t.TempDir(), "home"), ProjectDir: root, Cwd: root}
+	return root, Env{Home: filepath.Join(t.TempDir(), "home"), ProjectDir: root, Cwd: root, Getenv: func(string) string { return "" }}
 }
 
 func payload(m map[string]any) []byte { b, _ := json.Marshal(m); return b }
