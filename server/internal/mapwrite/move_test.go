@@ -83,6 +83,50 @@ func TestMoveRenamesAUnitAndEveryLinkToIt(t *testing.T) {
 	}
 }
 
+// prune removes a dormant or superseded entry with its confirm and history files and drops links to it, and refuses one another entry requires, one with comments, one with uncommitted changes, or a live one.
+func TestPruneRemovesOnlyWhatNothingNeeds(t *testing.T) {
+	top := t.TempDir()
+	moveFixture(top)
+	env := Env{Top: top}
+	if _, err := Prune(ctx, env, []string{"void-rules"}); err == nil {
+		t.Fatal("a live entry was pruned")
+	}
+	p := filepath.Join(top, ".trail/entries/void-rules.md")
+	b, _ := os.ReadFile(p)
+	os.WriteFile(p, []byte(strings.Replace(string(b), "read_when:", "dormant: true\nread_when:", 1)), 0o644)
+	cs, _ := PruneList(ctx, env)
+	if len(cs) != 1 || cs[0].ID != "void-rules" || cs[0].Why != "dormant" || !strings.Contains(cs[0].Blocked, "requires") {
+		t.Fatalf("candidates %+v", cs)
+	}
+	if _, err := Prune(ctx, env, []string{"void-rules"}); err == nil || !strings.Contains(err.Error(), "requires") {
+		t.Fatalf("prune of a required entry: %v", err)
+	}
+	cn := filepath.Join(top, ".trail/entries/credit-notes.md")
+	b, _ = os.ReadFile(cn)
+	os.WriteFile(cn, []byte(strings.Replace(string(b), "requires: [void-rules], ", "", 1)), 0o644)
+	os.WriteFile(filepath.Join(top, ".trail/plans/refunds.md"), []byte(strings.Replace(mustRead(t, top, ".trail/plans/refunds.md"), "changes: [void-rules, entry:void-rules]\n", "", 1)), 0o644)
+	if _, err := Prune(ctx, env, []string{"void-rules"}); err == nil || !strings.Contains(err.Error(), "comments") {
+		t.Fatalf("prune of an entry with comments: %v", err)
+	}
+	os.Remove(filepath.Join(top, ".trail/comments/entry/void-rules.jsonl"))
+	if _, err := Prune(ctx, env, []string{"void-rules"}); err == nil || !strings.Contains(err.Error(), "git does not hold") {
+		t.Fatalf("prune of an uncommitted entry: %v", err)
+	}
+	git(t, top, "add", "-A")
+	git(t, top, "commit", "-qm", "dormant")
+	files, err := Prune(ctx, env, []string{"void-rules"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(files, " ") != ".trail/confirm/entry/void-rules.jsonl .trail/entries/credit-notes.md .trail/entries/void-rules.md .trail/history/entry/void-rules.jsonl" {
+		t.Errorf("files %v", files)
+	}
+	if b := mustRead(t, top, ".trail/entries/credit-notes.md"); strings.Contains(b, "void-rules") || strings.Contains(b, "links") {
+		t.Errorf("credit-notes still links it:\n%s", b)
+	}
+	checkClean(t, top)
+}
+
 func mustRead(t *testing.T, top, rel string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(top, rel))
@@ -92,14 +136,28 @@ func mustRead(t *testing.T, top, rel string) string {
 	return string(b)
 }
 
+func pruneFixture(dir string) {
+	moveFixture(dir)
+	cmd := exec.Command("sh", "-c", `sed -i 's/^read_when: you void an invoice$/dormant: true\nread_when: you void an invoice/' .trail/entries/void-rules.md && sed -i 's/requires: \[void-rules\], //' .trail/entries/credit-notes.md && sed -i '/^changes:/d' .trail/plans/refunds.md && rm .trail/comments/entry/void-rules.jsonl && git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m dormant`)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		panic(string(out))
+	}
+}
+
 func init() {
 	helperOps["mv"] = func(top, _ string) error {
 		_, err := Move(context.Background(), Env{Top: top}, "void-rules", "voiding")
 		return err
 	}
+	helperOps["prune"] = func(top, _ string) error {
+		_, err := Prune(context.Background(), Env{Top: top}, []string{"void-rules"})
+		return err
+	}
 }
 
-func TestKillAtEveryStepOfAMove(t *testing.T) {
+func TestKillAtEveryStepOfAMoveAndAPrune(t *testing.T) {
 	n := killEverywhere(t, moveFixture, "mv", "")
-	t.Logf("mv: killed at %d steps; each recovered to the old or the new state", n)
+	m := killEverywhere(t, pruneFixture, "prune", "")
+	t.Logf("mv: killed at %d steps; prune: killed at %d steps; each recovered to the old or the new state", n, m)
 }

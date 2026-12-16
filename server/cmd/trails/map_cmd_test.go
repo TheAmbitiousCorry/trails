@@ -40,14 +40,23 @@ func runCLI(t *testing.T, args ...string) (int, string, string) {
 	return code, out.String(), errb.String()
 }
 
-// mv changes only .trail/ files and never stages or commits them.
-func TestMvCommand(t *testing.T) {
+// mv and prune change only .trail/ files and never stage or commit them.
+func TestMvAndPruneCommands(t *testing.T) {
 	dir := mapRepo(t)
 	if code, out, errs := runCLI(t, "mv", "--repo", dir, "rule", "billing-rule"); code != 0 || !strings.Contains(out, "rule is now billing-rule") {
 		t.Fatalf("mv: %d %s %s", code, out, errs)
 	}
+	if code, out, _ := runCLI(t, "prune", "--repo", dir); code != 0 || !strings.Contains(out, "old-rule: dormant\n") {
+		t.Fatalf("prune list: %d %s", code, out)
+	}
+	if code, _, errs := runCLI(t, "prune", "--repo", dir, "--apply", "billing-rule"); code != 1 || !strings.Contains(errs, "not dormant or superseded") {
+		t.Fatalf("prune of a live entry: %d %s", code, errs)
+	}
+	if code, out, errs := runCLI(t, "prune", "--repo", dir, "--apply", "old-rule"); code != 0 || !strings.Contains(out, ".trail/entries/old-rule.md") {
+		t.Fatalf("prune: %d %s %s", code, out, errs)
+	}
 	st, _ := exec.Command("git", "-C", dir, "status", "--porcelain").Output()
-	if got := string(st); got != " D .trail/entries/rule.md\n?? .trail/.gitignore\n?? .trail/entries/billing-rule.md\n" {
+	if got := string(st); got != " D .trail/entries/old-rule.md\n D .trail/entries/rule.md\n?? .trail/.gitignore\n?? .trail/entries/billing-rule.md\n" {
 		t.Errorf("git status:\n%s", got)
 	}
 	if staged, _ := exec.Command("git", "-C", dir, "diff", "--cached", "--name-only").Output(); len(staged) != 0 {

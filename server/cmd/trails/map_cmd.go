@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"io"
 
@@ -30,6 +31,53 @@ func runMv(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "%s is now %s; changed:\n", res.From, res.To)
 	for _, f := range res.Files {
+		fmt.Fprintln(stdout, "  "+f)
+	}
+	fmt.Fprintln(stdout, "Nothing is staged or committed: review with git status and commit the change.")
+	return 0
+}
+
+// runPrune lists the entries off their signs, or with --apply removes the named ones.
+func runPrune(args []string, stdout, stderr io.Writer) int {
+	var apply bool
+	repo, pos, ok := docFlags("prune", args, stderr, func(fs *flag.FlagSet) {
+		fs.BoolVar(&apply, "apply", false, "remove the named entries; without it prune only lists")
+	})
+	if !ok {
+		return 2
+	}
+	top, err := findRepo(repo)
+	if err != nil {
+		fmt.Fprintln(stderr, "trails prune:", err)
+		return 2
+	}
+	env := mapwrite.Env{Top: top}
+	if !apply {
+		cs, err := mapwrite.PruneList(context.Background(), env)
+		if err != nil {
+			fmt.Fprintln(stderr, "trails prune:", err)
+			return 1
+		}
+		for _, c := range cs {
+			line := c.ID + ": " + c.Why
+			if c.Blocked != "" {
+				line += "; kept: " + c.Blocked
+			}
+			fmt.Fprintln(stdout, line)
+		}
+		fmt.Fprintf(stdout, "%d entries off their signs. trails prune --apply <id>... removes them; git keeps every removed file.\n", len(cs))
+		return 0
+	}
+	if len(pos) == 0 {
+		fmt.Fprintln(stderr, "trails prune --apply needs the ids to remove, from trails prune")
+		return 2
+	}
+	files, err := mapwrite.Prune(context.Background(), env, pos)
+	if err != nil {
+		fmt.Fprintln(stderr, "trails prune:", err)
+		return 1
+	}
+	for _, f := range files {
 		fmt.Fprintln(stdout, "  "+f)
 	}
 	fmt.Fprintln(stdout, "Nothing is staged or committed: review with git status and commit the change.")
