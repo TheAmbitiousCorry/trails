@@ -100,3 +100,80 @@ func TestAPersonCannotApproveAStaleEntry(t *testing.T) {
 		t.Error("a refused approval wrote a line")
 	}
 }
+
+func commentsOf(t *testing.T, top, kind, id string) []doc.Comment {
+	t.Helper()
+	rel := ".trail/comments/" + kind + "/" + id + ".jsonl"
+	raw, err := os.ReadFile(filepath.Join(top, rel))
+	if err != nil {
+		return nil
+	}
+	lg, ps := doc.ParseLog(rel, raw, doc.Format)
+	if hasError(ps) {
+		t.Fatalf("%v", ps)
+	}
+	return lg.Comments
+}
+
+// A comment, a reply and a resolution are three lines of one file that check accepts; ids are unique and the reply names its parent.
+func TestCommentReplyAndResolve(t *testing.T) {
+	top, env := planRepo(t)
+	c1, err := Comment(ctx, env, CommentRequest{Ref: "plan:credit-notes", By: "user:corry", Text: "Do credit notes need a number series?"})
+	if err != nil || !strings.HasPrefix(c1.ID, "c-") {
+		t.Fatalf("%+v %v", c1, err)
+	}
+	c2, err := Comment(ctx, env, CommentRequest{Ref: "plan:credit-notes", By: "user:corry", Text: "Yes, per workspace.", ReplyTo: c1.ID, Section: "goal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Comment(ctx, env, CommentRequest{Ref: "plan:credit-notes", By: "user:corry", Resolve: c1.ID}); err != nil {
+		t.Fatal(err)
+	}
+	got := commentsOf(t, top, "plan", "credit-notes")
+	if len(got) != 3 || got[0].ID != c1.ID || got[1].ReplyTo != c1.ID || got[1].ID != c2.ID || got[1].Section != "goal" || got[2].Resolve != c1.ID || c1.ID == c2.ID {
+		t.Fatalf("%+v", got)
+	}
+	checkClean(t, top)
+}
+
+// Each refusal leaves the comments file as it was (or absent).
+func TestCommentRefusals(t *testing.T) {
+	top, env := planRepo(t)
+	first, _ := Comment(ctx, env, CommentRequest{Ref: "plan:credit-notes", By: "user:corry", Text: "one"})
+	Comment(ctx, env, CommentRequest{Ref: "plan:credit-notes", By: "user:corry", Resolve: first.ID})
+	const fake = "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"
+	long := strings.Repeat("x", MaxCommentRunes)
+	cases := map[string]struct {
+		req  CommentRequest
+		rule string
+	}{
+		"a secret":              {CommentRequest{Ref: "plan:credit-notes", By: "user:c", Text: "see " + fake}, "secret"},
+		"over the cap by one":   {CommentRequest{Ref: "plan:credit-notes", By: "user:c", Text: long + "x"}, "too_long"},
+		"neither text nor id":   {CommentRequest{Ref: "plan:credit-notes", By: "user:c"}, "bad_comment"},
+		"both text and resolve": {CommentRequest{Ref: "plan:credit-notes", By: "user:c", Text: "a", Resolve: first.ID}, "bad_comment"},
+		"unknown unit":          {CommentRequest{Ref: "plan:nothing", By: "user:c", Text: "a"}, "unknown_entry"},
+		"a plain file":          {CommentRequest{Ref: "src/billing/void.go", By: "user:c", Text: "a"}, "unknown_entry"},
+		"unknown section":       {CommentRequest{Ref: "plan:credit-notes", By: "user:c", Text: "a", Section: "nowhere"}, "unknown_section"},
+		"reply to nothing":      {CommentRequest{Ref: "plan:credit-notes", By: "user:c", Text: "a", ReplyTo: "c-zzzzz"}, "unknown_comment"},
+		"resolve nothing":       {CommentRequest{Ref: "plan:credit-notes", By: "user:c", Resolve: "c-zzzzz"}, "unknown_comment"},
+		"resolve twice":         {CommentRequest{Ref: "plan:credit-notes", By: "user:c", Resolve: first.ID}, "already_resolved"},
+	}
+	before, _ := os.ReadFile(filepath.Join(top, ".trail/comments/plan/credit-notes.jsonl"))
+	for name, c := range cases {
+		_, err := Comment(ctx, env, c.req)
+		if err == nil || !strings.Contains(err.Error(), c.rule) {
+			t.Errorf("%s: want %s, got %v", name, c.rule, err)
+		}
+	}
+	after, _ := os.ReadFile(filepath.Join(top, ".trail/comments/plan/credit-notes.jsonl"))
+	if string(before) != string(after) {
+		t.Errorf("a refusal changed the comments file")
+	}
+	// exactly at the cap is accepted
+	if _, err := Comment(ctx, env, CommentRequest{Ref: "plan:credit-notes", By: "user:c", Text: long}); err != nil {
+		t.Errorf("a comment of exactly %d characters: %v", MaxCommentRunes, err)
+	}
+	if _, err := os.Stat(filepath.Join(top, ".trail/comments/entry")); err == nil {
+		t.Error("a comment on a plan made an entry folder")
+	}
+}

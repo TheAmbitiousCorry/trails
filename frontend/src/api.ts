@@ -397,6 +397,10 @@ export interface DocumentInfo {
   links?: DocLink[]
 }
 
+export interface CommentRow {
+  id: string; by: string; at: string; text: string; section?: string; reply_to?: string; resolved: boolean; resolved_by?: string
+}
+
 export interface DocumentResponse {
   id: string
   kind: 'plan' | 'roadmap' | 'decision'

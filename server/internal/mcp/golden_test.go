@@ -173,6 +173,13 @@ func TestRefusalRulesMatchSource(t *testing.T) {
 	for _, r := range refusalRules() {
 		listed[r] = true
 	}
+	// a rule only the browser's comments meet is listed apart and stays out of the agents' contract
+	for _, r := range mapwrite.PersonRules {
+		if listed[r] {
+			t.Errorf("rule %q is both an agent rule and a PersonRules rule; list it once", r)
+		}
+		listed[r] = true
+	}
 	for r := range found {
 		if !listed[r] {
 			t.Errorf("rule %q is refused in source but not listed in a RefusalRules slice", r)

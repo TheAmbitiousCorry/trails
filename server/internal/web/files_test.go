@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TheAmbitiousCorry/trails/internal/mapwrite"
 	"github.com/TheAmbitiousCorry/trails/internal/mcp"
 	"github.com/TheAmbitiousCorry/trails/internal/project"
 	"github.com/TheAmbitiousCorry/trails/internal/store"
@@ -750,5 +751,91 @@ func TestApprovingAnEntryFromTheBrowserVerifiesItWithOneLine(t *testing.T) {
 	}
 	if lines := strings.Count(f.read(".trail/confirm/entry/"+id+".jsonl"), "\n"); lines != 1 || !strings.Contains(f.read(".trail/confirm/entry/"+id+".jsonl"), `"by":"user:`) {
 		t.Errorf("confirm file:\n%s", f.read(".trail/confirm/entry/"+id+".jsonl"))
+	}
+}
+
+func TestACommentThreadIsWrittenAsLinesAndReadBack(t *testing.T) {
+	f := newFilesFix(t)
+	head := git(t, f.repo, "rev-parse", "HEAD")
+	r := f.post("/documents/plan/credit-notes/comments", map[string]any{"text": "Does the series reset each year?"})
+	if r.code != 200 {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	first := str(r.json(t), "id")
+	if first == "" {
+		t.Fatalf("no id: %s", r.body)
+	}
+	if r := f.post("/documents/plan/credit-notes/comments", map[string]any{"text": "No, never.", "reply_to": first}); r.code != 200 {
+		t.Fatalf("reply: %d %s", r.code, r.body)
+	}
+	if r := f.post("/documents/plan/credit-notes/comments", map[string]any{"resolve": first}); r.code != 200 {
+		t.Fatalf("resolve: %d %s", r.code, r.body)
+	}
+	m := f.get("/documents/plan/credit-notes/comments").json(t)
+	list, _ := m["comments"].([]any)
+	if len(list) != 2 {
+		t.Fatalf("thread: %v", list)
+	}
+	c0, c1 := list[0].(map[string]any), list[1].(map[string]any)
+	if str(c0, "id") != first || c0["resolved"] != true || !strings.HasPrefix(str(c0, "by"), "user:") || str(c1, "reply_to") != first || str(c1, "text") != "No, never." {
+		t.Errorf("thread: %v", list)
+	}
+	if st := git(t, f.repo, "status", "--porcelain", "--untracked-files=all"); st != "?? .trail/comments/plan/credit-notes.jsonl" {
+		t.Errorf("git status: %q", st)
+	}
+	if git(t, f.repo, "rev-parse", "HEAD") != head || git(t, f.repo, "diff", "--cached", "--name-only") != "" {
+		t.Error("something was committed or staged")
+	}
+}
+
+func TestACommentIsRefusedByTheRulesOfTheEngine(t *testing.T) {
+	f := newFilesFix(t)
+	secret := "AKIA" + "QX7EXAMPLE4FAKE9"
+	cases := map[string]struct {
+		body map[string]any
+		rule string
+	}{
+		"empty":              {map[string]any{"text": "  "}, "bad_comment"},
+		"text and resolve":   {map[string]any{"text": "x", "resolve": "c-aaaaa"}, "bad_comment"},
+		"over the cap":       {map[string]any{"text": strings.Repeat("x", mapwrite.MaxCommentRunes+1)}, "too_long"},
+		"a secret":           {map[string]any{"text": "key " + secret}, "secret"},
+		"a reply to nothing": {map[string]any{"text": "x", "reply_to": "c-zzzzz"}, "unknown_comment"},
+		"resolving nothing":  {map[string]any{"resolve": "c-zzzzz"}, "unknown_comment"},
+		"a heading it lacks": {map[string]any{"text": "x", "section": "nowhere"}, "unknown_section"},
+	}
+	for name, c := range cases {
+		r := f.post("/documents/plan/credit-notes/comments", c.body)
+		if (r.code != 400 && r.code != 404) || !strings.HasPrefix(r.body, c.rule+":") {
+			t.Errorf("%s: %d %q, want %s", name, r.code, r.body, c.rule)
+		}
+		if strings.Contains(r.body, secret) {
+			t.Errorf("%s: the refusal repeats the secret", name)
+		}
+	}
+	if r := f.post("/documents/plan/credit-notes/comments", map[string]any{"text": strings.Repeat("x", mapwrite.MaxCommentRunes)}); r.code != 200 {
+		t.Errorf("exactly at the cap: %d %s", r.code, r.body)
+	}
+	if r := f.post("/documents/plan/nothing/comments", map[string]any{"text": "x"}); r.code != 404 {
+		t.Errorf("an unknown plan: %d", r.code)
+	}
+	if r := f.post("/documents/essay/x/comments", map[string]any{"text": "x"}); r.code != 404 {
+		t.Errorf("an unknown kind: %d", r.code)
+	}
+}
+
+func TestACommentOnAnEntryAndOnADatabaseProject(t *testing.T) {
+	f := newFilesFix(t)
+	id := str(f.post("/entries", entryIn(t, newEntry, nil)).json(t), "entry_id")
+	if r := f.post("/documents/entry/"+id+"/comments", map[string]any{"text": "Check this against the void rules."}); r.code != 200 {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	if n := len(f.get("/documents/entry/" + id + "/comments").json(t)["comments"].([]any)); n != 1 {
+		t.Errorf("comments on the entry: %d", n)
+	}
+	repo := t.TempDir()
+	store.EnsureID(repo)
+	db := serveFiles(t, repo)
+	if r := db.post("/documents/plan/x/comments", map[string]any{"text": "x"}); r.code != http.StatusConflict || str(r.json(t), "error") != "store_db" {
+		t.Errorf("%d %s", r.code, r.body)
 	}
 }

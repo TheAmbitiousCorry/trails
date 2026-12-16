@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { ApiError, postJSON, useApi, when, type EntryResponse, projectApi } from '../api'
 import { refusal, type Refusal } from '../refusal'
 import { invalidate } from '../graph'
+import CommentThread from '../components/CommentThread.vue'
 import EntryForm from '../components/EntryForm.vue'
 import Load from '../components/Load.vue'
 import Markdown from '../components/Markdown.vue'
@@ -142,6 +143,8 @@ async function saved() {
         </ul>
         <p v-if="supersedeError" class="notice error" role="alert">{{ supersedeError }}</p>
       </section>
+
+      <CommentThread v-if="onFiles() && !data.staged" kind="entry" :id="data.entry.id" />
 
       <section aria-labelledby="versions">
         <h2 id="versions">Versions</h2>

@@ -15,13 +15,15 @@ import (
 
 // filesRoutes are the routes that read or write a checkout's .trail/ files beyond what the database-shaped pages show: the plan and roadmap pages, the state of the checkout, and the writes a person makes. A non-GET route here goes through filesWrite.
 var filesRoutes = map[string]func(*api, *http.Request) (any, error){
-	"GET /status":                         (*api).status,
-	"GET /plans":                          (*api).plans,
-	"GET /roadmap":                        (*api).roadmap,
-	"GET /documents/{kind}/{id}":          (*api).documentPage,
-	"POST /documents/{kind}/{id}/approve": (*api).approve,
-	"POST /entries":                       (*api).createEntry,
-	"GET /private":                        (*api).privateNotes,
+	"GET /status":                          (*api).status,
+	"GET /plans":                           (*api).plans,
+	"GET /roadmap":                         (*api).roadmap,
+	"GET /documents/{kind}/{id}":           (*api).documentPage,
+	"POST /documents/{kind}/{id}/approve":  (*api).approve,
+	"GET /documents/{kind}/{id}/comments":  (*api).comments,
+	"POST /documents/{kind}/{id}/comments": (*api).comment,
+	"POST /entries":                        (*api).createEntry,
+	"GET /private":                         (*api).privateNotes,
 }
 
 // filesTwin is a route the database already has that does the same thing in a checkout on files: Register sends the request to the twin when the selected checkout says files, and to the database handler otherwise.

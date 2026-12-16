@@ -6,6 +6,7 @@ import { refusal, type Refusal } from '../refusal'
 import { refreshStatus } from '../status'
 import CheckoutLine from '../components/CheckoutLine.vue'
 import Load from '../components/Load.vue'
+import CommentThread from '../components/CommentThread.vue'
 import Markdown from '../components/Markdown.vue'
 import RefusalNotice from '../components/RefusalNotice.vue'
 
@@ -118,6 +119,8 @@ function linkTo(l: { rel: string; target: string }) {
         </p>
         <RefusalNotice v-if="approveFailed" ref="approveBox" :value="approveFailed" />
       </section>
+
+      <CommentThread :kind="kind" :id="id" />
 
       <CheckoutLine :where="data.checkout" :uncommitted="data.uncommitted" :busy="data.busy" />
     </template>
