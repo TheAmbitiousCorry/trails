@@ -383,3 +383,24 @@ func TestALongSectionDoesNotCrowdOutAShortOne(t *testing.T) {
 		}
 	}
 }
+
+func TestPreReadReasonOnFilesSaysWhyAndHowToFixWhatIsStale(t *testing.T) {
+	root, env := repo(t)
+	// a repo that never moved keeps the wording it had
+	d := parseDeny(t, run(t, "pre-read", env, read(filepath.Join(root, "src/b.go"))))
+	if !strings.HasPrefix(d.Reason, "Trails: this repo's written rules name this file.") || strings.Contains(d.Reason, "write(entry_id") {
+		t.Fatalf("wording changed outside files mode: %s", d.Reason)
+	}
+	put(t, root, ".trail/settings.yml", "docs: [docs/context]\nstore: files\n")
+	other := func(p string) map[string]any { m := read(p); m["agent_id"] = "ag2"; return m }
+	d = parseDeny(t, run(t, "pre-read", env, other(filepath.Join(root, "src/b.go"))))
+	for _, want := range []string{"Read refused because this repo's written rules name this file.", "B is special", "Run: trails read b-note", "If the entry no longer matches the file, update it with write(entry_id: b-note) so it is current."} {
+		if !strings.Contains(d.Reason, want) {
+			t.Errorf("entry reason lacks %q: %s", want, d.Reason)
+		}
+	}
+	d = parseDeny(t, run(t, "pre-read", env, other(filepath.Join(root, "src/a.go"))))
+	if !strings.Contains(d.Reason, "If the section no longer matches the file, edit it in docs/context/core/billing.md.") {
+		t.Errorf("section reason: %s", d.Reason)
+	}
+}

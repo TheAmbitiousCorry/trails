@@ -8,6 +8,8 @@ tmp=$(mktemp -d)
 cleanup() { rm -rf "$tmp"; }
 trap cleanup EXIT
 unset CLAUDE_PROJECT_DIR TRAILS_PORT TRAILS_URL TRAILS_ADDR TRAILS_GATE
+# Nothing listens here: a hook that reports to the server queues the event in the scratch home instead of reaching a real server.
+export TRAILS_URL=http://127.0.0.1:7826
 # build with the real module cache, then run everything else under a scratch HOME
 (cd server && go build -o "$tmp/trails" ./cmd/trails)
 export HOME=$tmp/home TRAILS_HOME=$tmp/trailshome
@@ -67,15 +69,67 @@ printf '#!/bin/sh\nexit 2\n' > "$tmp/bad/trails"
 printf '#!/bin/sh\necho %s\nexit 2\n' "'{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"x\"}}'" > "$tmp/bad/trails-prints"
 chmod +x "$tmp/bad/trails" "$tmp/bad/trails-prints"
 for bin in "$tmp/bad/trails" "$tmp/bad/trails-prints" "$tmp/nonexistent"; do
-  for stub in subagent-start pre-read bash-read; do
+  for stub in hook-subagent-start hook-pre-read hook-bash-read hook-guard pre-read off-trail edited stop subagent-start bash-read session-start; do
     set +e
-    out=$(payload_read ag-9 "$repo/src/a.go" | TRAILS_BIN=$bin "$hooks/trails-hook-$stub.sh")
+    out=$(payload_read ag-9 "$repo/src/a.go" | TRAILS_BIN=$bin "$hooks/trails-$stub.sh")
     code=$?
     set -e
     [ "$code" = 0 ] || fail "$stub with $bin exited $code"
-    expect_empty "$stub with $bin" "$out"
+    if [ "$stub" = session-start ] && [ "$bin" = "$tmp/nonexistent" ]; then
+      case "$out" in "Trails: the trails binary is not on PATH"*) ;; *) fail "session-start with no binary: '$out'" ;; esac
+    else
+      expect_empty "$stub with $bin" "$out"
+    fi
   done
 done
+
+# Guard: in a checkout on files, an edit, a write or a shell command that changes .trail/confirm/ or .trail/exports.jsonl is refused every time, with the two ways out; reading, git add and commit pass; a repo that never moved passes everything.
+grepo=$tmp/grepo
+mkdir -p "$grepo/.trail/confirm/entry" "$grepo/src"
+echo guardfiles01 > "$grepo/.trail/id"
+printf 'format: 1\nstore: files\n' > "$grepo/.trail/settings.yml"
+echo '{}' > "$grepo/.trail/confirm/entry/a.jsonl"; echo '{}' > "$grepo/.trail/exports.jsonl"
+payload_gbash() { jq -cn --arg c "$1" --arg d "$grepo" '{session_id: "s1", agent_id: "g1", cwd: $d, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}}'; }
+payload_gedit() { jq -cn --arg t "$1" --arg f "$2" --arg d "$grepo" '{session_id: "s1", agent_id: "g1", cwd: $d, hook_event_name: "PreToolUse", tool_name: $t, tool_input: {file_path: $f}}'; }
+for cmd in 'echo x >> .trail/exports.jsonl' 'cd .trail/confirm/entry && echo x > a.jsonl' 'sed -i s/a/b/ .trail/exports.jsonl' 'git checkout -- .trail/exports.jsonl' 'rm -rf .trail/confirm'; do
+  for again in 1 2; do
+    out=$(CLAUDE_PROJECT_DIR=$grepo payload_gbash "$cmd" | CLAUDE_PROJECT_DIR=$grepo "$hooks/trails-hook-guard.sh")
+    expect "guard refuses ($again): $cmd" '.hookSpecificOutput.permissionDecision == "deny" and (.hookSpecificOutput.permissionDecisionReason | startswith("Bash command refused because") and contains("confirm(entry_id) through the MCP") and contains("trails export"))' "$out"
+  done
+done
+for t in Edit Write; do
+  out=$(CLAUDE_PROJECT_DIR=$grepo payload_gedit $t "$grepo/.trail/confirm/entry/new.jsonl" | CLAUDE_PROJECT_DIR=$grepo "$hooks/trails-hook-guard.sh")
+  expect "guard $t" '.hookSpecificOutput.permissionDecision == "deny"' "$out"
+done
+for cmd in 'cat .trail/exports.jsonl' 'git add .trail && git commit -m x' 'trails export' 'echo x > src/a.go'; do
+  out=$(CLAUDE_PROJECT_DIR=$grepo payload_gbash "$cmd" | CLAUDE_PROJECT_DIR=$grepo "$hooks/trails-hook-guard.sh")
+  expect_empty "guard allows: $cmd" "$out"
+done
+out=$(CLAUDE_PROJECT_DIR=$grepo payload_gbash 'rm .trail/exports.jsonl' | CLAUDE_PROJECT_DIR=$grepo TRAILS_GATE=off "$hooks/trails-hook-guard.sh")
+expect "TRAILS_GATE=off leaves the guard" '.hookSpecificOutput.permissionDecision == "deny"' "$out"
+out=$(payload_bash g-legacy 'echo x >> .trail/exports.jsonl' | "$hooks/trails-hook-guard.sh")
+expect_empty "guard in a repo that never moved" "$out"
+
+# On files: session start orients the agent and counts what is uncommitted; an edit names the written rules that name the file, once per agent. A fake binary that does not start a server stands in, so nothing listens.
+mkdir -p "$tmp/nosrv"
+printf '#!/bin/sh\n[ "$1" = serve ] && exit 0\nexec "$REAL_TRAILS" "$@"\n' > "$tmp/nosrv/trails"
+chmod +x "$tmp/nosrv/trails"
+export REAL_TRAILS=$tmp/trails
+mkdir -p "$grepo/docs/context"
+printf 'docs: [docs/context]\nstore: files\n' > "$grepo/.trail/settings.yml"
+printf '# Billing\n\n## Voiding\n\nVoid with src/a.go only after the send step.\n' > "$grepo/docs/context/billing.md"
+echo 'package x' > "$grepo/src/a.go"
+(cd "$grepo" && git init -q . 2>/dev/null)
+out=$(printf '{"session_id":"rt-f","cwd":"%s"}' "$grepo" | CLAUDE_PROJECT_DIR=$grepo TRAILS_URL=http://127.0.0.1:7825 TRAILS_BIN=$tmp/nosrv/trails TRAILS_CONTEXT_FORMAT=hook-json "$hooks/trails-session-start.sh")
+expect "session-start on files" '.hookSpecificOutput.hookEventName == "SessionStart" and (.hookSpecificOutput.additionalContext | startswith("Trails project: guardfiles01\nTrails runtime_session_id: rt-f\nTrails: this repo keeps its map in files under .trail/") and contains("trails search") and contains("4 files under .trail/ are uncommitted"))' "$out"
+out=$(printf '{"session_id":"rt-legacy","cwd":"%s"}' "$repo" | TRAILS_URL=http://127.0.0.1:7825 TRAILS_BIN=$tmp/nosrv/trails "$hooks/trails-session-start.sh")
+[ "$out" = "Trails project: filestest01
+Trails runtime_session_id: rt-legacy" ] || fail "session-start in a repo that never moved: '$out'"
+edit_payload() { jq -cn --arg a "$1" --arg f "$2" --arg d "$grepo" '{session_id: "s1", agent_id: $a, cwd: $d, tool_name: "Edit", tool_input: {file_path: $f}}'; }
+out=$(CLAUDE_PROJECT_DIR=$grepo edit_payload e1 "$grepo/src/a.go" | CLAUDE_PROJECT_DIR=$grepo TRAILS_URL=http://127.0.0.1:7825 TRAILS_CONTEXT_FORMAT=hook-json "$hooks/trails-edited.sh")
+expect "edited on files" '.hookSpecificOutput.hookEventName == "PostToolUse" and (.hookSpecificOutput.additionalContext | contains("docs/context/billing.md#voiding") and contains("trails read docs/context/billing.md#voiding"))' "$out"
+out=$(CLAUDE_PROJECT_DIR=$grepo edit_payload e1 "$grepo/src/a.go" | CLAUDE_PROJECT_DIR=$grepo TRAILS_URL=http://127.0.0.1:7825 TRAILS_CONTEXT_FORMAT=hook-json "$hooks/trails-edited.sh")
+expect_empty "edited on files, again" "$out"
 
 # Two hooks at once for one agent and one document: one refusal.
 rm -f "$tmp/par".*
@@ -124,4 +178,7 @@ done
 median=$(sort -n "$tmp/times" | sed -n 10p)
 echo "trails hook bash-read median wall time over 20 runs: $median ms (2,000 entries, 50 plain files)"
 [ "$median" -le 150 ] || fail "median wall time $median ms is over the 150 ms budget"
+# nothing listens at TRAILS_URL, so the edit on files waits in the pending file, one line, as the format says
+[ "$(grep -c '"event":"edit"' "$TRAILS_HOME/guardfiles01/pending.ndjson")" -ge 1 ] || fail "an edit on files queued no event"
+[ ! -e "$TRAILS_HOME/filestest01/pending.ndjson" ] || fail "a repo that never moved queued an event"
 echo "files hooks ok"

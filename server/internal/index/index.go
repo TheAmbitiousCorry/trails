@@ -449,6 +449,7 @@ func (ix *Index) Docs() []*doc.Doc {
 // Problems returns every problem in every file, plus the references that point at no entry, sorted by path and line.
 func (ix *Index) Problems() []doc.Problem {
 	out := append(append(append([]doc.Problem(nil), ix.settings...), ix.layout...), ix.mapProblems...)
+	out = append(out, indexProblems(ix.Root)...)
 	entries := map[string]bool{}
 	for _, f := range ix.files {
 		out = append(out, f.problems...)

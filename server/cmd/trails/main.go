@@ -72,8 +72,10 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, []
 		return runHook(args, stdin, stdout, stderr), nil
 	case "export":
 		return runExport(args, stdout, stderr), nil
+	case "init":
+		return runInit(args, stdout, stderr), nil
 	}
-	fmt.Fprintf(stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read, search, look, hook or export\n", cmd)
+	fmt.Fprintf(stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read, search, look, hook, export or init\n", cmd)
 	return 2, nil
 }
 
@@ -89,7 +91,8 @@ const usage = `usage: trails <command> [flags]
   read      print one section (id#section) or one document
   search    the best matching sections for some words (--in <spec>)
   look      list the documents, or --path <file> to see what names that file
-  hook      a Claude Code hook (subagent-start, pre-read, bash-read), payload on stdin; no server needed
+  hook      what a runtime's hook scripts run (session-start, pre-read, guard, edited, stop and more), payload on stdin
+  init      make a repo ready to keep its map in files: id, README, index, merge rules, the block in CLAUDE.md and AGENTS.md
   export    write an old database out as files under .trail/ (a dry run; --apply writes; the server must be stopped)
 
 Flags go after the command; each command takes --help.

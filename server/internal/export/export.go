@@ -291,7 +291,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		}
 		rep.Wrote = append(rep.Wrote, doc.ExportsPath)
 	}
-	if attrs, changed := withGitAttributes(trail); changed {
+	if attrs, changed := WithGitAttributes(trail); changed {
 		if err := replaceFile(filepath.Join(trail, ".gitattributes"), attrs); err != nil {
 			return rep, err
 		}
@@ -481,8 +481,8 @@ func withStoreFiles(cur []byte) ([]byte, bool) {
 	return append(append([]byte{}, out...), []byte("store: files\n")...), true
 }
 
-// withGitAttributes is .trail/.gitattributes with every line of doc.GitAttributes, so git merges the append-only files by union; a line already there, and any other line, stays as it is. It reports whether that changes the file.
-func withGitAttributes(trail string) ([]byte, bool) {
+// WithGitAttributes is .trail/.gitattributes with every line of doc.GitAttributes, so git merges the append-only files by union; a line already there, and any other line, stays as it is. It reports whether that changes the file.
+func WithGitAttributes(trail string) ([]byte, bool) {
 	cur, _ := os.ReadFile(filepath.Join(trail, ".gitattributes"))
 	have := map[string]bool{}
 	for _, l := range strings.Split(string(cur), "\n") {

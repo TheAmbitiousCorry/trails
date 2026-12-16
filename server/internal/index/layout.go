@@ -12,7 +12,7 @@ import (
 // knownFiles and knownDirs are the names this version reads or writes directly under .trail/. Anything else is reported, so a file in a misspelt folder is not skipped without a word.
 var (
 	knownFiles = []string{"id", "map.md", "settings.yml", "index.md", "README.md", ".gitattributes", ".gitignore", ".journal", "exports.jsonl"}
-	knownDirs  = []string{"entries", "plans", "roadmap", "decisions", "confirm", "comments", "history"}
+	knownDirs  = []string{"entries", "plans", "roadmap", "decisions", "confirm", "comments", "history", "index"}
 )
 
 // scratchName is a dot-prefixed temporary file a writer renames into place (`.<name>.tmp`); it is never a document.
