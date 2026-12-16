@@ -18,16 +18,20 @@ type Project struct {
 	Store *store.Store
 
 	fetch anchor.Fetcher
+	home  string // the Trails home, where the moved marker lives
 	mu    sync.RWMutex
 	paths []string
+	// late is the last count of map writes the database took after the export, at lateSince; see countLate.
+	late      int
+	lateSince string
 	// ancestors caches ancestry results keyed by (landing, HEAD); see Project.contains.
 	ancestors sync.Map
 	// sweeping serialises the periodic sweep and a forced one.
 	sweeping sync.Mutex
 }
 
-func newProject(st *store.Store, paths []string) *Project {
-	return &Project{ID: st.ProjectID, Store: st, paths: paths, fetch: anchor.NewFetch(&net.Resolver{})}
+func newProject(st *store.Store, paths []string, home string) *Project {
+	return &Project{ID: st.ProjectID, Store: st, paths: paths, home: home, fetch: anchor.NewFetch(&net.Resolver{})}
 }
 
 func (p *Project) DB() *sql.DB { return p.Store.DB }

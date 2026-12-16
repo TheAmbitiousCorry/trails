@@ -13,7 +13,22 @@ type Viewer struct {
 	Head string
 	// Staged holds the id of every staged entry, Visible those of them this viewer sees, Hidden the originals a visible staged update stands over.
 	Staged, Visible, Hidden map[string]bool
+	// Store is where this checkout's map lives: StoreDB, StoreFiles or StoreMoved.
+	Store string
 }
+
+// Where a checkout's map lives, as the registry settles it per call.
+const (
+	// StoreDB is a project that never moved: the database holds the map, as it always did.
+	StoreDB = ""
+	// StoreFiles is a checkout whose .trail/settings.yml says `store: files`: its map is its own .trail/ files.
+	StoreFiles = "files"
+	// StoreMoved is a checkout of a moved project whose settings do not say files, a branch from before the export: it is served from the database as it was, read-only.
+	StoreMoved = "moved"
+)
+
+// Writable reports whether the map may be written to the database for this viewer: only in a project that never moved.
+func (v Viewer) Writable() bool { return v.Store == StoreDB }
 
 // Sees reports whether the viewer is shown the entry.
 func (v Viewer) Sees(id string) bool {

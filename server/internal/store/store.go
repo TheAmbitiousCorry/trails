@@ -34,7 +34,7 @@ type Store struct {
 	Repo string
 }
 
-// Open resolves the project id from <repo>/.trail/id (creating it when missing) and opens <home>/<id>/trail.db.
+// Open resolves the project id from <repo>/.trail/id (creating it when missing) and opens <home>/<id>/trail.db. It applies <repo>/.trail/map.md unless the project has moved to files (Moved).
 func Open(home, repo string) (*Store, error) {
 	id, err := EnsureID(repo)
 	if err != nil {
@@ -59,9 +59,12 @@ func Open(home, repo string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	if err := s.ApplyMap(repo); err != nil {
-		db.Close()
-		return nil, err
+	// A moved project's database is what old branches are served from, as it was at the export; its map.md belongs to the files now.
+	if _, moved := Moved(home, id); !moved {
+		if err := s.ApplyMap(repo); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	if err := search.Reindex(context.Background(), db); err != nil {
 		db.Close()

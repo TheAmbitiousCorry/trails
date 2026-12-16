@@ -176,11 +176,16 @@ func EndSession(ctx context.Context, db *sql.DB, scope anchor.Scope, sessionID s
 		}
 		return EndCounts{}, &Refusal{Rule: "unconfirmed_edits", Fix: "re-read each entry, then write it with the change or confirm it unchanged, and call session_end again. " + strings.Join(parts, "; ")}
 	}
+	return CloseSession(ctx, db, sessionID)
+}
+
+// CloseSession ends the session without the gap and edit checks, and returns its counts. EndSession calls it once the checks pass; a session in a checkout that cannot write calls it directly, since only a write could settle what the checks ask for.
+func CloseSession(ctx context.Context, db *sql.DB, sessionID string) (EndCounts, error) {
 	if _, err := db.ExecContext(ctx, `UPDATE sessions SET ended_at = ?, ended_by = 'agent' WHERE id = ? AND ended_at IS NULL`, store.Now(), sessionID); err != nil {
 		return EndCounts{}, err
 	}
 	var c EndCounts
-	err = db.QueryRowContext(ctx, `SELECT
+	err := db.QueryRowContext(ctx, `SELECT
 		COALESCE(SUM(tool = 'read'), 0), COALESCE(SUM(tool = 'write'), 0), COALESCE(SUM(tool = 'confirm'), 0)
 		FROM events WHERE session_id = ? AND result = 'ok'`, sessionID).Scan(&c.Reads, &c.Writes, &c.Confirms)
 	return c, err

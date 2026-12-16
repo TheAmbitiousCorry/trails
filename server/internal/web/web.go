@@ -88,9 +88,22 @@ func Register(mux *http.ServeMux, reg *project.Registry, guard func(http.Handler
 	}
 	for pattern, fn := range routes {
 		method, route, _ := strings.Cut(pattern, " ")
+		if method == "POST" && route != "/sweep" {
+			fn = mapWrite(fn)
+		}
 		mux.Handle(method+" /api/p/{project}"+route, guard(withProject(reg, fn)))
 	}
 	mux.Handle("/", guard(spa(reg)))
+}
+
+// mapWrite refuses a browser write to the database of a project whose map has moved to files, with 409 and the rule the agents get: the browser acts on the primary checkout and does not write files yet. The sweep is not a map write: in a moved project it only closes idle sessions.
+func mapWrite(fn func(*api, *http.Request) (any, error)) func(*api, *http.Request) (any, error) {
+	return func(a *api, r *http.Request) (any, error) {
+		if ref := project.StoreRefusal(a.proj.StoreOf("")); ref != nil {
+			return nil, &statusError{code: http.StatusConflict, msg: ref.Error(), json: map[string]string{"error": ref.Rule, "fix": ref.Fix}}
+		}
+		return fn(a, r)
+	}
 }
 
 // withProject resolves the {project} path value and builds the api for that project; an unknown id is a 404.

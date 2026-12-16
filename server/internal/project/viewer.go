@@ -104,7 +104,9 @@ func (r *Registry) Place(ctx context.Context, p *Project, c trail.Call) context.
 		}
 		r.mu.Unlock()
 	}
-	return view.With(ctx, p.Viewer(ctx, checkout))
+	v := p.Viewer(ctx, checkout)
+	v.Store = p.StoreOf(v.Checkout)
+	return view.With(ctx, v)
 }
 
 // trustedCheckout returns the bound path claimed names, attaching it first when it is an unbound worktree of the primary, else "".

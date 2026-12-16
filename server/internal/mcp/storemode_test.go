@@ -1,0 +1,175 @@
+package mcp_test
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/TheAmbitiousCorry/trails/internal/store"
+)
+
+// newAgentAt starts a session whose calls all claim checkout, the way the stdio shim sends X-Trails-Checkout.
+func newAgentAt(t *testing.T, addr, checkout string) *agent {
+	t.Helper()
+	client := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "0"}, nil)
+	hc := &http.Client{Transport: checkoutHeader{"X-Trails-Checkout", checkout}}
+	sess, err := client.Connect(context.Background(), &sdk.StreamableClientTransport{Endpoint: "http://" + addr + "/mcp", HTTPClient: hc}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sess.Close() })
+	a := &agent{t: t, sess: sess}
+	a.sid = a.ok("session_start", map[string]any{"task": "store mode walk"})["session_id"].(string)
+	return a
+}
+
+func setStoreFiles(t *testing.T, repo string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(repo, ".trail", "settings.yml"), []byte("format: 1\nstore: files\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// movedProject is a project with an entry in its database, then exported: main says store: files, linked is a branch from before the export.
+func movedProject(t *testing.T) (home, main, linked, addr, entry string, st *store.Store) {
+	t.Helper()
+	main, linked = gitWorktrees(t)
+	home = t.TempDir()
+	reg, addr := serveHome(t, home, main)
+	st = reg.List()[0].Store
+	entry = newAgent(t, addr, "").writeDecision("Billing rounding", "Rounding lives in one file.")
+	setStoreFiles(t, main)
+	if err := store.MarkMoved(home, st.ProjectID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	return home, main, linked, addr, entry, st
+}
+
+func storeOf(t *testing.T, m map[string]any) string {
+	t.Helper()
+	s, _ := m["store"].(string)
+	return s
+}
+
+func TestABranchFromBeforeTheMoveIsReadOnlyAndSaysSo(t *testing.T) {
+	_, _, linked, addr, entry, st := movedProject(t)
+	old := newAgentAt(t, addr, linked)
+
+	// Every answer says, in a few words, that this branch predates the move.
+	start := old.ok("session_start", map[string]any{"task": "again"})
+	if !strings.Contains(storeOf(t, start), "predates the move") {
+		t.Fatalf("session_start store = %q", storeOf(t, start))
+	}
+	for _, call := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"read", map[string]any{"entry_id": entry, "depth": "full"}},
+		{"search", map[string]any{"query": "billing rounding"}},
+		{"look", map[string]any{}},
+		{"coverage", map[string]any{}},
+	} {
+		if got := storeOf(t, old.ok(call.tool, call.args)); !strings.Contains(got, "predates the move") {
+			t.Errorf("%s store = %q", call.tool, got)
+		}
+	}
+
+	// Every write is refused as store_moved, naming the fix.
+	fix := old.refused("write", map[string]any{"parent_sign_id": "root", "kind": "summary", "title": "New", "read_when": "never", "body": "x"}, "store_moved")
+	if !strings.Contains(fix, "merge or rebase") {
+		t.Errorf("store_moved fix = %q", fix)
+	}
+	old.refused("write", map[string]any{"entry_id": entry, "body": "Changed."}, "store_moved")
+	old.refused("write_sign", map[string]any{"parent_sign_id": "root", "title": "Billing"}, "store_moved")
+	old.refused("confirm", map[string]any{"entry_id": entry}, "store_moved")
+
+	// Gaps stay in the database: a miss opens one, merge is a write and is refused, dismiss is not.
+	if miss := old.ok("search", map[string]any{"query": "zqxv flange"}); miss["miss"] != true {
+		t.Fatalf("search = %v", miss)
+	}
+	var gap int64
+	st.DB.QueryRow(`SELECT id FROM gaps WHERE session_id = ?`, old.sid).Scan(&gap)
+	old.refused("resolve_gap", map[string]any{"gap_id": gap, "action": "merge", "entry_id": entry}, "store_moved")
+	old.ok("resolve_gap", map[string]any{"gap_id": gap, "action": "dismiss", "reason": "old branch"})
+
+	// Nothing reached the map tables.
+	var entries, signs int
+	st.DB.QueryRow(`SELECT COUNT(*) FROM entries`).Scan(&entries)
+	st.DB.QueryRow(`SELECT COUNT(*) FROM signs`).Scan(&signs)
+	if entries != 2 || signs != 1 {
+		t.Fatalf("entries %d signs %d after refused writes", entries, signs)
+	}
+
+	// A session that cannot write is never held open for what only a write could settle.
+	old.ok("search", map[string]any{"query": "qqqq wwww"})
+	if end := old.ok("session_end", map[string]any{}); end["closed"] != true {
+		t.Fatalf("session_end = %v", end)
+	}
+}
+
+func TestACheckoutThatSaysFilesTakesNoWriteIntoTheDatabase(t *testing.T) {
+	_, main, _, addr, entry, _ := movedProject(t)
+	a := newAgentAt(t, addr, main)
+	a.refused("write", map[string]any{"entry_id": entry, "body": "Changed."}, "store_files")
+	a.refused("write_sign", map[string]any{"parent_sign_id": "root", "title": "Billing"}, "store_files")
+	a.refused("confirm", map[string]any{"entry_id": entry}, "store_files")
+	// A tool that does not read the files yet says where its answer came from.
+	if got := storeOf(t, a.ok("search", map[string]any{"query": "billing rounding"})); !strings.Contains(got, "does not read .trail/ files yet") {
+		t.Errorf("search store = %q", got)
+	}
+}
+
+func TestTheBrowserWritesNothingIntoAMovedProject(t *testing.T) {
+	_, _, _, addr, entry, st := movedProject(t)
+	for _, route := range []string{"/signs", "/entries/" + entry, "/entries/" + entry + "/confirm", "/entries/" + entry + "/supersede"} {
+		req, _ := http.NewRequest("POST", "http://"+addr+"/api/p/"+st.ProjectID+route, bytes.NewReader([]byte(`{"parent_id":"root","title":"X","body":"y"}`)))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body bytes.Buffer
+		body.ReadFrom(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusConflict || !strings.Contains(body.String(), "store_files") {
+			t.Errorf("POST %s = %d %s", route, resp.StatusCode, body.String())
+		}
+	}
+}
+
+func TestANeverMovedProjectAnswersAsBefore(t *testing.T) {
+	_, addr := startServer(t)
+	a := newAgent(t, addr, "")
+	id := a.writeDecision("Billing rounding", "Rounding lives in one file.")
+	for _, m := range []map[string]any{
+		a.ok("read", map[string]any{"entry_id": id}),
+		a.ok("search", map[string]any{"query": "billing"}),
+		a.ok("look", map[string]any{}),
+		a.ok("session_start", map[string]any{"task": "x"}),
+	} {
+		if _, has := m["store"]; has {
+			t.Fatalf("a project that never moved answered with store: %v", m["store"])
+		}
+	}
+}
+
+func TestStoreFilesInACheckoutMarksTheProjectWhenItOpens(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	if _, err := store.EnsureID(repo); err != nil {
+		t.Fatal(err)
+	}
+	setStoreFiles(t, repo)
+	os.WriteFile(filepath.Join(repo, ".trail", "exports.jsonl"), []byte(`{"run":"2026-12-16T09:00:00Z","lines":[]}`+"\n"), 0o644)
+	reg, _ := serveHome(t, home, repo)
+	since, ok := store.Moved(home, reg.List()[0].ID)
+	if !ok || since != "2026-12-16T09:00:00Z" {
+		t.Fatalf("marker after open: %q %v", since, ok)
+	}
+}

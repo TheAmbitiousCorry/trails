@@ -5,7 +5,7 @@ last-verified: 2026-10-27
 
 # Web UI
 
-The browser is the human's view of the same database the MCP serves. It is a Vue 3 app embedded in the binary and served at `/`; its data comes from `GET` routes under `/api/p/<id>`, one project each; the writes are `POST /api/p/<id>/signs`, which creates a sign as a human actor, and the edit, confirm, supersede, promote and sweep routes below. Every browser write is logged by one helper under session id `user`. A reload on any page works because the server returns the app for `/` and for any path under `/p/` that is not a file.
+The browser is the human's view of the same database the MCP serves. It is a Vue 3 app embedded in the binary and served at `/`; its data comes from `GET` routes under `/api/p/<id>`, one project each; the writes are `POST /api/p/<id>/signs`, which creates a sign as a human actor, and the edit, confirm, supersede, promote and sweep routes below. Every browser write is logged by one helper under session id `user`. In a project that has moved its map to files (see [storage](./storage.md#store-mode)) every write but the sweep is refused with 409 and `{error, fix}`, the rule the agents get for the primary checkout (`store_files`, or `store_moved` when the primary is a branch from before the export): the browser does not write files yet, and the pages show the database as it was at the export. A reload on any page works because the server returns the app for `/` and for any path under `/p/` that is not a file.
 
 ## Projects
 

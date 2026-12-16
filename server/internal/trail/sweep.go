@@ -109,15 +109,23 @@ func Sweep(ctx context.Context, db *sql.DB, checker anchor.Checker, now func() t
 		rep.Deleted++
 	}
 
-	res, err := db.ExecContext(ctx, `UPDATE sessions SET ended_at = ?, ended_by = 'timeout' WHERE ended_at IS NULL AND
-		COALESCE((SELECT MAX(at) FROM events WHERE session_id = sessions.id), started_at) <= ?`,
-		stamp, at.Add(-sessionIdle).Format(time.RFC3339Nano))
-	if err != nil {
+	if rep.Closed, err = CloseIdle(ctx, db, now); err != nil {
 		return rep, err
 	}
-	n, _ := res.RowsAffected()
-	rep.Closed = int(n)
 	return rep, checkErr
+}
+
+// CloseIdle ends every session with no event for four hours and returns how many. It is the one part of the sweep a moved project still runs: sessions stay in the database.
+func CloseIdle(ctx context.Context, db *sql.DB, now func() time.Time) (int, error) {
+	at := now().UTC()
+	res, err := db.ExecContext(ctx, `UPDATE sessions SET ended_at = ?, ended_by = 'timeout' WHERE ended_at IS NULL AND
+		COALESCE((SELECT MAX(at) FROM events WHERE session_id = sessions.id), started_at) <= ?`,
+		at.Format(time.RFC3339Nano), at.Add(-sessionIdle).Format(time.RFC3339Nano))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
 
 // deleteEntry removes an expired entry with its anchors, versions, links and aliases, and keeps its id out of reuse.

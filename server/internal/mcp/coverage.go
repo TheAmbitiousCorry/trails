@@ -52,7 +52,9 @@ type coverageOut struct {
 	Stale    []coverageStale    `json:"stale"`
 	OffTrail []coverageOffTrail `json:"off_trail"`
 	Unmapped []coverageUnmapped `json:"unmapped"`
-	Lines    int                `json:"lines"`
+	// Store says where the answer came from when the project has moved its map to files; absent for a project that never moved.
+	Store string `json:"store,omitempty"`
+	Lines int    `json:"lines"`
 }
 
 // signTree is the sign hierarchy, loaded once per call.
@@ -215,6 +217,7 @@ func coverage(ctx context.Context, p *project.Project, in coverageIn) (coverageO
 	if out.Unmapped, err = unmappedItems(ctx, p, tree, in.Within, limit); err != nil {
 		return out, err
 	}
+	out.Store = storeNote(ctx, p, false)
 	out.Lines = countLines(out)
 	return out, nil
 }

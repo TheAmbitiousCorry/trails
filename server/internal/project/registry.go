@@ -94,6 +94,7 @@ func (r *Registry) open(repo string, move bool) (*Project, error) {
 	default:
 		return nil, &IDBound{ID: id, Bound: paths[0], Repo: repo}
 	}
+	markIfFiles(r.home, id, repo)
 	if held {
 		if old := p.Repo(); old != paths[0] {
 			log.Printf("trails: project %s moved from %s to %s", id, old, paths[0])
@@ -109,8 +110,9 @@ func (r *Registry) open(repo string, move bool) (*Project, error) {
 		st.Close()
 		return nil, err
 	}
-	p = newProject(st, paths)
+	p = newProject(st, paths, r.home)
 	r.byID[id] = p
+	p.countLate(context.Background())
 	r.startSweep(p)
 	return p, nil
 }
@@ -213,6 +215,14 @@ func (r *Registry) Sweep(ctx context.Context, p *Project) (trail.SweepReport, er
 	p.sweeping.Lock()
 	defer p.sweeping.Unlock()
 	r.dropMissingPaths(p)
+	if _, moved := p.Moved(); moved {
+		// The map tables of a moved project are what old branches are served from, as they were at the export: no anchor check, dormancy, expiry or promotion changes them.
+		var rep trail.SweepReport
+		var err error
+		rep.Closed, err = trail.CloseIdle(ctx, p.DB(), time.Now)
+		p.countLate(ctx)
+		return rep, err
+	}
 	return trail.Sweep(ctx, p.DB(), p.Checker(), time.Now)
 }
 
