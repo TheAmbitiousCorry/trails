@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -46,6 +47,7 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	repo := fs.String("repo", "", "repository to prepare (default the working directory)")
+	home := fs.String("home", trailsHome(), "Trail home (default $TRAILS_HOME, else ~/.trail)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -58,6 +60,10 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	}
 	if fi, err := os.Stat(abs); err != nil || !fi.IsDir() {
 		return fail(stderr, fmt.Errorf("%s is not a directory", abs))
+	}
+	if msg := livesInDatabase(abs, *home); msg != "" {
+		fmt.Fprint(stderr, msg)
+		return 1
 	}
 	var wrote []string
 	put := func(rel string, content []byte) error {
@@ -114,6 +120,38 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "nothing to change")
 	}
 	return 0
+}
+
+// livesInDatabase is the refusal for a repo whose map is still in the project's database: init would write an index of no documents next to a database that holds them all, which reads as an empty map. It is "" when the repo has no id or no database, or the database holds only its seed, or settings.yml already says store: files. Nothing is written or opened for writing to find out.
+func livesInDatabase(repo, home string) string {
+	if home == "" {
+		return ""
+	}
+	id, err := store.ReadID(repo)
+	if err != nil {
+		return ""
+	}
+	if st, _ := index.LoadSettings(repo); st.Store == "files" {
+		return ""
+	}
+	dbPath := filepath.Join(home, id, "trail.db")
+	if _, err := os.Stat(dbPath); err != nil {
+		return ""
+	}
+	src, err := export.Read(context.Background(), dbPath)
+	if err != nil {
+		return ""
+	}
+	n := 0
+	for _, e := range src.Entries {
+		if e.DecidedBy != "seed" {
+			n++
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("trails init: this project still lives in the database (%s, %d entries), so nothing was written: an index made now would list none of them.\n  Move it first: trails export (a dry run), then trails export --apply with the server stopped.\n  Then run trails init again.\n", dbPath, n)
 }
 
 // writeIndex writes the generated index and removes index/ files it no longer generates.

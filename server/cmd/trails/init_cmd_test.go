@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/TheAmbitiousCorry/trails/internal/store"
 )
 
 func initCmd(args []string, o, e *bytes.Buffer) int { return runInit(args, o, e) }
@@ -158,5 +161,61 @@ func TestInitTouchesNothingOutsideTheRepo(t *testing.T) {
 	code, _, errs := runCmd(t, initCmd, "--repo", filepath.Join(t.TempDir(), "missing"))
 	if code == 0 || !strings.Contains(errs, "missing") {
 		t.Errorf("a repo that does not exist: %d %s", code, errs)
+	}
+}
+
+// snapshotTree lists every file under dir with its size, so a test can see that a command wrote nothing.
+func snapshotTree(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
+		if err == nil {
+			rel, _ := filepath.Rel(dir, p)
+			fmt.Fprintf(&b, "%s %d %v\n", rel, fi.Size(), fi.ModTime().UnixNano())
+		}
+		return nil
+	})
+	return b.String()
+}
+
+func TestInitSaysTheProjectLivesInTheDatabaseAndWritesNothing(t *testing.T) {
+	repo, home := exportRepo(t)
+	before := snapshotTree(t, repo)
+	code, out, errs := runCmd(t, initCmd, "--repo", repo, "--home", home)
+	if code != 1 || out != "" {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+	for _, want := range []string{"still lives in the database", "1 entries", "trails export", "--apply"} {
+		if !strings.Contains(errs, want) {
+			t.Fatalf("the message lacks %q:\n%s", want, errs)
+		}
+	}
+	if after := snapshotTree(t, repo); after != before {
+		t.Fatalf("init wrote into the repo:\nbefore\n%s\nafter\n%s", before, after)
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".trail", "index.md")); !os.IsNotExist(err) {
+		t.Fatal("an empty index was written")
+	}
+	// Once the export has moved the map, init goes ahead.
+	if code, _, errs := runCmd(t, exportCmd, "--repo", repo, "--home", home, "--apply"); code != 0 {
+		t.Fatalf("export: %d %s", code, errs)
+	}
+	if code, _, errs := runCmd(t, initCmd, "--repo", repo, "--home", home); code != 0 {
+		t.Fatalf("init after export: %d %s", code, errs)
+	}
+}
+
+func TestInitGoesAheadWhenTheDatabaseHoldsOnlyItsSeed(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	s, err := store.Open(home, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if code, _, errs := runCmd(t, initCmd, "--repo", repo, "--home", home); code != 0 {
+		t.Fatalf("%d %s", code, errs)
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".trail", "index.md")); err != nil {
+		t.Fatal(err)
 	}
 }
