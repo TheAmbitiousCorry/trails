@@ -204,14 +204,36 @@ func run(ctx context.Context, repos []string, addr, home string) error {
 	}
 	fmt.Printf("trails: listening on http://%s\n", ln.Addr())
 	srv := &http.Server{Handler: mcp.Handler(reg, ln.Addr().String())}
+	drained := make(chan struct{})
 	go func() {
+		defer close(drained)
 		<-ctx.Done()
-		srv.Shutdown(context.Background())
+		time.AfterFunc(shutdownLimit, func() {
+			fmt.Fprintf(os.Stderr, "trails: still stopping after %v, exiting now\n", shutdownLimit)
+			os.Exit(1)
+		})
+		drain(srv, shutdownGrace)
 	}()
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	<-drained // the projects close after the requests that use them have ended or been cut
 	return nil
+}
+
+// A stopping server lets requests in flight finish for shutdownGrace and then cuts them; shutdownLimit is the time after which the process exits whatever is still running, so the home lock is free for the next server by then. The upgrade script waits on the process, not on the port.
+const (
+	shutdownGrace = 5 * time.Second
+	shutdownLimit = 20 * time.Second
+)
+
+// drain stops srv: no new connections, requests in flight get grace to finish, then their connections are closed.
+func drain(srv *http.Server, grace time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	if srv.Shutdown(ctx) != nil {
+		srv.Close()
+	}
 }
 
 // answers reports whether a Trails server replies 200 on /api/projects at addr.
