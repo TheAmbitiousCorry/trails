@@ -93,7 +93,7 @@ Sources: https://code.claude.com/docs/en/hooks, https://developers.openai.com/co
 
 None of the four documentations says whether the runtime's `session_id` stays the same through a compaction or a clear. Trails does not need to know: an id that stays gets a mark in its session; an id that changes is a new runtime id, which the next `session_start` opens as a new session (the old one idles out after four hours or at its own end event).
 
-The adapter says whether its runtime reports compactions: the session-start command carries `TRAILS_REPORTS_COMPACTION=1` for Claude Code, Codex and Gemini CLI, and the hook sends it with the registration; Cursor's carries none, since its events are unverified, and a session learns it from its first `compact` event. A runtime that does not say gets a read lifetime instead (`read_lifetime_hours`, default 2).
+The adapter says whether its runtime reports compactions: the session-start command carries `TRAILS_REPORTS_COMPACTION=1` for Claude Code, Codex and Gemini CLI, and the hook sends it with the registration; Cursor's carries none, since its events are unverified, and a session learns it from its first `compact` event of target `compact` (a `clear` event does not say it). A runtime that does not say gets a read lifetime instead (`read_lifetime_hours`, default 2).
 
 ## Opening the browser
 

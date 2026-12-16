@@ -268,3 +268,30 @@ func TestFilesModeRecapTitlesComeFromTheCheckoutsIndex(t *testing.T) {
 		t.Errorf("recap used a stale or invented title:\n%s", recap)
 	}
 }
+
+// A clear tells nothing about compactions: a runtime that reports only clears keeps its read lifetime, one that reports a compaction loses it.
+func TestOnlyACompactionMarkMeansTheRuntimeReportsCompactions(t *testing.T) {
+	st, addr := startServer(t)
+	author := newAgent(t, addr, "rt-k0")
+	id := author.writeDecision("Ship weekly", "We ship on Fridays.")
+	for _, c := range []struct {
+		rt, kind string
+		reports  bool
+	}{{"rt-k1", "clear", false}, {"rt-k2", "compact", true}} {
+		b := newAgent(t, addr, c.rt)
+		postAPI(t, addr, "/api/hook-event", map[string]any{"v": 1, "id": "k-" + c.rt, "at": ts(time.Now().Add(-4 * time.Hour)), "project": st.ProjectID,
+			"runtime_session_id": c.rt, "event": "compact", "target": c.kind})
+		b.readFull(id)
+		var got bool
+		st.DB.QueryRow(`SELECT reports_compaction FROM sessions WHERE id = ?`, b.sid).Scan(&got)
+		if got != c.reports {
+			t.Errorf("%s mark: reports_compaction = %v, want %v", c.kind, got, c.reports)
+		}
+		st.DB.Exec(`UPDATE events SET at = ? WHERE session_id = ? AND tool = 'read'`, ts(time.Now().Add(-3*time.Hour)), b.sid)
+		if c.reports {
+			b.ok("confirm", map[string]any{"entry_id": id})
+		} else {
+			b.refused("confirm", map[string]any{"entry_id": id}, "unread")
+		}
+	}
+}

@@ -62,7 +62,7 @@ func readsAfter(floor string) (string, []any) {
 	return " AND " + AtKey("at") + " > ?", []any{floor}
 }
 
-// RecordMark notes that the runtime compacted or cleared the agent's context at the time its hook sent. A mark within five seconds of the last one is the same compaction told twice (two hooks fire for one). A compaction report also tells that this runtime reports them.
+// RecordMark notes that the runtime compacted or cleared the agent's context at the time its hook sent. A mark within five seconds of the last one is the same compaction told twice (two hooks fire for one). A compaction report also tells that this runtime reports them; a clear tells nothing of the kind, so a runtime that reports only clears keeps its read lifetime.
 func RecordMark(ctx context.Context, db *sql.DB, sessionID, at, kind string) error {
 	key := TimeKey(at)
 	if key == "" {
@@ -91,6 +91,9 @@ func RecordMark(ctx context.Context, db *sql.DB, sessionID, at, kind string) err
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO marks (session_id, at, kind) VALUES (?, ?, ?)`, sessionID, at, kind); err != nil {
 		return err
+	}
+	if kind != "compact" {
+		return nil
 	}
 	_, err = db.ExecContext(ctx, `UPDATE sessions SET reports_compaction = 1 WHERE id = ?`, sessionID)
 	return err
