@@ -18,6 +18,7 @@ import (
 	"github.com/TheAmbitiousCorry/trails/internal/content"
 	"github.com/TheAmbitiousCorry/trails/internal/content/markdown"
 	"github.com/TheAmbitiousCorry/trails/internal/entries"
+	"github.com/TheAmbitiousCorry/trails/internal/mapwrite"
 	"github.com/TheAmbitiousCorry/trails/internal/mcp"
 	"github.com/TheAmbitiousCorry/trails/internal/signs"
 	"github.com/TheAmbitiousCorry/trails/internal/trail"
@@ -34,7 +35,7 @@ const descriptionBudget = 1500 * 4
 func refusalRules() []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, list := range [][]string{trail.RefusalRules, entries.RefusalRules, signs.RefusalRules, content.RefusalRules, markdown.RefusalRules, mcp.RefusalRules} {
+	for _, list := range [][]string{trail.RefusalRules, entries.RefusalRules, signs.RefusalRules, content.RefusalRules, markdown.RefusalRules, mcp.RefusalRules, mapwrite.RefusalRules} {
 		for _, r := range list {
 			if !seen[r] {
 				seen[r] = true
@@ -153,7 +154,7 @@ func firstDiff(want, got string) string {
 func TestRefusalRulesMatchSource(t *testing.T) {
 	re := regexp.MustCompile(`(?:Rule: *|refusal\(|refuse\(|Rule\w* += *)"([^"]+)"`)
 	found := map[string]bool{}
-	for _, dir := range []string{"trail", "entries", "signs", "content", "mcp", "project"} {
+	for _, dir := range []string{"trail", "entries", "signs", "content", "mcp", "project", "mapwrite"} {
 		files, _ := filepath.Glob(filepath.Join("..", dir, "*.go"))
 		for _, f := range files {
 			if strings.HasSuffix(f, "_test.go") {

@@ -115,11 +115,17 @@ func TestABranchFromBeforeTheMoveIsReadOnlyAndSaysSo(t *testing.T) {
 }
 
 func TestACheckoutThatSaysFilesTakesNoWriteIntoTheDatabase(t *testing.T) {
-	_, main, _, addr, entry, _ := movedProject(t)
+	_, main, _, addr, entry, st := movedProject(t)
 	a := newAgentAt(t, addr, main)
-	a.refused("write", map[string]any{"entry_id": entry, "body": "Changed."}, "store_files")
+	// The entry lives in the database only; the checkout's files do not hold it, so the files-mode write and confirm do not find it.
+	a.refused("write", map[string]any{"entry_id": entry, "body": "Changed.", "base": "sha256:00"}, "unknown_entry")
 	a.refused("write_sign", map[string]any{"parent_sign_id": "root", "title": "Billing"}, "store_files")
 	a.refused("confirm", map[string]any{"entry_id": entry}, "store_files")
+	var versions int
+	st.DB.QueryRow(`SELECT COUNT(*) FROM versions`).Scan(&versions)
+	if versions != 1 {
+		t.Errorf("versions %d: a files-mode write reached the database", versions)
+	}
 	// A tool that does not read the files yet says where its answer came from.
 	if got := storeOf(t, a.ok("search", map[string]any{"query": "billing rounding"})); !strings.Contains(got, "does not read .trail/ files yet") {
 		t.Errorf("search store = %q", got)

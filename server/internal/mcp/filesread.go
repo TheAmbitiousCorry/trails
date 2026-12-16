@@ -99,6 +99,9 @@ func (fr filesReader) read(ctx context.Context, p *project.Project, in readIn) (
 	out.Path = fr.path(d)
 	out.ID, out.Title, out.Kind, out.Tier, out.ReadWhen = main.ID, main.Title, main.Kind, main.Tier, main.ReadWhen
 	out.Tags, out.Anchors, out.Untrusted, out.Notice = main.Tags, main.Anchors, main.Untrusted, main.Notice
+	if sec == nil && doc.UnitOf(d).Kind != "" {
+		out.Base = d.Hash
+	}
 	return out, nil
 }
 
