@@ -67,6 +67,7 @@ var routeTable = map[string]func(*api, *http.Request) (any, error){
 	"GET /map":                     (*api).siteMap,
 	"GET /search":                  (*api).search,
 	"GET /graph":                   (*api).graph,
+	"GET /problems":                (*api).problems,
 	"GET /signs/{id}":              (*api).sign,
 	"GET /entries/{id}":            (*api).entry,
 	"GET /entries/{id}/snippet":    (*api).snippet,

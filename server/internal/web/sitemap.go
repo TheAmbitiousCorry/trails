@@ -57,6 +57,8 @@ type signOption struct {
 	Depth int    `json:"depth"`
 }
 
+type mapSign struct{ id, parent, title string }
+
 type mapEntryRow struct {
 	mapEntry
 	signID string
@@ -67,12 +69,20 @@ func (a *api) siteMap(r *http.Request) (any, error) {
 	ctx, db := r.Context(), a.st.DB
 	tag, within := r.URL.Query().Get("tag"), r.URL.Query().Get("within")
 
-	type signRow struct{ id, parent, title string }
-	signs, err := collect(ctx, db, `SELECT id, COALESCE(parent_id, ''), title FROM signs ORDER BY position, title, id`, nil,
-		func(rs rowScanner) (signRow, error) {
-			var s signRow
-			return s, rs.Scan(&s.id, &s.parent, &s.title)
-		})
+	type signRow = mapSign
+	var signs []signRow
+	var entries []mapEntryRow
+	var err error
+	onFiles := a.filesMode()
+	if onFiles {
+		signs, entries, err = a.mapFromFiles(ctx)
+	} else {
+		signs, err = collect(ctx, db, `SELECT id, COALESCE(parent_id, ''), title FROM signs ORDER BY position, title, id`, nil,
+			func(rs rowScanner) (signRow, error) {
+				var s signRow
+				return s, rs.Scan(&s.id, &s.parent, &s.title)
+			})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -96,17 +106,19 @@ func (a *api) siteMap(r *http.Request) (any, error) {
 		rootID = within
 	}
 
-	entries, err := collect(ctx, db, `SELECT e.id, e.title, e.kind, `+effTier+`, `+readsSince+`, e.sign_id, e.tags_json
+	if !onFiles {
+		entries, err = collect(ctx, db, `SELECT e.id, e.title, e.kind, `+effTier+`, `+readsSince+`, e.sign_id, e.tags_json
 		FROM entries e WHERE e.tier != 'dormant' ORDER BY e.created_at, e.id`, []any{since30()},
-		func(rs rowScanner) (mapEntryRow, error) {
-			var e mapEntryRow
-			var tags string
-			err := rs.Scan(&e.ID, &e.Title, &e.Kind, &e.Tier, &e.Reads, &e.signID, &tags)
-			e.tags = decodeTags(tags)
-			return e, err
-		})
-	if err != nil {
-		return nil, err
+			func(rs rowScanner) (mapEntryRow, error) {
+				var e mapEntryRow
+				var tags string
+				err := rs.Scan(&e.ID, &e.Title, &e.Kind, &e.Tier, &e.Reads, &e.signID, &tags)
+				e.tags = decodeTags(tags)
+				return e, err
+			})
+		if err != nil {
+			return nil, err
+		}
 	}
 	gapCount := map[string]int{}
 	type gapRow struct {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/TheAmbitiousCorry/trails/internal/anchor"
 	"github.com/TheAmbitiousCorry/trails/internal/hookevent"
+	"github.com/TheAmbitiousCorry/trails/internal/index"
 	"github.com/TheAmbitiousCorry/trails/internal/project"
 	"github.com/TheAmbitiousCorry/trails/internal/search"
 	"github.com/TheAmbitiousCorry/trails/internal/store"
@@ -69,6 +70,18 @@ func rowOf(ctx context.Context, p *project.Project) (projectRow, error) {
 		(SELECT COUNT(*) FROM entries WHERE tier != 'dormant'),
 		(SELECT COUNT(*) FROM sessions WHERE ended_at IS NULL),
 		(SELECT COUNT(*) FROM gaps WHERE state = 'open')`).Scan(&row.Entries, &row.OpenSessions, &row.OpenGaps)
+	if err == nil && p.StoreOf("") == view.StoreFiles {
+		// The primary checkout keeps its map in files: its entries are the files' (trails status counts them).
+		err = p.Index("", func(ix *index.Index) error {
+			row.Entries = 0
+			for _, d := range ix.Docs() {
+				if d.Dir == "entries" && !d.Broken && !d.Dormant {
+					row.Entries++
+				}
+			}
+			return nil
+		})
+	}
 	return row, err
 }
 

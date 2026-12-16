@@ -2,6 +2,8 @@ package mcp_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -167,5 +169,62 @@ func TestCoverageAndUnmappedFromFiles(t *testing.T) {
 	got := postAPI(t, addr, "/api/pre-read", map[string]any{"runtime_session_id": "none", "project": "ff", "path": "a/x.go"})
 	if got["decision"] != "unstarted" || got["entry_id"] != "ax" {
 		t.Errorf("pre-read from files without a session = %v", got)
+	}
+}
+
+func getJSON(t *testing.T, url string) map[string]any {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("GET %s: %d %v", url, resp.StatusCode, err)
+	}
+	return out
+}
+
+// The browser's read pages and the project list read the primary checkout's files, and the problems page names a file that does not parse while the rest load.
+func TestTheBrowserReadsTheCheckoutsFiles(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	filesFixture(t, repo)
+	_, addr := serveHome(t, home, repo)
+	base := "http://" + addr + "/api/p/ff"
+
+	pr := getJSON(t, base+"/problems")
+	rows := itemsOf(pr, "problems")
+	if len(rows) == 0 || !strings.Contains(rows[0]["path"].(string), "broken.md") || pr["errors"].(float64) < 1 {
+		t.Errorf("problems %v", pr)
+	}
+	e := getJSON(t, base+"/entries/round")
+	ent := e["entry"].(map[string]any)
+	if ent["title"] != "Invoice rounding" || ent["tier"] == "stale" || !strings.Contains(ent["body_markdown"].(string), "round half up") || e["sign_id"] != "rounding" {
+		t.Errorf("entry %v", e)
+	}
+	if old := getJSON(t, base+"/entries/old")["entry"].(map[string]any); old["tier"] != "stale" {
+		t.Errorf("old tier %v", old["tier"])
+	}
+	if gone := getJSON(t, base+"/entries/gone")["entry"].(map[string]any); gone["tier"] != "dormant" {
+		t.Errorf("a dormant entry's page shows tier %v", gone["tier"])
+	}
+	sg := getJSON(t, base+"/signs/billing")
+	if groups, _ := json.Marshal(sg["groups"]); !strings.Contains(string(groups), `"old"`) || sg["stale"].(float64) != 1 {
+		t.Errorf("sign %s stale %v", groups, sg["stale"])
+	}
+	mp := getJSON(t, base+"/map")
+	if root := mp["root"].(map[string]any); root["entries"].(float64) != 3 || root["stale"].(float64) != 1 {
+		t.Errorf("map root %v", root)
+	}
+	if s := getJSON(t, base+"/search?q=round+half+up"); len(itemsOf(s, "hits")) == 0 {
+		t.Errorf("search %v", s)
+	}
+	if tg := getJSON(t, base+"/tags"); !strings.Contains(fmt.Sprint(tg["tags"]), "backend") {
+		t.Errorf("tags %v", tg)
+	}
+	list := getJSON(t, "http://"+addr+"/api/projects")
+	if ps := itemsOf(list, "projects"); len(ps) != 1 || ps[0]["entries"].(float64) != 3 {
+		t.Errorf("project list %v", ps)
 	}
 }
