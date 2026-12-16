@@ -18,6 +18,10 @@ func typed(d *doc.Doc) bool {
 
 // namespace is what a document is called in a link: the declared kind, so a file in the wrong folder still takes its kind's name and clashes with the real one. entry for any of the five entry kinds; "" for a file whose kind could not be read or a plain file.
 func namespace(d *doc.Doc) string {
+	// Everything under entries/ is an entry, an exported database entry of kind decision included; only the other folders take their namespace from the kind, so a file in the wrong one clashes with its namesake.
+	if d.Dir == "entries" && d.Kind != "" {
+		return "entry"
+	}
 	switch d.Kind {
 	case "plan", "roadmap", "decision":
 		return d.Kind

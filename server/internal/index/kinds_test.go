@@ -364,3 +364,24 @@ func TestSearchByACodePathFindsThePlanAndDecisionThatNameIt(t *testing.T) {
 		t.Errorf("void.go: live before finished, nothing about mail: %v", got)
 	}
 }
+
+// The export writes a database entry of kind decision as an entry, under entries/; it is an entry, found by its bare id, and shares no namespace with an owner's-words decision of the same stem.
+func TestAnEntryOfKindDecisionIsAnEntry(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, ".trail/id", "p\n")
+	write(t, root, ".trail/entries/half-up.md", "---\nkind: decision\nsign: root\ntitle: Half up\nread_when: someone proposes bankers rounding\ndecided_by: corry\ndecided_at: \"2026-12-01\"\n---\nWe round half up.\n")
+	write(t, root, ".trail/decisions/half-up.md", decision("Half up", ""))
+	ix := load(t, root)
+	d, _, err := ix.Resolve("half-up")
+	if err != nil || d.Path != ".trail/entries/half-up.md" {
+		t.Fatalf("Resolve(half-up) = %v, %v", d, err)
+	}
+	if d, _, err := ix.Resolve("decision:half-up"); err != nil || d.Path != ".trail/decisions/half-up.md" {
+		t.Fatalf("Resolve(decision:half-up) = %v, %v", d, err)
+	}
+	for _, p := range ix.Problems() {
+		if p.Rule == "id_clash" {
+			t.Errorf("an entry and a decision file that share a stem clash: %v", p)
+		}
+	}
+}
