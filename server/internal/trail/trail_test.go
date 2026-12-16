@@ -113,6 +113,17 @@ func TestHumanConfirmWithNoVersionIsRefused(t *testing.T) {
 	}
 }
 
+// The entry a new project starts with has no row in versions; once it is provisional a person can still confirm it.
+func TestHumanConfirmLandsOnAnEntryWithNoVersionYet(t *testing.T) {
+	ctx := context.Background()
+	st, c := open(t)
+	exec(t, st.DB, `UPDATE entries SET tier = 'provisional' WHERE id = 'trail'`)
+	read := trail.WordsVersion(ctx, st.DB, "trail")
+	if tier, err := trail.ConfirmHuman(ctx, st.DB, c, "trail", read); err != nil || tier != "verified" {
+		t.Fatalf("%q %v", tier, err)
+	}
+}
+
 // updated_at moves when an anchor is re-checked or an entry is confirmed, and neither changes what the entry says, so neither refuses a click.
 func TestHumanConfirmStillLandsWhenOnlyUpdatedAtMoved(t *testing.T) {
 	ctx := context.Background()

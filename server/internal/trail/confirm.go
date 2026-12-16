@@ -147,12 +147,12 @@ func currentTier(ctx context.Context, db *sql.DB, entryID string) (string, error
 	return tier, err
 }
 
-// WordsVersion is the version of an entry's words a page carries and ConfirmHuman compares: the id of its newest version, which every change to its title, read_when, body or anchors adds and nothing else does. "" when the entry has none.
+// WordsVersion is the version of an entry's words a page carries and ConfirmHuman compares: the id of its newest version, which every change to its title, read_when, body or anchors adds and nothing else does. v0 is an entry with no version yet, such as the one a new project starts with.
 func WordsVersion(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, entryID string) string {
 	var id sql.NullInt64
-	if err := db.QueryRowContext(ctx, `SELECT MAX(id) FROM versions WHERE entry_id = ?`, entryID).Scan(&id); err != nil || !id.Valid {
+	if err := db.QueryRowContext(ctx, `SELECT MAX(id) FROM versions WHERE entry_id = ?`, entryID).Scan(&id); err != nil {
 		return ""
 	}
 	return "v" + strconv.FormatInt(id.Int64, 10)
