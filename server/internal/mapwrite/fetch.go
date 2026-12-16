@@ -27,9 +27,9 @@ func (p prefetched) GetBytes(_ context.Context, url string) ([]byte, error) {
 	return f.body, f.err
 }
 
-// prefetch fetches every url once, outside any lock, and returns env with a fetcher that answers only from those pages. Without a fetcher, or with no url, env is returned as it is.
+// prefetch fetches every url once, outside any lock, and returns env with a fetcher that answers only from those pages, even when there are none, so nothing fetches under the lock. Without a fetcher env is returned as it is.
 func prefetch(ctx context.Context, env Env, urls []string) Env {
-	if env.Fetcher == nil || len(urls) == 0 {
+	if env.Fetcher == nil {
 		return env
 	}
 	p := prefetched{}
@@ -79,4 +79,33 @@ func confirmURLs(env Env, ref string) ([]string, error) {
 		return nil, nil // Confirm refuses these itself
 	}
 	return docURLs(d), nil
+}
+
+// writeURLs are the url anchors a write needs the pages of besides its own request's: those of the entry it updates and, for a retire, of the originals it would replace. They are read under the lock and returned with it released, so they can be fetched before the write takes the lock again; a refusal is left for the write itself.
+func writeURLs(env Env, req WriteRequest) ([]string, error) {
+	if req.EntryID == "" || req.Private {
+		return nil, nil
+	}
+	h, err := lock(env.Top)
+	if err != nil {
+		return nil, nil
+	}
+	defer h.release()
+	ix, err := h.index()
+	if err != nil {
+		return nil, nil
+	}
+	d, sec, err := ix.Resolve(req.EntryID)
+	if err != nil || d == nil || sec != nil || d.Dir != "entries" {
+		return nil, nil
+	}
+	out := docURLs(d)
+	if req.Resolution == "replace" {
+		for _, id := range d.Links["conflicts_with"] {
+			if o, _, err := ix.Resolve(id); err == nil && o != nil && o.Dir == "entries" {
+				out = append(out, docURLs(o)...)
+			}
+		}
+	}
+	return out, nil
 }

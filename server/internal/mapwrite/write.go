@@ -72,6 +72,7 @@ type writer struct {
 	merge, supersede *doc.Doc
 	distinct         string
 	correct          bool // a stale verified entry changed where it stands: its confirmations are withdrawn in the same change
+	doubt            bool // the verified entry could not be shown stale because an anchor of it could not be checked
 }
 
 // Write writes one entry file. The rules are the database's (entries.Write) in its order, with secret first: secret, schema, cap, anchor, duplicate, paraphrase, fan-out; then immutable, verified and stale_edit on an update. A refusal comes back in the result and nothing is written; err is for a failure of the files themselves.
@@ -82,7 +83,13 @@ func Write(ctx context.Context, env Env, req WriteRequest) (WriteResult, error) 
 	if ref := secretRefusal(req.fields()); ref != nil {
 		return WriteResult{Refusal: ref}, nil
 	}
-	env = prefetch(ctx, env, requestURLs(req.Anchors))
+	if env.Fetcher != nil {
+		old, err := writeURLs(env, req)
+		if err != nil {
+			return WriteResult{}, err
+		}
+		env = prefetch(ctx, env, append(requestURLs(req.Anchors), old...))
+	}
 	h, err := lock(env.Top)
 	if err != nil {
 		var ref *trail.Refusal
@@ -215,7 +222,9 @@ func (w *writer) run(ctx context.Context) (WriteResult, error) {
 		return w.mergeAlias()
 	}
 	if w.prev != nil && w.priv == nil && w.ix.Trust(w.prev).Verified {
-		if !w.isStale(ctx, w.prev) {
+		p := w.proof(ctx, w.prev)
+		if !p.proven {
+			w.doubt = p.doubt
 			return w.conflictCopy()
 		}
 		w.correct = true
@@ -621,9 +630,39 @@ func (w *writer) store() (WriteResult, error) {
 	return WriteResult{EntryID: id, Tier: "provisional", Base: Hash(b), Text: doc.UnitHash(d), Private: w.priv != nil, Corrected: w.correct}, nil
 }
 
-// isStale is whether an anchor of d fails in this checkout now, as a reader sees it: the tier a reader gives d is stale.
-func (w *writer) isStale(ctx context.Context, d *doc.Doc) bool {
-	return filesview.New(w.ix, anchor.Checker{Repo: w.h.top, Fetcher: w.env.Fetcher}, "").Tier(ctx, d) == "stale"
+// proof is what the checkout says of d's anchors now. proven: one is shown to fail, a file, range or directory that no longer resolves or a page that was fetched and no longer matches. doubt: one fails or could not be checked at all (a page that could not be fetched, no fetcher), which proves nothing. Only proof lets an agent change a verified entry where it stands; the tier a reader sees is not decided here.
+type proof struct{ proven, doubt bool }
+
+func (w *writer) proof(ctx context.Context, d *doc.Doc) proof {
+	var p proof
+	ck := anchor.Checker{Repo: w.h.top, Fetcher: w.env.Fetcher}
+	for _, a := range d.Anchors {
+		if _, hashed := doc.HashKinds[a.Type]; a.Unchecked || hashed && a.Hash == "" {
+			continue
+		}
+		x := filesview.ToCheck(a)
+		if a.Type == "url" {
+			if w.env.Fetcher == nil {
+				p.doubt = true
+				continue
+			}
+			if _, err := w.env.Fetcher.GetBytes(ctx, x.PathOrURL); err != nil {
+				p.doubt = true // not fetched is not changed
+				continue
+			}
+		}
+		held, err := ck.Check(ctx, x)
+		switch {
+		case err != nil:
+			p.doubt = true
+		case held:
+		case a.Type == "file" || a.Type == "range" || a.Type == "dir" || a.Type == "url":
+			p.proven, p.doubt = true, true
+		default:
+			p.doubt = true // a commit or a render's head is not one of the failures that count as proof
+		}
+	}
+	return p
 }
 
 // withdraw is the confirmation line that ends the trust of a stale verified entry changed where it stands: it withdraws every earlier line for the words as they were, and the lines stay in the log. Only a line made after it can verify the correction.
@@ -665,8 +704,8 @@ func (w *writer) retire(ctx context.Context) (WriteResult, error) {
 		if err != nil || o.Dir != "entries" || o.Broken {
 			continue
 		}
-		if w.ix.Trust(o).Verified && !w.isStale(ctx, o) && !w.ix.Trust(prev).Verified {
-			return WriteResult{Refusal: refusal("verified", "%s is verified and still holds, so it is retired only when %s is verified by sessions other than its writer: have two other sessions read %s at depth full and confirm it, then call this again", o.ID, prev.ID, prev.ID)}, nil
+		if w.ix.Trust(o).Verified && !w.proof(ctx, o).proven && !(w.ix.Trust(prev).Verified && !w.proof(ctx, prev).doubt) {
+			return WriteResult{Refusal: refusal("verified", "%s is verified and is not shown stale, so it is retired only when %s is verified by sessions other than its writer and every anchor of %s holds now: have two other sessions read %s at depth full and confirm it, then call this again", o.ID, prev.ID, prev.ID, prev.ID)}, nil
 		}
 		origs = append(origs, id)
 	}
@@ -723,8 +762,15 @@ func (w *writer) conflictCopy() (WriteResult, error) {
 		return refusedOr(err)
 	}
 	return WriteResult{EntryID: id, Tier: "provisional", Base: Hash(b), Text: doc.UnitHash(d),
-		Refusal:  refusal("verified", "%s is verified and still holds, so an agent cannot overwrite it; your text was written as provisional entry %s with a conflicts_with link. Once two other sessions have confirmed %s, any agent ends the pair with write(entry_id: %q, base: <the base a read of %s returns>, resolution: \"replace\"), which puts %s off its sign and keeps its file; a person may also resolve it", prevID, id, id, id, id, prevID),
+		Refusal:  refusal("verified", "%s is verified and %s, so an agent cannot overwrite it; your text was written as provisional entry %s with a conflicts_with link. Once two other sessions have confirmed %s, any agent ends the pair with write(entry_id: %q, base: <the base a read of %s returns>, resolution: \"replace\"), which puts %s off its sign and keeps its file; a person may also resolve it", prevID, w.holdsOrNot(), id, id, id, id, prevID),
 		Conflict: &ConflictOffer{VerifiedID: prevID, NewID: id}}, nil
+}
+
+func (w *writer) holdsOrNot() string {
+	if w.doubt {
+		return "an anchor of it could not be checked now (a page was unreachable, or this server fetches none), so it is not known to be stale"
+	}
+	return "still holds"
 }
 
 // mergeAlias adds the request's read_when as an alias on the duplicate and writes nothing else.
