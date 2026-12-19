@@ -147,7 +147,7 @@ func TestAStagedAnchorCoversOnlyForCheckoutsThatSeeIt(t *testing.T) {
 		t.Errorf("branch coverage lists src as unmapped though its staged entry anchors src/a.go: %s", got)
 	}
 	// With nothing else anchored, base sees the whole tree unmapped, src/a.go included, as one item at the root.
-	if got := unmapped(agentAt(t, addr, main)); !strings.Contains(got, `"path":"."`) || !strings.Contains(got, `"unmapped":2`) {
+	if got := unmapped(agentAt(t, addr, main)); !strings.Contains(got, `"path":"."`) || !strings.Contains(got, `"unmapped":1`) {
 		t.Errorf("base coverage treats src/a.go as covered by a staged entry it cannot see: %s", got)
 	}
 }

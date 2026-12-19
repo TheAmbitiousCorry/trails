@@ -64,8 +64,8 @@ func TestCoverageGapsStaleAndOffTrail(t *testing.T) {
 	st.DB.Exec(`INSERT INTO gaps (sign_id, session_id, query, state, opened_at) VALUES ('api', ?, 'closed one', 'resolved', ?)`, b, now)
 
 	// Off-trail reads: an unanchored path beside a covered one, an unanchored path with no covered ancestor, an anchored path,
-	// a path outside any checkout, and an old read outside the window.
-	for _, p := range []string{"src/http/retry.go", "docs/notes.md", "src/http/server.go", "/etc/hosts"} {
+	// a path outside any checkout, a file of the map itself, and an old read outside the window.
+	for _, p := range []string{"src/http/retry.go", "docs/notes.md", "src/http/server.go", "/etc/hosts", ".trail/index.md"} {
 		post(t, addr, "/api/off-trail", map[string]any{"runtime_session_id": "rt-a", "path": p})
 	}
 	post(t, addr, "/api/off-trail", map[string]any{"runtime_session_id": "rt-b", "path": "src/http/retry.go"})

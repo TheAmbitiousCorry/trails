@@ -171,7 +171,7 @@ func TestPreReadIgnoresADirAnchorOverTheCeiling(t *testing.T) {
 }
 
 // The git facts are cached per HEAD, but the entries are not: a new anchor or a new commit shows on the next call.
-// The second commit also picks up .trail/id, which the server wrote after the first.
+// The second commit also tracks .trail/id, which the server wrote after the first; the map's own folder is never listed.
 func TestUnmappedFollowsNewAnchorsAndCommits(t *testing.T) {
 	repo := t.TempDir()
 	gitIn(t, repo, "init", "-q")
@@ -191,11 +191,11 @@ func TestUnmappedFollowsNewAnchorsAndCommits(t *testing.T) {
 	}
 	putFile(t, repo, "pkg/b.go", "x\n")
 	commitAll(t, repo, "second")
-	if got := items(); len(got) != 1 || got[0]["files"] != 3.0 || got[0]["commits_90d"] != 2.0 {
+	if got := items(); len(got) != 1 || got[0]["files"] != 2.0 || got[0]["commits_90d"] != 2.0 {
 		t.Fatalf("after a commit = %v", got)
 	}
 	anchoredLive(t, st, "dpkg", "dir", "pkg")
-	if got := items(); len(got) != 1 || got[0]["path"] != ".trail" {
-		t.Fatalf("after anchoring pkg only .trail should remain: %v", got)
+	if got := items(); len(got) != 0 {
+		t.Fatalf("after anchoring pkg nothing should remain, .trail is the map and not code to map: %v", got)
 	}
 }
