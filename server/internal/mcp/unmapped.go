@@ -83,11 +83,14 @@ func factsFor(ctx context.Context, repo string, days int, tracked *anchor.Tracke
 	return f
 }
 
-// workFiles is the tracked files that are not excluded.
+// ownMap reports whether rel lies under .trail/, the map's own folder, whose files are the map and never code for it to cover.
+func ownMap(rel string) bool { return strings.HasPrefix(rel, ".trail/") }
+
+// workFiles is the tracked files that are neither excluded nor the map's own.
 func workFiles(tracked *anchor.Tracked, excluded map[string]bool) []string {
 	var out []string
 	for _, p := range tracked.Paths() {
-		if !excluded[p] {
+		if !excluded[p] && !ownMap(p) {
 			out = append(out, p)
 		}
 	}

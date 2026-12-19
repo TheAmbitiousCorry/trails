@@ -360,8 +360,8 @@ func offTrailItems(ctx context.Context, db *sql.DB, scope anchor.Scope, tree sig
 			rows.Close()
 			return nil, err
 		}
-		// An absolute path is outside every checkout: repoRelative left it as given.
-		if !filepath.IsAbs(r.path) {
+		// An absolute path is outside every checkout: repoRelative left it as given. A path under .trail/ is the map itself.
+		if !filepath.IsAbs(r.path) && !ownMap(r.path) {
 			read = append(read, r)
 		}
 	}
