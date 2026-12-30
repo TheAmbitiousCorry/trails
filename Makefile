@@ -11,6 +11,7 @@ test:
 	./scripts/check-adapters.sh
 	./scripts/test-hooks.sh
 	./scripts/test-hooks-files.sh
+	./scripts/test-bus-hold.sh
 	if command -v claude >/dev/null; then claude plugin test .; fi
 	PYTHONDONTWRITEBYTECODE=1 python3 -I -m unittest discover -s eval/map-in-repo
 

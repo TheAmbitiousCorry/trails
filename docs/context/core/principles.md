@@ -27,4 +27,5 @@ Trails exists so an agent working in a project can find what it does not know, r
 - Trails has no users, roles or login. One database per project, one trusted local machine. Nothing from MyDot's permission system reaches it.
 - Trails does not store code. It anchors to code and renders it live.
 - Trails does not run in the cloud. It runs next to the repo it describes.
+- The resource bus is not part of the map. It ships in the same binary as a second process, `trails bus serve`, that makes agents take turns at heavy commands, see [resources](./resources.md); it reads and writes no entry, sign, session or project database, and the wiki server runs the same with or without it.
 - Skill grants are not part of the map. They are a Claude Code adapter feature that ships in the plugin, see [adapters](./adapters.md#skill-grants); the server knows nothing of them and no other runtime has them.

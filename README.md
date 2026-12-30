@@ -92,6 +92,19 @@ trails-grant/1: code:writing-code-tests, code:writing-code-comments
 
 The subagent is then shown only those skills and is refused any other. The main thread keeps every skill. The Agent tool's description tells the spawning agent this, so there is nothing to set up. The rules are in [adapters](docs/context/core/adapters.md#skill-grants).
 
+### Resource bus
+
+Several agents on one machine can each start a build or a test run at the same moment and exhaust it. The bus makes them take turns. Under Claude Code the plugin routes every heavy shell command (builds, tests, installs, type checks) through `trails bus`, which starts on first use: the command runs at once when the machine has room and waits in a first-come queue when it does not.
+
+```text
+$ trails bus status
+16 of 16 slots in use
+running  4  31s  pnpm build  (6491e308/a1)
+waiting  4  #1 17s  go test ./...  (200e55e9)
+```
+
+The machine's slots and the price of each command are in `~/.trail/bus-config.json`. A command no rule prices is never delayed, and a bus that is not running never stops a command. The rules are in [resources](docs/context/core/resources.md).
+
 ### Keeping the map current
 
 The `navigate` skill works through what the map does not cover: open gaps, stale entries, files read off the trail and unmapped code, at most ten items a pass. Each pass ends by starting two verify sessions on what it wrote, because a session cannot confirm its own entries. Ask for it ("update the Trails wiki"), or run it on a schedule:

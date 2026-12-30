@@ -80,8 +80,10 @@ func dispatch(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, []
 		return runPrune(args, stdout, stderr), nil
 	case "sync":
 		return runSync(args, stdout, stderr), nil
+	case "bus":
+		return runBus(args, stdout, stderr), nil
 	}
-	fmt.Fprintf(stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read, search, look, hook, export, init, mv, prune or sync\n", cmd)
+	fmt.Fprintf(stderr, "trails: unknown command %q, want serve, register, open, status, mcp, check, outline, read, search, look, hook, export, init, mv, prune, sync or bus\n", cmd)
 	return 2, nil
 }
 
@@ -103,6 +105,7 @@ const usage = `usage: trails <command> [flags]
   mv        give an entry, plan, roadmap item or decision a new id and point every link at it
   prune     list entries off their signs; --apply <id>... removes them (git keeps them)
   sync      finish a change a crash left half done in .trail/
+  bus       share the machine between agents' shell commands (serve, status, cost, hold)
 
 Flags go after the command; each command takes --help.
 `

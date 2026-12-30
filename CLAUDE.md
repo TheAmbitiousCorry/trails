@@ -14,6 +14,7 @@ Trails is a project wiki that AI agents navigate one sign at a time and humans r
 | Browser pages | [web_ui](docs/context/core/web_ui.md) |
 | Storage, search, process layout | [storage](docs/context/core/storage.md) |
 | Agent runtimes, hook endpoints, adapters | [adapters](docs/context/core/adapters.md) |
+| The resource bus: slots, the queue, `trails bus` | [resources](docs/context/core/resources.md) |
 
 Full index: [docs/context/index.md](docs/context/index.md). Live plans: `docs/plans/`.
 

@@ -1,6 +1,6 @@
 ---
 domain: adapters
-last-verified: 2026-10-31
+last-verified: 2026-12-31
 ---
 
 # Adapters
@@ -105,7 +105,7 @@ The protocol text carries one line for a session whose orient notice names the n
 
 ## Skill grants
 
-Claude Code only. A hooks module, `adapters/claude-code/grants/register.ts`, named under `modules` in `hooks/hooks.json`, lets the agent that starts a subagent choose which skills that subagent has. It runs inside the Claude Code session and never contacts the server. No other runtime has it, because no other runtime lists skills to a subagent.
+Claude Code only. A hooks module, `adapters/claude-code/grants/register.ts`, registered by the module `hooks/hooks.json` names (`adapters/claude-code/register.ts`), lets the agent that starts a subagent choose which skills that subagent has. It runs inside the Claude Code session and never contacts the server. No other runtime has it, because no other runtime lists skills to a subagent.
 
 - **The grant line.** A subagent gets the skills named on the first line of the Agent tool's `prompt` when that line is `trails-grant/1: <skill>, <skill>`, names separated by commas or spaces and spelled as the skill listing spells them. The module removes the line, and the blank lines after it, before the subagent reads the prompt. A prompt with no such line grants nothing. The `1` is the format: a line with another number is not a grant line and is left in the prompt.
 - **What a grant does.** A granted subagent is shown a skill listing holding only its granted skills, and one with no grant is shown no listing. Its call to the Skill tool for any other skill is refused with a reason that names what it was granted and tells it to report back; a name called with a leading `/` is the same name. The refusal is the guarantee and the shorter listing is the saving: when the module cannot read a granted subagent's listing (no line starting `- `), it shows the listing whole, raises a notice in the session, and still refuses the calls.
@@ -117,6 +117,20 @@ Claude Code only. A hooks module, `adapters/claude-code/grants/register.ts`, nam
 - **How the spawner learns it.** The module adds to the Agent tool's description: the grant line's form, that the line is removed, to name only what the task needs, and to start the subagent again with a skill it reported it was refused. There is no skill or instructions text to load.
 - **When the module fails.** A start it could not record, or one the engine gives no agent id for, leaves that subagent with every skill and raises a notice. A Skill call it could not check is refused.
 - **Tests.** `adapters/claude-code/grants/register.test.ts` runs under `claude plugin test .`, which `make test` runs when `claude` is on `PATH` and skips otherwise.
+
+## Resource bus
+
+Claude Code only, because the other runtimes have no before-tool event that can change a command. The hooks module `adapters/claude-code/bus/register.ts` sees every Bash tool call before it runs and makes a priced command wait for its slots, see [resources](./resources.md).
+
+- **Pricing.** The module runs `"${TRAILS_BIN:-trails}" bus cost -- <command>` with a three-second limit. A cost of 0, a missing binary, a binary with no `bus` command, an answer that is not a number, a failure or a timeout leaves the call untouched. So does a command that is already exactly what the module would write.
+- **The hold.** A priced call's command becomes `"${TRAILS_BIN:-trails}" bus hold [--agent '<agent id>'] --pid $$ --command '<command>'; [ $? -eq 75 ] && exit 75`, a newline, then the command as written. Only 75, the queue's "not yet", stops the command: a hold that fails any other way (a different binary on the shell's `PATH`, one with no `bus` command, none at all) is followed by the command. `scripts/test-bus-hold.sh` runs that line against each case. The hold runs in the command's own shell, so `$$` is that shell and the lease lasts until it ends, which covers a background command. The wait is in the shell and not in the hook, because a hook has about 40 seconds and a queue can be longer.
+- **Permission.** The permission check sees the call after the hold is in front, and no rule a person wrote matches that text. So the module answers the check for a held command with the verdict of the command as the agent wrote it, asked through `$.tool.check`: allowed where that is allowed, refused where that is refused, and asked about where that would be asked about. It does this only for text that is exactly the hold the module writes for the command that follows it; a first line that merely resembles a hold is judged whole, as any other command.
+- **Time.** The call's timeout grows by 90 seconds, the longest a hold waits, to at most 600000 ms, so the wait is not taken from the command's own time. A call with no timeout is given 120000 ms plus the 90 seconds.
+- **What the agent sees.** Nothing when the machine is free. After a wait, the line `trails bus: waited <n>s for the machine` above the command's output. When the wait runs out, exit 75 and a message that the command was not run and that running it again keeps its place.
+- **Who is named.** The holder is the session id, with `/<agent id>` for a subagent, as the hooks name them.
+- **Tests.** `adapters/claude-code/bus/register.test.ts`, run by `claude plugin test .`.
+
+`hooks/hooks.json` may name one hooks module, so it names `adapters/claude-code/register.ts`, which registers the skill grants and the bus.
 
 ## What an adapter contains
 

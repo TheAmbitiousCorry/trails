@@ -20,3 +20,5 @@ Core
    > Agent neutrality: what the server offers every runtime, the two hook endpoints, what an adapter contains.
 9. [Documents](./core/documents.md)
    > Entries as files under `.trail/` and plain Markdown read in place from the folders in `.trail/settings.yml`: formats, problems, and the `check`, `outline`, `read`, `search` and `look` commands.
+10. [Resources](./core/resources.md)
+   > The resource bus: slots, rules, the queue and its leases, the `trails bus` commands and HTTP routes.
