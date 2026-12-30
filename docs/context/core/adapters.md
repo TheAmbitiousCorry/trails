@@ -103,6 +103,21 @@ Every adapter tells its agent to run `trails open trail` when the user asks to s
 
 The protocol text carries one line for a session whose orient notice names the navigator: finish the task, then tell the user. The Claude Code skill `navigate` (`skills/navigate/SKILL.md`) works the `coverage` list in passes of at most ten items and hands each pass to two `verify` sessions; other runtimes get the protocol line only.
 
+## Skill grants
+
+Claude Code only. A hooks module, `adapters/claude-code/grants/register.ts`, named under `modules` in `hooks/hooks.json`, lets the agent that starts a subagent choose which skills that subagent has. It runs inside the Claude Code session and never contacts the server. No other runtime has it, because no other runtime lists skills to a subagent.
+
+- **The grant line.** A subagent gets the skills named on the first line of the Agent tool's `prompt` when that line is `trails-grant/1: <skill>, <skill>`, names separated by commas or spaces and spelled as the skill listing spells them. The module removes the line, and the blank lines after it, before the subagent reads the prompt. A prompt with no such line grants nothing. The `1` is the format: a line with another number is not a grant line and is left in the prompt.
+- **What a grant does.** A granted subagent is shown a skill listing holding only its granted skills, and one with no grant is shown no listing. Its call to the Skill tool for any other skill is refused with a reason that names what it was granted and tells it to report back; a name called with a leading `/` is the same name. The refusal is the guarantee and the shorter listing is the saving: when the module cannot read a granted subagent's listing (no line starting `- `), it shows the listing whole, raises a notice in the session, and still refuses the calls.
+- **What a grant does not do.** It scopes the Skill tool and the listing, nothing else. A restricted agent that can read files can open a skill's file on disk. A subagent type whose own definition preloads skills (`skills:` in its frontmatter) has them in its context before its first turn whatever its grant, because nothing tells the module which agent a preload is for.
+- **Who is restricted.** An agent the Agent tool started while the module was loaded, and every loop under it: a fork has its parent's grant, and a loop the engine starts with no `agent.spawn` event (a forked skill) has the grant of the nearest agent above it in `$.agent.list()`. The main thread keeps every skill. So does a Workflow tool's agent whose prompt carries no grant line, because a workflow script's prompts are not written by an agent that read the Agent tool's description, unless a restricted agent started the workflow: then it is held to that agent's grant, like any child. A workflow run that keeps its prompts from hooks is never restricted, and a grant line in such a prompt reaches the agent as text. An agent another plugin starts through `$.agent.spawn` is restricted like one the Agent tool starts.
+- **A child cannot hold more than its parent.** When a restricted agent starts a subagent, a name on the child's grant line that the parent does not hold is dropped.
+- **Resuming.** An agent woken with a message keeps the grant it started with. The message is not read for a grant line.
+- **Where grants are kept.** In session state under `trails.grants`, agent id to skill names, kept with the conversation (`lasts: "transcript"`), so a reload of the module or a resumed session still holds them. `types/index.d.ts` declares it.
+- **How the spawner learns it.** The module adds to the Agent tool's description: the grant line's form, that the line is removed, to name only what the task needs, and to start the subagent again with a skill it reported it was refused. There is no skill or instructions text to load.
+- **When the module fails.** A start it could not record, or one the engine gives no agent id for, leaves that subagent with every skill and raises a notice. A Skill call it could not check is refused.
+- **Tests.** `adapters/claude-code/grants/register.test.ts` runs under `claude plugin test .`, which `make test` runs when `claude` is on `PATH` and skips otherwise.
+
 ## What an adapter contains
 
 1. The protocol text from `protocol/PROTOCOL.md`, formatted for where that runtime reads project instructions.

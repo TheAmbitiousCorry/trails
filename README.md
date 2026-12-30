@@ -82,6 +82,16 @@ claude plugin install trails@trails
 
 The plugin carries the walking protocol skill, the `/trail` command, the hooks and the MCP server entry, which runs `trails mcp`. It does not carry the binary: build it with `make build` and put `bin/trails` on your PATH (or `go install` it), then the shim and the session-start hook start the one server if none runs, and the hook registers any repo with a committed `.trail/id`. A machine that needs another port sets `TRAILS_PORT` once, in the `env` block of `~/.claude/settings.json`; that moves the server, the hooks and the CLI, and the shim reads the same address rules, so the MCP entry needs no port. When `trails` is not on `PATH`, the session-start hook says so in the agent's context on every run.
 
+### Skill grants
+
+Under Claude Code the plugin also decides which skills a subagent has. A subagent gets no skills unless the first line of the prompt that starts it is a grant line:
+
+```text
+trails-grant/1: code:writing-code-tests, code:writing-code-comments
+```
+
+The subagent is then shown only those skills and is refused any other. The main thread keeps every skill. The Agent tool's description tells the spawning agent this, so there is nothing to set up. The rules are in [adapters](docs/context/core/adapters.md#skill-grants).
+
 ### Keeping the map current
 
 The `navigate` skill works through what the map does not cover: open gaps, stale entries, files read off the trail and unmapped code, at most ten items a pass. Each pass ends by starting two verify sessions on what it wrote, because a session cannot confirm its own entries. Ask for it ("update the Trails wiki"), or run it on a schedule:
