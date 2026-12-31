@@ -25,11 +25,8 @@ var defaultLight = func() map[string]bool {
 func Key(command string) string {
 	var kept []string
 	for _, seg := range segments(command) {
+		// Redirections go first: one in front of a program would otherwise be read as the program.
 		f := fields(seg.text)
-		name := program(f)
-		if name == "" || shellWords[name] || strings.HasPrefix(name, "#") || (defaultLight[name] && !keptInKey[name]) {
-			continue
-		}
 		words := make([]string, 0, len(f))
 		for i := 0; i < len(f); i++ {
 			if m := outRedirect.FindStringSubmatch(f[i]); m != nil {
@@ -47,9 +44,11 @@ func Key(command string) string {
 			}
 			words = append(words, f[i])
 		}
-		if len(words) > 0 {
-			kept = append(kept, strings.Join(words, " "))
+		name := program(words)
+		if name == "" || shellWords[name] || (defaultLight[name] && !keptInKey[name]) {
+			continue
 		}
+		kept = append(kept, strings.Join(words, " "))
 	}
 	// A line of nothing but cd and light commands has no part to be known by.
 	onlyCd := true
@@ -59,7 +58,8 @@ func Key(command string) string {
 		}
 	}
 	if onlyCd {
-		return strings.Join(strings.Fields(command), " ")
+		text, _ := uncommented(command)
+		return strings.Join(strings.Fields(text), " ")
 	}
 	return strings.Join(kept, " ; ")
 }

@@ -95,3 +95,17 @@ func TestRowsKeptUnderTheWholeCommandMeetUnderTheirKey(t *testing.T) {
 		t.Fatalf("runs out of order of time: %+v", s)
 	}
 }
+
+func TestARedirectionInFrontOfAProgramDoesNotHideIt(t *testing.T) {
+	for command, want := range map[string]string{
+		"make ; >x ls":               "make",
+		"make && 2>/dev/null ls":     "make",
+		">/dev/null ./gen.sh":        "./gen.sh",
+		"./gen.sh # writes 'out\nls": "./gen.sh",
+	} {
+		got := Key(command)
+		if got != want || Key(got) != got {
+			t.Errorf("Key(%q) = %q, then %q; want %q both times", command, got, Key(got), want)
+		}
+	}
+}

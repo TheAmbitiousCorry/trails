@@ -15,17 +15,48 @@ var DefaultLight = []string{
 	"basename", "dirname", "realpath", "readlink", "date", "sleep",
 	"git", "gh", "jq", "yq", "diff", "cmp", "xxd", "od", "less", "more",
 	"ps", "pgrep", "kill", "pkill", "lsof", "ss", "id", "whoami", "uname", "hostname",
-	"export", "unset", "set", "source", ".", "alias", "read", "wait", "exit", "return", "shift", "local", "declare",
+	"export", "unset", "set", "alias", "read", "wait", "exit", "return", "shift", "local", "declare",
 	"curl", "wget", "trails",
 }
 
 // shellWords open or close a shell construct and run nothing themselves.
-var shellWords = map[string]bool{"for": true, "case": true, "esac": true, "done": true, "fi": true, "}": true, ")": true, "select": true, "function": true, "[[": true, "((": true}
+var shellWords = map[string]bool{"for": true, "esac": true, "done": true, "fi": true, "}": true, ")": true, "select": true, "function": true, "[[": true, "((": true}
 
 // shellPrefixes come before a command without being it.
 var shellPrefixes = map[string]bool{"(": true, "{": true, "!": true, "do": true, "then": true, "else": true, "elif": true, "if": true, "while": true, "until": true, "time": true}
 
 var assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
+// uncommented returns a shell line with every comment blanked to spaces, so that offsets stand and a quote mark inside a comment opens nothing, and says whether a quote is still open at its end.
+func uncommented(line string) (string, bool) {
+	out := []byte(line)
+	quote := byte(0)
+	for i := 0; i < len(out); i++ {
+		c := out[i]
+		if quote != 0 {
+			if c == '\\' && quote == '"' {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\\':
+			i++
+		case '\'', '"':
+			quote = c
+		case '#':
+			if i == 0 || strings.IndexByte(" \t\n;&|(", out[i-1]) >= 0 {
+				for ; i < len(out) && out[i] != '\n'; i++ {
+					out[i] = ' '
+				}
+				i--
+			}
+		}
+	}
+	return string(out), quote != 0
+}
 
 // segment is one command of a shell line, and the operator that ends it.
 type segment struct {
@@ -36,6 +67,7 @@ type segment struct {
 
 // segments cuts a shell line into its commands at ; & | && || and newlines outside quotes. It does not look inside $( ), which Light refuses whole.
 func segments(line string) []segment {
+	line, _ = uncommented(line)
 	var out []segment
 	start, quote := 0, byte(0)
 	cut := func(at int, op string) {
@@ -144,18 +176,35 @@ func program(f []string) string {
 	return ""
 }
 
-// lightLine says every command of a shell line runs a program in light, so nothing in it can load the machine. A line that runs a command inside $( ), backquotes or <( ) is not light: what runs there is not read.
+// unread are the constructs whose insides this reading does not follow: a command substitution, a process substitution, a here-document and a $'...' string. A line with one is never called light.
+var unread = []string{"$(", "`", "<(", ">(", "<<", "$'"}
+
+// lightLine says every command of a shell line runs a program in light, so nothing in it can load the machine. It errs towards false: a line with a construct this reading does not follow, a quote left open, a `case`, or a `find` that runs a program is not light.
 func lightLine(line string, light map[string]bool) bool {
-	if strings.Contains(line, "$(") || strings.Contains(line, "`") || strings.Contains(line, "<(") {
+	clean, open := uncommented(line)
+	if open {
 		return false
 	}
-	for _, seg := range segments(line) {
-		name := program(fields(seg.text))
-		if name == "" || shellWords[name] || strings.HasPrefix(name, "#") {
+	for _, mark := range unread {
+		if strings.Contains(clean, mark) {
+			return false
+		}
+	}
+	for _, seg := range segments(clean) {
+		f := fields(seg.text)
+		name := program(f)
+		if name == "" || shellWords[name] {
 			continue
 		}
 		if !light[name] {
 			return false
+		}
+		if name == "find" || name == "fd" {
+			for _, w := range f {
+				if w == "-exec" || w == "-execdir" || w == "-ok" || w == "-okdir" || w == "-x" || w == "--exec" || w == "-X" || w == "--exec-batch" {
+					return false
+				}
+			}
 		}
 	}
 	return true
