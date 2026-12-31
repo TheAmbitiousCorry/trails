@@ -742,3 +742,102 @@ func TestAnAskWaitsForTheMachinesLoadButNotForEver(t *testing.T) {
 		t.Fatalf("status idle cores: %v", s.IdleCores)
 	}
 }
+
+func TestALineThatHidesACommandIsNotLight(t *testing.T) {
+	b, _ := newBus(t, 4)
+	if err := b.SetConfig(Config{CPU: 4, Light: DefaultLight}); err != nil {
+		t.Fatal(err)
+	}
+	for command, want := range map[string]int{
+		"# don't skip the slow ones\npython train.py":               1,
+		"ls # it's fine\n./build.sh":                                1,
+		"cat > README.md <<'EOF'\n# Bob's project\nEOF\n./build.sh": 1,
+		"echo $'it\\'s' ; ./build.sh":                               1,
+		"echo 'never closed ; ./build.sh":                           1,
+		`case "$1" in build) ./build.sh;; esac`:                     1,
+		"ls | tee >(xz -9 > out.xz)":                                1,
+		`find . -name '*.c' -exec gcc -O3 -c {} \;`:                 1,
+		"find . -name '*.c' -newer x":                               0,
+		"source ./build.sh":                                         1,
+		". ./build.sh":                                              1,
+		"ls # a comment ; with 'one quote\ncat x":                   0,
+		"echo 'a # not a comment' | wc -c":                          0,
+	} {
+		if got := b.Cost(command); got != want {
+			t.Errorf("Cost(%q) = %d, want %d", command, got, want)
+		}
+	}
+	if !b.Watched("./build.sh") || b.Watched("ls") {
+		t.Error("Watched: want it true for an unruled script and false for a light line")
+	}
+}
+
+func TestALongRunIsKeptAtItsAverageCores(t *testing.T) {
+	b, _ := newBus(t, 8)
+	out := b.Ask(Request{Ticket: "d", Project: "web", Command: "node server.js"})
+	// Three hours, 3.4 cores for a moment at the start, 40 seconds of CPU in all.
+	b.Release(out.Lease.ID, &Sample{WallMS: 3 * 3600 * 1000, CPUMS: 40000, PeakCores: 3.4, PeakRSSMB: 300})
+	if l := b.Learned(); len(l) != 0 {
+		t.Fatalf("a server idle for three hours was kept as heavy: %+v", l)
+	}
+	out = b.Ask(Request{Ticket: "e", Project: "web", Command: "./render.sh"})
+	b.Release(out.Lease.ID, &Sample{WallMS: 3600 * 1000, CPUMS: 6 * 3600 * 1000, PeakCores: 7.5, PeakRSSMB: 300})
+	if got := b.Ask(Request{Ticket: "f", Project: "web", Command: "./render.sh"}); got.Lease.CPU != 6 {
+		t.Fatalf("an hour at 6 cores on average with a 7.5 peak: charged %d, want the average's 6", got.Lease.CPU)
+	}
+	if b.Watched("./render.sh") {
+		t.Error("a command with a heavy run kept is still called watched")
+	}
+}
+
+func TestTheMinuteOnLoadRunsFromWhenLoadFirstHeldTheWaiter(t *testing.T) {
+	b, c := newBus(t, 8)
+	idle := 16.0
+	b.Idle = func() (float64, bool) { return idle, true }
+	big, small := ask(b, "a", "pnpm build"), ask(b, "b", "go test ./...")
+	idle = 0
+	if got := ask(b, "w", "pnpm build"); got.State != Waiting {
+		t.Fatalf("4 slots asked with 2 free: %+v", got)
+	}
+	for range 7 {
+		c.add(10 * time.Second)
+		b.Beat(big.Lease.ID)
+		b.Beat(small.Lease.ID)
+		ask(b, "w", "pnpm build")
+	}
+	b.Release(small.Lease.ID, nil)
+	got := ask(b, "w", "pnpm build")
+	if got.State != Waiting || !strings.Contains(got.Ahead, "the machine's load") {
+		t.Fatalf("70s waiting on slots, then the slots are there and no core is idle: %+v, want it to wait on the load now", got)
+	}
+	for range 5 {
+		c.add(11 * time.Second)
+		b.Beat(big.Lease.ID)
+		if got := ask(b, "w", "pnpm build"); got.State != Waiting {
+			t.Fatalf("inside its minute on load: %+v", got)
+		}
+	}
+	c.add(6 * time.Second)
+	b.Beat(big.Lease.ID)
+	if got := ask(b, "w", "pnpm build"); got.State != Granted {
+		t.Fatalf("a minute after load first held it: %+v", got)
+	}
+}
+
+func TestASecondRunKeepsItsPlaceWhenTheFirstEnds(t *testing.T) {
+	b, _ := newBus(t, 4)
+	first := b.Ask(Request{Ticket: "T", Claim: "c1", Command: "pnpm build"})
+	if got := b.Ask(Request{Ticket: "T", Claim: "c2", Command: "pnpm build"}); got.State != Waiting || got.Position != 1 {
+		t.Fatalf("second run: %+v", got)
+	}
+	if got := b.Ask(Request{Ticket: "O", Claim: "c3", Command: "pnpm build"}); got.Position != 2 {
+		t.Fatalf("another command behind it: %+v", got)
+	}
+	b.Release(first.Lease.ID, nil)
+	if got := b.Ask(Request{Ticket: "T", Claim: "c2", Command: "pnpm build"}); got.State != Granted {
+		t.Fatalf("the second run, first in the queue, after the first ended: %+v", got)
+	}
+	if s := b.Status(); len(s.Queue) != 1 {
+		t.Fatalf("queue after: %+v, want only the other command", s.Queue)
+	}
+}

@@ -3,6 +3,8 @@ import type { Register } from 'claude-code'
 // The binary the shell hooks run: $TRAILS_BIN when set, else trails on PATH.
 const TRAILS = '"${TRAILS_BIN:-trails}"'
 const COST_TIMEOUT_MS = 3_000
+// What `trails bus cost` answers for a command no rule prices and no run has shown to be heavy.
+const WATCH = 'watch'
 // The longest a Bash call may run, and what one runs for when it names no timeout.
 const BASH_TIMEOUT_MAX_MS = 600_000
 const BASH_TIMEOUT_DEFAULT_MS = 120_000
@@ -50,8 +52,10 @@ export const register: Register = on => {
     const priced = await $.process
       .run(['sh', '-c', `exec ${TRAILS} bus cost -- "$1"`, 'sh', e.command], { timeoutMs: COST_TIMEOUT_MS })
       .catch(() => undefined)
-    const slots = priced === undefined || priced.exitCode !== 0 ? 0 : Number.parseInt(priced.stdout, 10)
-    if (!(slots > 0)) return next(e)
+    const answer = priced === undefined || priced.exitCode !== 0 ? '' : priced.stdout.trim()
+    // `watch` is a command held only to be measured: its hold returns at once, so its time stays as asked.
+    if (answer === WATCH) return next({ ...e, command: held(e.command, e.agentId) })
+    if (!(Number.parseInt(answer, 10) > 0)) return next(e)
 
     return next({
       ...e,

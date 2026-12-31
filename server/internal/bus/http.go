@@ -115,7 +115,7 @@ func Handler(b *Bus, saveConfig func(Config) error) http.Handler {
 		if !read(w, r, &body) || !versioned(w, body.V) {
 			return
 		}
-		reply(w, http.StatusOK, map[string]int{"cpu": b.Cost(body.Command)})
+		reply(w, http.StatusOK, map[string]any{"cpu": b.Cost(body.Command), "watch": b.Watched(body.Command)})
 	})
 	mux.HandleFunc("POST /api/bus/beat", func(w http.ResponseWriter, r *http.Request) {
 		var body leaseBody

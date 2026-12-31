@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -213,20 +214,27 @@ func TestCostIsReadFromTheHomeAndStartsNoBus(t *testing.T) {
 	if got := cost("go", "test", "./..."); got != "4" {
 		t.Fatalf("go test with no configuration file: %s, want the default 4", got)
 	}
-	if light, watched := cost("ls -la | head"), cost("./release.sh"); light != "0" || watched != "1" {
-		t.Fatalf("with no configuration file ls costs %s and release.sh %s, want 0 and 1", light, watched)
+	if light, watched := cost("ls -la | head"), cost("./release.sh"); light != "0" || watched != "watch" {
+		t.Fatalf("with no configuration file ls costs %s and release.sh %s, want 0 and watch", light, watched)
 	}
 	os.WriteFile(filepath.Join(home, "bus-config.json"), []byte(`{"cpu": 16, "rules": [{"match": "heavy", "cpu": 3}]}`), 0o600)
 	if got := cost("echo heavy"); got != "3" {
 		t.Fatalf("with a rule in the home: %s, want 3", got)
 	}
-	if light, watched := cost("ls -la | head"), cost("./release.sh"); light != "0" || watched != "1" {
-		t.Fatalf("with a file written before light existed ls costs %s and release.sh %s, want the default list: 0 and 1", light, watched)
+	if light, watched := cost("ls -la | head"), cost("./release.sh"); light != "0" || watched != "watch" {
+		t.Fatalf("with a file written before light existed ls costs %s and release.sh %s, want the default list: 0 and watch", light, watched)
 	}
 	os.WriteFile(filepath.Join(home, "bus-config.json"), []byte(`{"cpu": 16, "rules": [], "light": ["release.sh"]}`), 0o600)
-	if ls, named := cost("ls"), cost("release.sh"); ls != "1" || named != "0" {
-		t.Fatalf("with light set to release.sh alone, ls costs %s and release.sh %s, want 1 and 0", ls, named)
+	if ls, named := cost("ls"), cost("release.sh"); ls != "watch" || named != "0" {
+		t.Fatalf("with light set to release.sh alone, ls costs %s and release.sh %s, want watch and 0", ls, named)
 	}
+	// A run of release.sh measured at 6 cores, in whatever project: it may now wait, and the answer is a number so its caller leaves time for that.
+	os.WriteFile(filepath.Join(home, "bus-config.json"), []byte(`{"cpu": 16, "rules": []}`), 0o600)
+	os.WriteFile(filepath.Join(home, "bus-learned.json"), []byte(`[{"project":"web","command":"./release.sh","samples":[{"at":"2026-12-31T00:00:00Z","wall_ms":4000,"cpu_ms":20000,"peak_cores":5.7,"peak_rss_mb":100}]}]`), 0o600)
+	if got := cost("./release.sh > out.log 2>&1"); got != "1" {
+		t.Fatalf("an unruled command with a heavy run kept: %s, want 1", got)
+	}
+	os.Remove(filepath.Join(home, "bus-learned.json"))
 	os.WriteFile(filepath.Join(home, "bus-config.json"), []byte(`{"cpu": 16, "rules": [{"match": "heavy", "cpu": 3}]}`), 0o600)
 	os.WriteFile(filepath.Join(home, "bus-config.json"), []byte(`{"cpu": 16, "rules": [{"match": "heavy", "cpu": -3}]}`), 0o600)
 	if got := cost("echo heavy"); got != "0" {
@@ -497,5 +505,29 @@ func TestLoadGaugeReadsIdleCoresOverItsLastReadings(t *testing.T) {
 	}
 	if idle, ok := g.idle(); ok {
 		t.Fatalf("readings with no time between them gave %v", idle)
+	}
+}
+
+func TestABusThatDoesNotAnswerIsLeftAloneForAMinute(t *testing.T) {
+	// A listener that accepts and never answers.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	home := t.TempDir()
+	t.Setenv("TRAILS_BUS_ADDR", ln.Addr().String())
+	t.Setenv("TRAILS_HOME", home)
+	started := time.Now()
+	if code := runBusHold([]string{"--pid", "1", "--command", "./release.sh"}, &bytes.Buffer{}); code != 0 {
+		t.Fatalf("exit %d from a bus that hangs, want 0 so the command runs", code)
+	}
+	if took := time.Since(started); took > busFirstAsk+2*time.Second {
+		t.Fatalf("the hold took %s behind a bus that hangs, want about %s", took, busFirstAsk)
+	}
+	started = time.Now()
+	runBusHold([]string{"--pid", "1", "--command", "./release.sh"}, &bytes.Buffer{})
+	if took := time.Since(started); took > 500*time.Millisecond {
+		t.Fatalf("the next hold took %s, want none: the bus is marked down", took)
 	}
 }

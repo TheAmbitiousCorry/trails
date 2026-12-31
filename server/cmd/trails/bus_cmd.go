@@ -365,15 +365,14 @@ var startBus = func(addr string) bool {
 	return false
 }
 
+// busFirstAsk is how long the first ask of a hold may take.
+const busFirstAsk = 2 * time.Second
+
 // busRetryStart is how long a bus that could not be started is left alone. Every command that is not light asks, and each would otherwise spend three seconds finding out again.
 const busRetryStart = time.Minute
 
-// busCallStarting is busCall that starts the bus once when none answers. A start that failed is marked in <home>/bus-down and not tried again for busRetryStart.
+// busCallStarting is busCall that starts the bus once when none answers. A start that failed, or a bus that did not answer in time, is marked in <home>/bus-down, and for busRetryStart no call is made at all.
 func busCallStarting(method, addr, path string, body, out any, timeout time.Duration) error {
-	err := busCall(method, addr, path, body, out, timeout)
-	if !errors.Is(err, errNoBus) {
-		return err
-	}
 	down := ""
 	if home := trailsHome(); home != "" {
 		down = filepath.Join(home, "bus-down")
@@ -381,8 +380,17 @@ func busCallStarting(method, addr, path string, body, out any, timeout time.Dura
 			return errNoBus
 		}
 	}
-	if startBus(addr) {
-		return busCall(method, addr, path, body, out, timeout)
+	err := busCall(method, addr, path, body, out, timeout)
+	var slow net.Error
+	switch {
+	case errors.Is(err, errNoBus):
+		if startBus(addr) {
+			return busCall(method, addr, path, body, out, timeout)
+		}
+	case errors.As(err, &slow) && slow.Timeout():
+		// A bus that is there and does not answer would hold every command for the whole timeout.
+	default:
+		return err
 	}
 	if down != "" {
 		os.WriteFile(down, nil, 0o600)
@@ -401,11 +409,21 @@ func runBusCost(args []string, stdout io.Writer) int {
 		args = args[1:]
 	}
 	// Priced from the configuration file, with no call to the bus: this runs before every shell command an agent starts, and a bus that is slow or cannot start must not slow each one. A file that cannot be used prices nothing.
-	cpu := 0
-	if b, _, err := loadBus(trailsHome()); err == nil {
-		cpu = b.Cost(strings.Join(args, " "))
+	answer := "0"
+	home, command := trailsHome(), strings.Join(args, " ")
+	if b, _, err := loadBus(home); err == nil {
+		// The kept runs say whether an unruled command has been seen to be heavy, and so may wait.
+		if raw, err := os.ReadFile(filepath.Join(home, "bus-learned.json")); err == nil {
+			var learned []bus.Learned
+			if json.Unmarshal(raw, &learned) == nil {
+				b.LoadLearned(learned)
+			}
+		}
+		if answer = fmt.Sprint(b.Cost(command)); b.Watched(command) {
+			answer = "watch"
+		}
 	}
-	fmt.Fprintln(stdout, cpu)
+	fmt.Fprintln(stdout, answer)
 	return 0
 }
 
@@ -573,10 +591,15 @@ func busSession() string {
 // waitForLease asks until the command may run or wait has passed. It returns the lease to keep, or "" with the exit code: 0 when the command is free or the bus cannot be asked, and then it runs unheld, exitBusy when it is still queued.
 func waitForLease(addr string, ask map[string]any, wait time.Duration, stderr io.Writer) (lease string, code int) {
 	started, deadline := time.Now(), time.Now().Add(wait)
-	for {
+	for first := true; ; first = false {
 		var out bus.Outcome
 		ask["wait_ms"] = max(0, min(busAskWait, time.Until(deadline)).Milliseconds())
-		if err := busCallStarting("POST", addr, "/api/bus/ask", ask, &out, busAskWait+10*time.Second); err != nil {
+		timeout := busAskWait + 10*time.Second
+		// The first ask does not wait in the queue and is given two seconds: most commands are granted at once, and a bus that hangs must not cost each of them half a minute.
+		if first {
+			ask["wait_ms"], timeout = 0, busFirstAsk
+		}
+		if err := busCallStarting("POST", addr, "/api/bus/ask", ask, &out, timeout); err != nil {
 			// A bus that is down or refuses must not stop work: the command runs unheld. It is said only for a command a rule prices; the others ask on every run and would say it on every run.
 			if command, _ := ask["command"].(string); busRuled(command) {
 				fmt.Fprintf(stderr, "trails bus: running without a lease (%v)\n", err)

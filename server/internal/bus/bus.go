@@ -27,6 +27,8 @@ const (
 	// HeavySlots and HeavyMB are what a command no rule prices must be measured to use, in slots or in memory, to be charged for it: under both it is not worth a place in the queue.
 	HeavySlots = 3
 	HeavyMB    = 1024
+	// longRunMS is the length past which a run is kept at its average cores and not its peak: a server that is busy for its first seconds and idle for hours after would otherwise be charged that start for as long as it runs.
+	longRunMS = 10 * 60 * 1000
 )
 
 // Rule prices a command: the first rule whose pattern matches the command text sets its cost.
@@ -93,6 +95,8 @@ type Waiter struct {
 	On    string    `json:"on,omitempty"`
 	Since time.Time `json:"since"`
 	seen  time.Time
+	// loadSince is when the machine's load first held this waiter back; zero when it never has.
+	loadSince time.Time
 }
 
 // Request is one ask.
@@ -311,6 +315,22 @@ func (b *Bus) Cost(command string) int {
 	return 1
 }
 
+// Watched says command is asked for only so that it is measured: no rule prices it, it is not light, and no run of it kept in any project is heavy. Its ask is granted at once, so its caller need leave no time for a queue.
+func (b *Bus) Watched(command string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.rule(command) >= 0 || lightLine(command, b.light) {
+		return false
+	}
+	key := Key(command)
+	for _, l := range b.learned {
+		if l.Command == key && estimate(l).heavy() {
+			return false
+		}
+	}
+	return true
+}
+
 // price charges a command by its rule, or by its measured runs once there are enough, plus any locks the caller asked for. A command no rule matches is charged those locks alone until a run of it is measured to be heavy, and then what its runs used. The lock is held.
 func (b *Bus) price(r Request) price {
 	p := price{locks: slices.Clone(r.Locks), key: Key(cmp.Or(r.Keyed, r.Command))}
@@ -447,8 +467,8 @@ func (b *Bus) lockHolder(locks []string) (*Lease, string) {
 	return first, name
 }
 
-// blocked says what in the leases and the machine keeps p, asked for since, from starting now, or "" when nothing does. The lock is held.
-func (b *Bus) blocked(p price, since time.Time) string {
+// blocked says what in the leases and the machine keeps w, priced p, from starting now, or "" when nothing does. The lock is held.
+func (b *Bus) blocked(p price, w *Waiter) string {
 	if l, name := b.lockHolder(p.locks); l != nil {
 		return fmt.Sprintf("the lock %q, held by: %s", name, l.Command)
 	}
@@ -466,9 +486,15 @@ func (b *Bus) blocked(p price, since time.Time) string {
 		}
 	}
 	// What the slots say is free may be in use by programs that never asked. As with memory, only while something of the bus's runs, and only for LoadWait.
-	if p.cpu > 0 && cpu > 0 && b.Idle != nil && b.now().Sub(since) < b.LoadWait {
+	if p.cpu > 0 && cpu > 0 && b.Idle != nil {
 		if idle, ok := b.Idle(); ok && float64(p.cpu) > idle+coreSlack {
-			return fmt.Sprintf("the machine's load (%.1f cores idle, this command takes %d), oldest holder: %s", idle, p.cpu, b.oldest())
+			// The minute runs from when load first held the waiter, whatever else held it before or between.
+			if w.loadSince.IsZero() {
+				w.loadSince = b.now()
+			}
+			if b.now().Sub(w.loadSince) < b.LoadWait {
+				return fmt.Sprintf("the machine's load (%.1f cores idle, this command takes %d), oldest holder: %s", idle, p.cpu, b.oldest())
+			}
 		}
 	}
 	return ""
@@ -508,6 +534,10 @@ func (b *Bus) ask(r Request) Outcome {
 			l := *b.leases[id]
 			return Outcome{State: Granted, Lease: &l}
 		}
+	}
+	// A second run of a command waits under its ticket and claim. Once the first run's lease is gone the ticket alone no longer says so, and the run would be filed again at the back, behind its own place.
+	if alt := r.Ticket + "/" + r.Claim; r.Claim != "" && slices.ContainsFunc(b.queue, func(w *Waiter) bool { return w.Ticket == alt }) {
+		r.Ticket = alt
 	}
 	for _, l := range b.leases {
 		// A lease that costs nothing is only watching: what runs inside it still asks for itself.
@@ -554,7 +584,7 @@ func (b *Bus) ask(r Request) Outcome {
 	w := b.queue[at]
 	w.CPU, w.RAMMB, w.Locks, w.Learned = p.cpu, p.ram, p.locks, p.learned
 	if behind == "" {
-		behind = b.blocked(p, w.Since)
+		behind = b.blocked(p, w)
 	}
 	if behind == "" {
 		return grant()
@@ -611,6 +641,9 @@ func (b *Bus) record(l *Lease, s Sample) bool {
 		return false
 	}
 	// On a machine with no idle CPU the run was held to its share, and a share is no measure of a need: it may not pull the charge below what was charged.
+	if s.WallMS > longRunMS {
+		s.PeakCores = min(s.PeakCores, float64(s.CPUMS)/float64(s.WallMS))
+	}
 	if s.Busy {
 		s.PeakCores = max(s.PeakCores, float64(l.CPU))
 	}

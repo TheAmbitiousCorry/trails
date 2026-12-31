@@ -238,3 +238,15 @@ Rules the design holds:
   unknown 5. `trails bus cost` gains a second meaning, 1 for a command
   that is only watched, kept because a plugin one version behind then
   still works with this binary.
+- **Review after step 13**, nine findings, all fixed: a quote mark in a
+  comment, a here-document or a `case` hid the command after it, so heavy
+  lines read as light; a server measured heavy at its start held slots for
+  its whole life (runs over ten minutes are now kept at their average);
+  every held command had 90 seconds added to its timeout (`cost` now
+  answers `watch` for a command that cannot wait); the minute on load was
+  counted from joining the queue; a key was read before its redirections
+  were taken off; a second run lost its place when the first ended; a bus
+  that hangs cost each command half a minute.
+- **Not checked**: Claude Code's sandboxed shell, the interactive
+  permission dialog now that most commands carry a hold, and whether
+  agents in other runtimes follow the Heavy commands text.

@@ -48,6 +48,18 @@ test('the main thread names no agent, and a long timeout stops at the most a Bas
   ])
 })
 
+test('a command that is only watched gets the hold and keeps its own time', async ($, on) => {
+  const { ran } = engine(on, () => 'watch\n')
+
+  await $.tool.call({ tool: 'Bash', command: './release.sh', timeout: 30_000 })
+  await $.tool.call({ tool: 'Bash', command: 'python3 gen.py' })
+
+  expect(ran).toEqual([
+    { command: "\"${TRAILS_BIN:-trails}\" bus hold --pid $$ --command './release.sh'; [ $? -eq 75 ] && exit 75\n./release.sh", timeout: 30_000 },
+    { command: "\"${TRAILS_BIN:-trails}\" bus hold --pid $$ --command 'python3 gen.py'; [ $? -eq 75 ] && exit 75\npython3 gen.py", timeout: undefined },
+  ])
+})
+
 test('an unpriced command runs untouched', async ($, on) => {
   const { ran } = engine(on, () => '0\n')
 
