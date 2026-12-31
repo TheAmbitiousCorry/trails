@@ -250,3 +250,11 @@ Rules the design holds:
 - **Not checked**: Claude Code's sandboxed shell, the interactive
   permission dialog now that most commands carry a hold, and whether
   agents in other runtimes follow the Heavy commands text.
+
+## Deviations, 2026-12-31, here-documents
+
+- Learned keys held the body of a here-document, so a row was as long as the
+  script and never met a second run, and a rule could match a word in a script.
+  Keys and rule matching now read the command without those bodies. Every
+  script fed to one program shares a key, which is coarse: a heavy script has
+  the next small one queued until ten small runs clear it.

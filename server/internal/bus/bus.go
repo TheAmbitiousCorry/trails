@@ -285,8 +285,9 @@ func (p price) free() bool { return p.cpu == 0 && p.ram == 0 && len(p.locks) == 
 // needsRoom says the command takes slots or memory, which a lock alone does not.
 func (p price) needsRoom() bool { return p.cpu > 0 || p.ram > 0 }
 
-// rule returns the index of the first rule matching command, or -1. The lock is held.
+// rule returns the index of the first rule matching command outside its here-document bodies, or -1. The lock is held.
 func (b *Bus) rule(command string) int {
+	command = withoutHereDocs(command)
 	for i, re := range b.rules {
 		if re.MatchString(command) {
 			return i

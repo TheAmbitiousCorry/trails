@@ -128,6 +128,8 @@ func TestCostSaysWhichCommandsAreAskedFor(t *testing.T) {
 		"sudo ls":                               1,
 		"ls &\nnode x.js":                       1,
 		"cat > f.txt <<'EOF'\nmake\nEOF":        1,
+		"python3 - <<'EOF'\nimport build\nEOF":  1,
+		"cat > n.txt <<EOF\npnpm build\nEOF\npnpm build": 4,
 	} {
 		if got := b.Cost(command); got != want {
 			t.Errorf("Cost(%q) = %d, want %d", command, got, want)

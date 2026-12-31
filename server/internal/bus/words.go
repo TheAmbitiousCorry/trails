@@ -209,3 +209,109 @@ func lightLine(line string, light map[string]bool) bool {
 	}
 	return true
 }
+
+// withoutHereDocs returns a shell line with the body of every here-document taken out, down to and with the line that ends it: a body is text handed to a program, and reading it as commands makes a rule match a word in a script. A `<<` whose end line never comes is left as written, which is also what keeps a shift in arithmetic whole.
+func withoutHereDocs(line string) string {
+	if !strings.Contains(line, "<<") {
+		return line
+	}
+	type doc struct {
+		end  string
+		tabs bool
+	}
+	var out strings.Builder
+	var pending []doc
+	quote := byte(0)
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if c == '\\' && quote == '"' && i+1 < len(line) {
+				out.WriteByte(c)
+				i++
+				c = line[i]
+			} else if c == quote {
+				quote = 0
+			}
+			out.WriteByte(c)
+			continue
+		}
+		switch c {
+		case '\\':
+			out.WriteByte(c)
+			if i+1 < len(line) {
+				i++
+				out.WriteByte(line[i])
+			}
+			continue
+		case '\'', '"':
+			quote = c
+		case '#':
+			if i == 0 || strings.IndexByte(" \t\n;&|(", line[i-1]) >= 0 {
+				j := i
+				for j < len(line) && line[j] != '\n' {
+					j++
+				}
+				out.WriteString(line[i:j])
+				i = j - 1
+				continue
+			}
+		case '<':
+			if strings.HasPrefix(line[i:], "<<") && !strings.HasPrefix(line[i:], "<<<") && (i == 0 || line[i-1] != '<') {
+				j := i + 2
+				tabs := j < len(line) && line[j] == '-'
+				if tabs {
+					j++
+				}
+				for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+					j++
+				}
+				k := j
+				for k < len(line) && strings.IndexByte(" \t\n;&|()<>", line[k]) < 0 {
+					k++
+				}
+				if end := strings.NewReplacer(`'`, "", `"`, "", `\`, "").Replace(line[j:k]); end != "" {
+					pending = append(pending, doc{end: end, tabs: tabs})
+				}
+				out.WriteString(line[i:k])
+				i = k - 1
+				continue
+			}
+		case '\n':
+			out.WriteByte(c)
+			at := i + 1
+			for _, d := range pending {
+				found := false
+				for p := at; p <= len(line); {
+					q := strings.IndexByte(line[p:], '\n')
+					stop := len(line)
+					if q >= 0 {
+						stop = p + q
+					}
+					text := line[p:stop]
+					if d.tabs {
+						text = strings.TrimLeft(text, "\t")
+					}
+					if text == d.end {
+						at, found = min(stop+1, len(line)), true
+						break
+					}
+					if q < 0 {
+						break
+					}
+					p = stop + 1
+				}
+				if !found {
+					return line
+				}
+			}
+			pending = nil
+			i = at - 1
+			continue
+		}
+		out.WriteByte(c)
+	}
+	if len(pending) > 0 {
+		return line
+	}
+	return out.String()
+}

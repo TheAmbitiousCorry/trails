@@ -21,8 +21,9 @@ var defaultLight = func() map[string]bool {
 	return m
 }()
 
-// Key is the text a command's measured runs are kept under: the command with its output redirections and its light parts taken out, so the same build sent to another log file, or followed by another `tail`, is one command. A `cd` stays, and a command with nothing else in it is kept whole.
+// Key is the text a command's measured runs are kept under: the command with its output redirections and its light parts taken out, so the same build sent to another log file, or followed by another `tail`, is one command. The body of a here-document goes too, so every script fed to `python3 - <<'EOF'` is one command. A `cd` stays, and a command with nothing else in it is kept whole.
 func Key(command string) string {
+	command = withoutHereDocs(command)
 	var kept []string
 	for _, seg := range segments(command) {
 		// Redirections go first: one in front of a program would otherwise be read as the program.

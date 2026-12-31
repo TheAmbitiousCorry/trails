@@ -109,3 +109,26 @@ func TestARedirectionInFrontOfAProgramDoesNotHideIt(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyLeavesOutTheBodyOfAHereDocument(t *testing.T) {
+	for command, want := range map[string]string{
+		"python3 - <<'EOF'\nimport os\nprint(\"it's\")\nEOF":              "python3 - <<'EOF'",
+		"python3 - <<'EOF'\nprint(1)\nEOF\nmake dist":                     "python3 - <<'EOF' ; make dist",
+		"python3 - <<EOF > out.txt\nprint(2)\nEOF":                        "python3 - <<EOF",
+		"cat > f.go <<-END\n\tpackage x\n\tEND\ngo build ./...":           "go build ./...",
+		"node - <<A && python3 - <<B\nlet a\nA\nb = 1\nB":                 "node - <<A ; python3 - <<B",
+		"./run.sh <<< \"input\"":                                          "./run.sh <<< \"input\"",
+		"./calc $((1<<4))\nmake dist":                                     "./calc $((1<<4)) ; make dist",
+		"python3 - <<'EOF'\nprint(1)":                                     "python3 - <<'EOF' ; print(1)",
+		"echo 'a <<EOF' && make dist\nmake test\nEOF":                     "make dist ; make test ; EOF",
+		"python3 - <<'EOF' # the <<X here is a comment\nx = 1\nEOF\nmake": "python3 - <<'EOF' ; make",
+	} {
+		got := Key(command)
+		if got != want {
+			t.Errorf("Key(%q) = %q, want %q", command, got, want)
+		}
+		if again := Key(got); again != got {
+			t.Errorf("Key(%q) = %q: the key of a key must be itself", got, again)
+		}
+	}
+}
