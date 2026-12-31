@@ -206,7 +206,7 @@ func run(ctx context.Context, repos []string, addr, home string) error {
 		fmt.Printf("trails: project %s, db %s, repo %s\n", p.ID, p.Store.Path, p.Repo())
 	}
 	fmt.Printf("trails: listening on http://%s\n", ln.Addr())
-	srv := &http.Server{Handler: mcp.Handler(reg, ln.Addr().String())}
+	srv := &http.Server{Handler: mcp.Handler(reg, ln.Addr().String(), mountBusProxy)}
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)

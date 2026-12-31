@@ -45,23 +45,27 @@ onMounted(() => window.addEventListener('focus', () => { if (projectId.value) re
 
 <template>
   <div class="shell">
-    <button v-if="projectId" type="button" class="menu-toggle" aria-controls="sidebar" :aria-expanded="open" @click="open = !open">Menu</button>
+    <button type="button" class="menu-toggle" aria-controls="sidebar" :aria-expanded="open" @click="open = !open">Menu</button>
     <button v-if="open" type="button" class="scrim open" aria-label="Close menu" tabindex="-1" @click="open = false"></button>
-    <aside v-if="projectId" id="sidebar" :key="projectId" class="sidebar" :class="{ open }" @keydown.esc="open = false">
-      <div class="brand">
+    <aside id="sidebar" :key="projectId" class="sidebar" :class="{ open }" @keydown.esc="open = false">
+      <div v-if="projects.length" class="brand">
         <select class="project-select" aria-label="Project" @change="choose">
+          <option v-if="!projectId" value="" selected disabled>Choose a project</option>
           <option v-for="p in projects" :key="p.id" :value="p.id" :selected="p.id === projectId">{{ p.title }}</option>
         </select>
       </div>
-      <CheckoutSelect />
-      <SidebarSearch v-model="query">
+      <CheckoutSelect v-if="projectId" />
+      <SidebarSearch v-if="projectId" v-model="query">
         <nav class="side-tree-nav" aria-label="Wiki">
           <h2 v-if="query.trim()" class="side-head">In the tree</h2>
           <SidebarTree :query="query" />
         </nav>
       </SidebarSearch>
       <nav class="side-nav" aria-label="Pages">
-        <RouterLink v-for="l in links" :key="l.name" :to="{ name: l.name }" :exact-active-class="l.name === 'map' ? 'current' : ''" :active-class="l.name === 'map' ? '' : 'current'">{{ l.label }}</RouterLink>
+        <template v-if="projectId">
+          <RouterLink v-for="l in links" :key="l.name" :to="{ name: l.name }" :exact-active-class="l.name === 'map' ? 'current' : ''" :active-class="l.name === 'map' ? '' : 'current'">{{ l.label }}</RouterLink>
+        </template>
+        <RouterLink :to="{ name: 'resources' }" active-class="current">Resources</RouterLink>
       </nav>
     </aside>
     <main class="wrap article">

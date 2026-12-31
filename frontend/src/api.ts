@@ -318,11 +318,14 @@ export async function getJSON<T>(url: string): Promise<T> {
   return res.json() as Promise<T>
 }
 
-export async function postJSON<T>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, withCheckout({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }))
+async function sendJSON<T>(method: 'POST' | 'PUT', url: string, body: unknown): Promise<T> {
+  const res = await fetch(url, withCheckout({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }))
   if (!res.ok) throw new ApiError(res.status, (await res.text()).trim() || res.statusText)
   return res.json() as Promise<T>
 }
+
+export const postJSON = <T>(url: string, body: unknown) => sendJSON<T>('POST', url, body)
+export const putJSON = <T>(url: string, body: unknown) => sendJSON<T>('PUT', url, body)
 
 export interface Loaded<T> { data: Ref<T | null>; error: Ref<string>; loading: Ref<boolean>; reload: () => void }
 
@@ -425,3 +428,12 @@ export interface DocumentResponse {
 
 export interface RoadmapItem { id: string; title: string; rank: number; outcome: string; why: string; links: DocLink[]; broken?: boolean }
 export interface RoadmapLane { lane: string; cap: number; items: RoadmapItem[] }
+
+/** What the resource bus reports, as its status route answers it (see docs/context/core/resources.md). */
+export interface BusLease { id: string; holder: string; project?: string; cwd?: string; dir?: string; command: string; cpu: number; ram_mb?: number; locks?: string[]; learned?: boolean; granted: string }
+export interface BusWaiter { ticket: string; holder: string; project?: string; cwd?: string; command: string; cpu: number; ram_mb?: number; locks?: string[]; learned?: boolean; on?: string; since: string }
+export interface BusStatus { cpu: number; used: number; ram_mb: number; used_ram_mb: number; free_mb?: number; leases: BusLease[]; queue: BusWaiter[] }
+export interface BusRule { match: string; cpu?: number; ram_mb?: number; locks?: string[]; fixed?: boolean }
+export interface BusConfig { cpu: number; ram_mb: number; reserve_mb: number; rules: BusRule[] }
+export interface BusEstimate { project: string; dir?: string; command: string; runs: number; in_use: boolean; cpu: number; ram_mb: number; wall_ms: number; last: string }
+export interface BusLearned { min_runs: number; learned: BusEstimate[] }

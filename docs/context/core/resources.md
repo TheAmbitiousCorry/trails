@@ -63,6 +63,8 @@ All under `/api/bus/`, JSON in and out. There is no authentication, as for the w
 | `GET status` | | `{cpu, used, ram_mb, used_ram_mb, free_mb?, leases, queue}`; a queue entry's `on` is what it was last told it waits on |
 | `GET config`, `PUT config` | the configuration | the configuration in force. A configuration the rules above refuse is answered `bad_config`, a `match` that does not compile `bad_rule`. |
 
+The wiki server forwards five of these routes to the bus for the browser's Resources page ([web_ui](./web_ui.md#resource-bus-routes)): `GET status`, `GET config`, `PUT config`, `GET learned` and `POST forget`, under the same `/api/bus/` paths on the wiki server's own port. The forward leaves out the `Origin` the bus refuses, takes the bus's address as the commands do, and answers 503 `no_bus` when none answers.
+
 ## Commands
 
 - `trails bus status [--json]` prints the slots in use, the memory handed out and free, then one line per lease and per waiting ask: what it is charged (slots, `+<n>MB`, `lock:<name>`, `measured` when learned), how long, the command and the holder. It exits 1 naming the address when no bus answers, and starts none.

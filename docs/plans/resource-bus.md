@@ -157,3 +157,12 @@ Rules the design holds:
 - **Done**: steps 2, 3, 4, 5 and 7. **Left**: the Resources page (step 6)
   and, from step 8, pressure stall figures, per-drive locks and free-space
   floors. The memory reserve covers the commonest way a machine runs out.
+
+## Deviations, 2026-12-31, third commit
+
+- **The page reaches the bus through the wiki server.** The bus refuses
+  requests that carry an `Origin`, so the wiki server forwards five routes
+  to it behind its own guard.
+- **Done**: step 6. **Left**, from step 8: pressure stall figures,
+  per-drive locks and free-space floors. Not checked anywhere: Claude
+  Code's sandboxed shell, and the page at narrow width.

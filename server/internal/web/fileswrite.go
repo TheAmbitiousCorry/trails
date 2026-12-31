@@ -23,7 +23,10 @@ import (
 //   - the body is declared JSON, which a form or a no-preflight cross-site request cannot send.
 //
 // A client with none of the browser headers, such as curl on this machine, is not a web page and passes the first two. A GET, HEAD or OPTIONS changes nothing and is left alone.
-func fromThePage(next http.Handler) http.Handler {
+func fromThePage(next http.Handler) http.Handler { return FromThePage(next) }
+
+// FromThePage is fromThePage for routes mounted outside this package, such as the bus proxy of the binary.
+func FromThePage(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:

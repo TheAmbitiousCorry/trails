@@ -182,7 +182,7 @@ func withProject(reg *project.Registry, fn func(*api, *http.Request) (any, error
 	})
 }
 
-// spa serves the embedded build, and index.html for / and for any path under /p/ that is not a file so client-side routes survive a reload.
+// spa serves the embedded build, and index.html for / and for /resources and any path under /p/ that is not a file so client-side routes survive a reload.
 // Any other page path is a link from before pages had a project prefix: it redirects to the same path under the only project, or to / when the server holds none or several.
 func spa(reg *project.Registry) http.Handler {
 	sub, err := fs.Sub(distFS, "dist")
@@ -203,7 +203,7 @@ func spa(reg *project.Registry) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if !strings.HasPrefix(p, "p/") {
+		if !strings.HasPrefix(p, "p/") && p != "resources" {
 			http.Redirect(w, r, unprefixed(reg, r), http.StatusFound)
 			return
 		}
