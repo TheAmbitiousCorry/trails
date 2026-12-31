@@ -459,3 +459,20 @@ func TestRunOfAnUnpricedCommandWithNoBusJustRunsIt(t *testing.T) {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
 }
+
+func TestAnAskForACommandThatChangesDirectoryIsMadeFromThere(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "server"), 0o755)
+	t.Chdir(root)
+	here, _ := os.Getwd()
+	ask := busAsk("h", "", 1, "cd server && go vet ./...", nil)
+	if ask["cwd"] != filepath.Join(here, "server") || ask["keyed"] != "go vet ./..." {
+		t.Fatalf("cwd %q keyed %q, want the server directory and the command after the cd", ask["cwd"], ask["keyed"])
+	}
+	if ask := busAsk("h", "", 1, "cd nowhere && go vet ./...", nil); ask["cwd"] != here || ask["keyed"] != "" {
+		t.Fatalf("a cd to a directory that is not there: cwd %q keyed %q, want the ask left as it stands", ask["cwd"], ask["keyed"])
+	}
+	if a, b := busAsk("h", "", 1, "cd server && go vet ./...", nil), busAsk("h", "", 1, "cd server && go vet ./...", nil); a["ticket"] != b["ticket"] {
+		t.Fatal("the same command from the same place got two tickets")
+	}
+}

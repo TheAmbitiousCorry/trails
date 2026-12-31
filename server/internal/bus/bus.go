@@ -2,6 +2,7 @@
 package bus
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -60,11 +61,13 @@ type Lease struct {
 	Project string `json:"project,omitempty"`
 	Cwd     string `json:"cwd,omitempty"`
 	// Dir is the working directory inside the project, "" at its root; what a command is measured to use is kept per project and Dir.
-	Dir     string   `json:"dir,omitempty"`
-	Command string   `json:"command"`
-	CPU     int      `json:"cpu"`
-	RAMMB   int      `json:"ram_mb,omitempty"`
-	Locks   []string `json:"locks,omitempty"`
+	Dir     string `json:"dir,omitempty"`
+	Command string `json:"command"`
+	// Key is the text the command's measured runs are kept under, see Key.
+	Key   string   `json:"key,omitempty"`
+	CPU   int      `json:"cpu"`
+	RAMMB int      `json:"ram_mb,omitempty"`
+	Locks []string `json:"locks,omitempty"`
 	// Learned says the figures come from measured runs and not from the rule.
 	Learned bool `json:"learned,omitempty"`
 	// Learns says a measurement of this run is kept: a rule priced the command and does not fix its figures.
@@ -101,6 +104,8 @@ type Request struct {
 	Cwd     string
 	Dir     string
 	Command string
+	// Keyed is the command without a leading cd the caller has taken into Cwd, Project and Dir; "" when there was none. The runs are kept under its key.
+	Keyed string
 	// Locks are named locks the caller asks for beyond those its rule names.
 	Locks []string
 	// Under holds the claims of the processes the caller runs inside. A caller inside a lease is part of that command and is not charged again.
@@ -119,7 +124,7 @@ type Sample struct {
 	Busy bool `json:"busy,omitempty"`
 }
 
-// Learned is the measured runs of one command in one project.
+// Learned is the measured runs of one command in one project. Command is the command's key.
 type Learned struct {
 	Project string   `json:"project"`
 	Dir     string   `json:"dir,omitempty"`
@@ -254,6 +259,8 @@ type price struct {
 	locks    []string
 	// learned says the figures are measured ones; learns says a measurement of this run is to be kept; unruled says no rule matched.
 	learned, learns, unruled bool
+	// key is what the command's runs are kept under.
+	key string
 }
 
 func (p price) free() bool { return p.cpu == 0 && p.ram == 0 && len(p.locks) == 0 }
@@ -293,8 +300,8 @@ func (b *Bus) Cost(command string) int {
 
 // price charges a command by its rule, or by its measured runs once there are enough, plus any locks the caller asked for. A command no rule matches is charged those locks alone until a run of it is measured to be heavy, and then what its runs used. The lock is held.
 func (b *Bus) price(r Request) price {
-	p := price{locks: slices.Clone(r.Locks)}
-	known := b.learned[learnedKey(r.Project, r.Dir, r.Command)]
+	p := price{locks: slices.Clone(r.Locks), key: Key(cmp.Or(r.Keyed, r.Command))}
+	known := b.learned[learnedKey(r.Project, r.Dir, p.key)]
 	if i := b.rule(r.Command); i >= 0 {
 		rule := b.cfg.Rules[i]
 		p.cpu, p.ram = rule.CPU, rule.RAMMB
@@ -508,7 +515,7 @@ func (b *Bus) ask(r Request) Outcome {
 		}
 	}
 	grant := func() Outcome {
-		l := &Lease{ID: b.newID(), Claim: r.Claim, Holder: r.Holder, Project: r.Project, Cwd: r.Cwd, Dir: r.Dir, Command: r.Command, CPU: p.cpu, RAMMB: p.ram, Locks: p.locks, Learned: p.learned, Learns: p.learns, Unruled: p.unruled, Granted: now, Beat: now}
+		l := &Lease{ID: b.newID(), Claim: r.Claim, Holder: r.Holder, Project: r.Project, Cwd: r.Cwd, Dir: r.Dir, Command: r.Command, Key: p.key, CPU: p.cpu, RAMMB: p.ram, Locks: p.locks, Learned: p.learned, Learns: p.learns, Unruled: p.unruled, Granted: now, Beat: now}
 		b.leases[l.ID] = l
 		b.tickets[r.Ticket] = l.ID
 		if at != -1 {
@@ -591,14 +598,16 @@ func (b *Bus) record(l *Lease, s Sample) bool {
 	if s.At.IsZero() {
 		s.At = b.now()
 	}
-	key := learnedKey(l.Project, l.Dir, l.Command)
+	// A lease restored from a bus that kept no key is keyed from its command.
+	text := cmp.Or(l.Key, Key(l.Command))
+	key := learnedKey(l.Project, l.Dir, text)
 	known := b.learned[key]
 	if known == nil {
 		// Most commands no rule prices are small, and a small one is not worth remembering.
 		if l.Unruled && !estimate(&Learned{Samples: []Sample{s}}).heavy() {
 			return false
 		}
-		known = &Learned{Project: l.Project, Dir: l.Dir, Command: l.Command}
+		known = &Learned{Project: l.Project, Dir: l.Dir, Command: text}
 		b.learned[key] = known
 	}
 	known.Samples = append(known.Samples, s)
@@ -641,24 +650,30 @@ func (b *Bus) Learned() []Learned {
 	return out
 }
 
-// LoadLearned puts back the measured runs a bus that stopped had kept, held to the same bounds as runs it records: a sample out of bounds and a command left with none are dropped.
+// LoadLearned puts back the measured runs a bus that stopped had kept, held to the same bounds as runs it records: a sample out of bounds and a command left with none are dropped. Each row is read under its key, so rows written under the whole command text by a bus that kept them so meet, their runs in order of time.
 func (b *Bus) LoadLearned(all []Learned) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, l := range all {
-		kept := make([]Sample, 0, len(l.Samples))
+		text := Key(l.Command)
+		key := learnedKey(l.Project, l.Dir, text)
+		known := b.learned[key]
+		if known == nil {
+			known = &Learned{Project: l.Project, Dir: l.Dir, Command: text}
+		}
 		for _, s := range l.Samples {
 			if s.sane() {
-				kept = append(kept, s)
+				known.Samples = append(known.Samples, s)
 			}
 		}
-		if len(kept) == 0 {
+		if len(known.Samples) == 0 {
 			continue
 		}
-		if n := len(kept); n > KeepSamples {
-			kept = kept[n-KeepSamples:]
+		sort.SliceStable(known.Samples, func(i, j int) bool { return known.Samples[i].At.Before(known.Samples[j].At) })
+		if n := len(known.Samples); n > KeepSamples {
+			known.Samples = slices.Clone(known.Samples[n-KeepSamples:])
 		}
-		b.learned[learnedKey(l.Project, l.Dir, l.Command)] = &Learned{Project: l.Project, Dir: l.Dir, Command: l.Command, Samples: kept}
+		b.learned[key] = known
 	}
 	b.forgetOldest()
 }
@@ -686,7 +701,7 @@ func (b *Bus) Estimates() []Estimate {
 // Forget drops the measured runs of one command in one directory of one project, so its rule prices it again, and reports whether there were any.
 func (b *Bus) Forget(project, dir, command string) bool {
 	b.mu.Lock()
-	key := learnedKey(project, dir, command)
+	key := learnedKey(project, dir, Key(command))
 	_, ok := b.learned[key]
 	delete(b.learned, key)
 	if ok {

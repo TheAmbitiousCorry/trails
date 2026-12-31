@@ -22,6 +22,7 @@ type askBody struct {
 	Cwd     string   `json:"cwd"`
 	Dir     string   `json:"dir"`
 	Command string   `json:"command"`
+	Keyed   string   `json:"keyed"`
 	Locks   []string `json:"locks"`
 	Under   []string `json:"under"`
 	WaitMS  int      `json:"wait_ms"`
@@ -91,7 +92,7 @@ func Handler(b *Bus, saveConfig func(Config) error) http.Handler {
 			reply(w, http.StatusBadRequest, refusal{"bad_ask", "send ticket, the caller's own id for this request, and command, the command text"})
 			return
 		}
-		req := Request{Ticket: body.Ticket, Claim: body.Claim, Holder: body.Holder, Project: body.Project, Cwd: body.Cwd, Dir: body.Dir, Command: body.Command, Locks: body.Locks, Under: body.Under}
+		req := Request{Ticket: body.Ticket, Claim: body.Claim, Holder: body.Holder, Project: body.Project, Cwd: body.Cwd, Dir: body.Dir, Command: body.Command, Keyed: body.Keyed, Locks: body.Locks, Under: body.Under}
 		deadline := time.Now().Add(min(time.Duration(body.WaitMS)*time.Millisecond, maxWait))
 		for {
 			changed := b.Changed()

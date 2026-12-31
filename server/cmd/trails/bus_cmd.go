@@ -515,6 +515,21 @@ func runBusHold(args []string, stderr io.Writer) int {
 // busAsk builds the ask for command, run by process pid, from where this process stands.
 func busAsk(holder, agent string, pid int, command string, locks []string) map[string]any {
 	cwd, _ := os.Getwd()
+	// The ticket is the same for the same command asked again from the same place, so a caller that gave up and came back keeps its place. A pid is no part of it: a caller that comes back is a new process.
+	sum := sha256.Sum256([]byte(busSession() + "\x00" + agent + "\x00" + cwd + "\x00" + command))
+	// A command that starts by changing directory runs there: that is the project and directory its runs are kept under.
+	keyed := ""
+	if to, rest, ok := bus.SplitCd(command); ok {
+		if home, err := os.UserHomeDir(); err == nil && (to == "~" || strings.HasPrefix(to, "~/")) {
+			to = filepath.Join(home, to[1:])
+		}
+		if !filepath.IsAbs(to) {
+			to = filepath.Join(cwd, to)
+		}
+		if at, err := os.Stat(to); err == nil && at.IsDir() {
+			cwd, keyed = filepath.Clean(to), rest
+		}
+	}
 	project, root, _ := projectRoot(cwd)
 	dir := ""
 	if rel, err := filepath.Rel(root, cwd); root != "" && err == nil && rel != "." {
@@ -530,13 +545,11 @@ func busAsk(holder, agent string, pid int, command string, locks []string) map[s
 			holder += "/" + agent
 		}
 	}
-	// The ticket is the same for the same command asked again from the same place, so a caller that gave up and came back keeps its place. A pid is no part of it: a caller that comes back is a new process.
-	sum := sha256.Sum256([]byte(session + "\x00" + agent + "\x00" + cwd + "\x00" + command))
 	return map[string]any{
 		"v": bus.Version, "ticket": hex.EncodeToString(sum[:8]),
 		// The claim is this run of it, so the same command started twice at once holds two leases.
 		"claim": claimOf(pid), "under": claimsAbove(pid),
-		"holder": holder, "project": project, "cwd": cwd, "dir": dir, "command": command, "locks": locks,
+		"holder": holder, "project": project, "cwd": cwd, "dir": dir, "command": command, "keyed": keyed, "locks": locks,
 	}
 }
 
