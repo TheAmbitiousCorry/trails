@@ -1,6 +1,6 @@
 ---
 created: 2026-12-30
-spec-impact: docs/context/core/principles.md (purpose and non-goals), docs/context/core/adapters.md (the hold, and which runtimes can have one), docs/context/core/storage.md (the bus process, its address and its database), docs/context/core/web_ui.md (Resources page), and a new docs/context/core/resources.md.
+spec-impact: docs/context/core/principles.md (purpose and non-goals), docs/context/core/adapters.md (the hold, and which runtimes can have one), docs/context/core/storage.md (the bus process, its address and its database), docs/context/core/web_ui.md (Resources page), and a new docs/context/core/resources.md. Steps 9 to 13 change resources.md, adapters.md and web_ui.md.
 ---
 
 # Resource bus: agents wait for the machine instead of exhausting it
@@ -64,7 +64,12 @@ Rules the design holds:
 4. **Whether the adapters spec is still right** about Codex, Gemini CLI and
    Cursor lacking a before-tool event. It was last verified 2026-10-31.
 5. **Several plugin versions at once.** Two are installed now. Old mods and a
-   new bus must agree, or refuse each other cleanly.
+   new bus must agree, or refuse each other cleanly. For steps 9 to 11: an
+   older bus answers an unruled ask `free`, as it always did; an older
+   client sends no `keyed` text and the bus keys the run from the command.
+6. **What a person sees when every command carries a hold** (steps 9 on):
+   the transcript and an interactive permission dialog show the rewritten
+   command. Checked headless only; the dialog stays unchecked.
 
 ## Steps
 
@@ -109,6 +114,61 @@ Rules the design holds:
   *Verification:* with `stress-ng --vm` holding memory pressure, a new lease
   waits though budget remains; with the SSD below its floor, a command
   ruled as a large write to it is refused.
+
+- [ ] **9. The hold in front of every command that is not light.**
+  `trails bus cost` answers the rule's slots for a ruled command, 0 for a
+  command made only of programs on a `light` list in the configuration
+  (`ls`, `cat`, `git`, `grep` and the like) and 1 for anything else, so the
+  hook holds everything else. The bus answers such an ask `free` for now.
+  A bus that could not be started is not tried again for a minute, and a
+  hold that finds no bus says so only for a command a rule prices. Domain:
+  resources, adapters.
+  *Verification:* hook test: `./release.sh` gets a hold, `ls -la | head`
+  does not. Ten holds of an unruled command take under 100 ms together
+  (measured before this step: 24 ms). Live headless run with
+  `--allowedTools 'Bash(python3:*)'`: an unruled `python3` command runs,
+  and one outside the allowed tools is refused as before.
+
+- [ ] **10. Watch and learn what no rule prices.** A command no rule
+  matches gets a lease that costs nothing and is measured. One measured at
+  3 slots or more, or 1 GB or more, is charged its measured figures from
+  its next run, and falls out when its kept runs are all under that. An
+  ask inside a lease that costs nothing is not free. Domain: resources.
+  *Verification:* bus tests: an unruled run measured at 8 cores is charged
+  8 the next time and a second such run waits on an 8-slot machine; ten
+  light runs after it and it is free again; a light unruled run leaves
+  nothing in the learned list. Live: an unruled CPU burner shows in
+  `trails bus learned` after one run.
+
+- [ ] **11. One key per command.** Runs are kept under the command with
+  output redirections and its viewer parts removed, so `make dist > a.log
+  2>&1; tail a.log` and `make dist` are one command. The viewer programs
+  are a fixed list in the code, apart from `light`, so editing `light`
+  never moves a kept run. A leading `cd <dir> &&` sets the project and
+  directory the run is kept under and leaves the key. Rows already in
+  `bus-learned.json` are read under their new key, the runs of rows that
+  meet merged by time. Domain: resources.
+  *Verification:* table test of text to key; two asks that differ only in
+  a log path reach `in_use` together after three runs; `cd server && go
+  vet ./...` from the root and `go vet ./...` from `server` share one row;
+  a learned file with two raw rows for one key loads as one row.
+
+- [ ] **12. Look at the machine before a grant.** `serve` reads the idle
+  cores from `/proc/stat` each second. While another lease holds slots, an
+  ask for slots waits when fewer cores are idle than it takes, for at most
+  60 seconds: load delays a command and never refuses it. Replaces the
+  pressure stall figures of step 8. Status carries `idle_cores`. Domain:
+  resources.
+  *Verification:* bus tests with a fake reading: 2 idle cores and a lease
+  running, an ask for 4 waits and names the machine's load; the same ask
+  60 seconds on is granted; with no lease running it is granted at once.
+
+- [ ] **13. The page and the other runtimes.** Resources shows a lease
+  that costs nothing as watched, the idle cores, and the `light` list as
+  an editable field; the Heavy commands text for other runtimes no longer
+  asks the agent to judge what is heavy. Domain: web_ui, adapters.
+  *Verification:* `npm run build` and `npm test`; screenshots of the page
+  against a live bus with a watched lease and an unruled learned row.
 
 ## Deviation log
 
@@ -166,3 +226,15 @@ Rules the design holds:
 - **Done**: step 6. **Left**, from step 8: pressure stall figures,
   per-drive locks and free-space floors. Not checked anywhere: Claude
   Code's sandboxed shell, and the page at narrow width.
+
+## Deviations, 2026-12-31, steps 9 to 13
+
+- **Roast-plan pass before step 9.** Changes from it: the old step 9 was
+  split so the hold in front of every command is tried live before
+  learning is built on it; a bus that cannot start now costs one attempt
+  a minute and not three seconds a command; the key drops a fixed viewer
+  list and not the editable `light` list; rows already learned are moved
+  to their new key; what an older bus or client does is written in
+  unknown 5. `trails bus cost` gains a second meaning, 1 for a command
+  that is only watched, kept because a plugin one version behind then
+  still works with this binary.

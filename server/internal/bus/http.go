@@ -157,6 +157,10 @@ func Handler(b *Bus, saveConfig func(Config) error) http.Handler {
 		if !read(w, r, &cfg) {
 			return
 		}
+		// A page written before light existed sends none: the list in force is kept, and an empty list is sent as [].
+		if cfg.Light == nil {
+			cfg.Light = b.Config().Light
+		}
 		if err := b.SetConfig(cfg); errors.Is(err, ErrBadConfig) {
 			reply(w, http.StatusBadRequest, refusal{"bad_config", err.Error()})
 			return

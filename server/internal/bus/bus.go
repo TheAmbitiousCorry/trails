@@ -23,6 +23,9 @@ const (
 	MinSamples = 3
 	// maxLearned bounds the commands remembered; past it the one measured longest ago is forgotten.
 	maxLearned = 500
+	// HeavySlots and HeavyMB are what a command no rule prices must be measured to use, in slots or in memory, to be charged for it: under both it is not worth a place in the queue.
+	HeavySlots = 3
+	HeavyMB    = 1024
 )
 
 // Rule prices a command: the first rule whose pattern matches the command text sets its cost.
@@ -44,6 +47,8 @@ type Config struct {
 	// ReserveMB is the free memory a new command must leave while others run; 0 means free memory is not looked at.
 	ReserveMB int    `json:"reserve_mb"`
 	Rules     []Rule `json:"rules"`
+	// Light names the programs not worth watching: a command made only of them, that no rule prices, is never asked for.
+	Light []string `json:"light"`
 }
 
 // Lease is a grant to one running command. It ends when its holder releases it or stops sending heartbeats.
@@ -63,7 +68,9 @@ type Lease struct {
 	// Learned says the figures come from measured runs and not from the rule.
 	Learned bool `json:"learned,omitempty"`
 	// Learns says a measurement of this run is kept: a rule priced the command and does not fix its figures.
-	Learns  bool      `json:"learns,omitempty"`
+	Learns bool `json:"learns,omitempty"`
+	// Unruled says no rule priced the command: it is charged nothing, or what it was measured to use once that is heavy.
+	Unruled bool      `json:"unruled,omitempty"`
 	Granted time.Time `json:"granted"`
 	Beat    time.Time `json:"beat"`
 }
@@ -126,17 +133,19 @@ type Estimate struct {
 	Dir     string `json:"dir,omitempty"`
 	Command string `json:"command"`
 	Runs    int    `json:"runs"`
-	// InUse is false while there are fewer than MinSamples runs, and for a command whose rule is gone or fixed: the figures are shown and the rule's are charged.
-	InUse  bool      `json:"in_use"`
-	CPU    int       `json:"cpu"`
-	RAMMB  int       `json:"ram_mb"`
-	WallMS int64     `json:"wall_ms"`
-	Last   time.Time `json:"last"`
+	// InUse says the figures are what the command is charged. It is false for a ruled command with fewer than MinSamples runs or a fixed rule, where the rule's figures are charged, and for an unruled one whose runs are not heavy, which is charged nothing.
+	InUse bool `json:"in_use"`
+	// Unruled says no rule prices the command.
+	Unruled bool      `json:"unruled,omitempty"`
+	CPU     int       `json:"cpu"`
+	RAMMB   int       `json:"ram_mb"`
+	WallMS  int64     `json:"wall_ms"`
+	Last    time.Time `json:"last"`
 }
 
 // Outcome states.
 const (
-	Free    = "free"    // the command costs nothing and holds no lease
+	Free    = "free"    // the caller runs inside a lease and holds none of its own
 	Granted = "granted" // the lease is the caller's until released
 	Waiting = "waiting" // the caller is in the queue at Position, 1 being next
 )
@@ -167,6 +176,7 @@ type Bus struct {
 	mu      sync.Mutex
 	cfg     Config
 	rules   []*regexp.Regexp
+	light   map[string]bool
 	leases  map[string]*Lease
 	tickets map[string]string // ticket -> lease id, so an ask whose answer was lost gets the same lease
 	queue   []*Waiter
@@ -220,8 +230,12 @@ func (b *Bus) SetConfig(cfg Config) error {
 		}
 		rules[i] = re
 	}
+	light := make(map[string]bool, len(cfg.Light))
+	for _, name := range cfg.Light {
+		light[name] = true
+	}
 	b.mu.Lock()
-	b.cfg, b.rules = cfg, rules
+	b.cfg, b.rules, b.light = cfg, rules, light
 	b.wake()
 	b.mu.Unlock()
 	return nil
@@ -238,8 +252,8 @@ func (b *Bus) Config() Config {
 type price struct {
 	cpu, ram int
 	locks    []string
-	// learned says the figures are measured ones; learns says a measurement of this run is to be kept.
-	learned, learns bool
+	// learned says the figures are measured ones; learns says a measurement of this run is to be kept; unruled says no rule matched.
+	learned, learns, unruled bool
 }
 
 func (p price) free() bool { return p.cpu == 0 && p.ram == 0 && len(p.locks) == 0 }
@@ -247,35 +261,57 @@ func (p price) free() bool { return p.cpu == 0 && p.ram == 0 && len(p.locks) == 
 // needsRoom says the command takes slots or memory, which a lock alone does not.
 func (p price) needsRoom() bool { return p.cpu > 0 || p.ram > 0 }
 
-// Cost is the number of slots command needs under its rule: that of the first rule matching it, capped at the capacity so no command waits for ever, at least 1 for a rule that charges only memory or a lock, and 0 when no rule matches. Measured runs are not looked at: this answers whether a command is priced at all.
+// rule returns the index of the first rule matching command, or -1. The lock is held.
+func (b *Bus) rule(command string) int {
+	for i, re := range b.rules {
+		if re.MatchString(command) {
+			return i
+		}
+	}
+	return -1
+}
+
+// Ruled says a rule prices command.
+func (b *Bus) Ruled(command string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.rule(command) >= 0
+}
+
+// Cost answers whether command is to be asked for before it runs: the slots of the first rule matching it (capped at the capacity, and at least 1 for a rule that charges only memory or a lock), 0 when no rule matches and it is made only of light programs, and 1 when no rule matches and it is not, so that it is watched. Measured runs are not looked at.
 func (b *Bus) Cost(command string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for i, re := range b.rules {
-		if re.MatchString(command) {
-			return max(1, min(b.cfg.Rules[i].CPU, b.cfg.CPU))
-		}
+	if i := b.rule(command); i >= 0 {
+		return max(1, min(b.cfg.Rules[i].CPU, b.cfg.CPU))
 	}
-	return 0
+	if lightLine(command, b.light) {
+		return 0
+	}
+	return 1
 }
 
-// price charges a command by its rule, or by its measured runs once there are enough, plus any locks the caller asked for. A command no rule matches is charged only those locks. The lock is held.
+// price charges a command by its rule, or by its measured runs once there are enough, plus any locks the caller asked for. A command no rule matches is charged those locks alone until a run of it is measured to be heavy, and then what its runs used. The lock is held.
 func (b *Bus) price(r Request) price {
 	p := price{locks: slices.Clone(r.Locks)}
-	for i, re := range b.rules {
-		if !re.MatchString(r.Command) {
-			continue
-		}
+	known := b.learned[learnedKey(r.Project, r.Dir, r.Command)]
+	if i := b.rule(r.Command); i >= 0 {
 		rule := b.cfg.Rules[i]
 		p.cpu, p.ram = rule.CPU, rule.RAMMB
 		p.locks = append(p.locks, rule.Locks...)
 		p.learns = !rule.Fixed
-		if l := b.learned[learnedKey(r.Project, r.Dir, r.Command)]; l != nil && p.learns {
-			if e := estimate(l); e.InUse {
+		if known != nil && p.learns {
+			if e := estimate(known); e.Runs >= MinSamples {
 				p.cpu, p.ram, p.learned = e.CPU, e.RAMMB, true
 			}
 		}
-		break
+	} else {
+		p.unruled, p.learns = true, true
+		if known != nil {
+			if e := estimate(known); e.heavy() {
+				p.cpu, p.ram, p.learned = e.CPU, e.RAMMB, true
+			}
+		}
 	}
 	p.cpu = min(p.cpu, b.cfg.CPU)
 	if b.cfg.RAMMB > 0 {
@@ -295,7 +331,7 @@ const coreSlack = 0.05
 
 // estimate turns measured runs into a charge: the most cores any kept run peaked at, rounded up, and a tenth over the most memory any reached. The most and not the usual, because a run that found everything cached says nothing about the next one that does not.
 func estimate(l *Learned) Estimate {
-	e := Estimate{Project: l.Project, Dir: l.Dir, Command: l.Command, Runs: len(l.Samples), InUse: len(l.Samples) >= MinSamples}
+	e := Estimate{Project: l.Project, Dir: l.Dir, Command: l.Command, Runs: len(l.Samples)}
 	if e.Runs == 0 {
 		return e
 	}
@@ -311,6 +347,9 @@ func estimate(l *Learned) Estimate {
 	e.Last = l.Samples[e.Runs-1].At
 	return e
 }
+
+// heavy says the figures are worth a place in the queue.
+func (e Estimate) heavy() bool { return e.Runs > 0 && (e.CPU >= HeavySlots || e.RAMMB >= HeavyMB) }
 
 func (b *Bus) used() (cpu, ram int) {
 	for _, l := range b.leases {
@@ -445,7 +484,8 @@ func (b *Bus) ask(r Request) Outcome {
 		}
 	}
 	for _, l := range b.leases {
-		if l.Claim != "" && slices.Contains(r.Under, l.Claim) {
+		// A lease that costs nothing is only watching: what runs inside it still asks for itself.
+		if l.Claim != "" && slices.Contains(r.Under, l.Claim) && (l.CPU > 0 || l.RAMMB > 0 || len(l.Locks) > 0) {
 			return Outcome{State: Free}
 		}
 	}
@@ -467,12 +507,19 @@ func (b *Bus) ask(r Request) Outcome {
 			behind = w.Command
 		}
 	}
-	if p.free() {
-		// A rule change can unprice a command that is already waiting.
+	grant := func() Outcome {
+		l := &Lease{ID: b.newID(), Claim: r.Claim, Holder: r.Holder, Project: r.Project, Cwd: r.Cwd, Dir: r.Dir, Command: r.Command, CPU: p.cpu, RAMMB: p.ram, Locks: p.locks, Learned: p.learned, Learns: p.learns, Unruled: p.unruled, Granted: now, Beat: now}
+		b.leases[l.ID] = l
+		b.tickets[r.Ticket] = l.ID
 		if at != -1 {
 			b.queue = append(b.queue[:at], b.queue[at+1:]...)
 		}
-		return Outcome{State: Free}
+		out := *l
+		return Outcome{State: Granted, Lease: &out}
+	}
+	if p.free() {
+		// Nothing to wait for: the lease is there so the run is measured. A rule change can also unprice a command that is already waiting.
+		return grant()
 	}
 	if at == -1 {
 		b.queue = append(b.queue, &Waiter{Ticket: r.Ticket, Holder: r.Holder, Project: r.Project, Cwd: r.Cwd, Command: r.Command, Since: now, seen: now})
@@ -484,12 +531,7 @@ func (b *Bus) ask(r Request) Outcome {
 		behind = b.blocked(p)
 	}
 	if behind == "" {
-		l := &Lease{ID: b.newID(), Claim: r.Claim, Holder: r.Holder, Project: r.Project, Cwd: r.Cwd, Dir: r.Dir, Command: r.Command, CPU: p.cpu, RAMMB: p.ram, Locks: p.locks, Learned: p.learned, Learns: p.learns, Granted: now, Beat: now}
-		b.leases[l.ID] = l
-		b.tickets[r.Ticket] = l.ID
-		b.queue = append(b.queue[:at], b.queue[at+1:]...)
-		out := *l
-		return Outcome{State: Granted, Lease: &out}
+		return grant()
 	}
 	w.On = behind
 	return Outcome{State: Waiting, Position: at + 1, Ahead: behind}
@@ -552,12 +594,21 @@ func (b *Bus) record(l *Lease, s Sample) bool {
 	key := learnedKey(l.Project, l.Dir, l.Command)
 	known := b.learned[key]
 	if known == nil {
+		// Most commands no rule prices are small, and a small one is not worth remembering.
+		if l.Unruled && !estimate(&Learned{Samples: []Sample{s}}).heavy() {
+			return false
+		}
 		known = &Learned{Project: l.Project, Dir: l.Dir, Command: l.Command}
 		b.learned[key] = known
 	}
 	known.Samples = append(known.Samples, s)
 	if n := len(known.Samples); n > KeepSamples {
 		known.Samples = slices.Clone(known.Samples[n-KeepSamples:])
+	}
+	// The heavy run has aged out of the kept ones: the command is small again and is forgotten.
+	if l.Unruled && !estimate(known).heavy() {
+		delete(b.learned, key)
+		return true
 	}
 	b.forgetOldest()
 	return true
@@ -619,7 +670,8 @@ func (b *Bus) Estimates() []Estimate {
 	out := make([]Estimate, 0, len(b.learned))
 	for _, l := range b.learned {
 		e := estimate(l)
-		e.InUse = e.InUse && b.price(Request{Project: l.Project, Dir: l.Dir, Command: l.Command}).learned
+		p := b.price(Request{Project: l.Project, Dir: l.Dir, Command: l.Command})
+		e.InUse, e.Unruled = p.learned, p.unruled
 		out = append(out, e)
 	}
 	sort.Slice(out, func(i, j int) bool {

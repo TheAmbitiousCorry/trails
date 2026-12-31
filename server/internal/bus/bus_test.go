@@ -28,13 +28,115 @@ func ask(b *Bus, ticket, command string) Outcome {
 	return b.Ask(Request{Ticket: ticket, Holder: "h-" + ticket, Command: command})
 }
 
-func TestUnpricedCommandIsFree(t *testing.T) {
+func TestACommandNoRulePricesIsWatchedAtNoCost(t *testing.T) {
 	b, _ := newBus(t, 4)
-	if got := ask(b, "t1", "ls -la"); got.State != Free || got.Lease != nil {
-		t.Fatalf("ls: %+v", got)
+	if got := ask(b, "full", "pnpm build"); got.State != Granted || got.Lease.CPU != 4 {
+		t.Fatalf("build: %+v", got)
 	}
-	if s := b.Status(); s.Used != 0 || len(s.Queue) != 0 {
-		t.Fatalf("status after a free ask: %+v", s)
+	got := ask(b, "t1", "./release.sh")
+	if got.State != Granted || got.Lease.CPU != 0 || !got.Lease.Unruled || !got.Lease.Learns {
+		t.Fatalf("an unruled command with every slot taken: %+v, want a lease that costs nothing and is measured", got)
+	}
+	if s := b.Status(); s.Used != 4 || len(s.Queue) != 0 || len(s.Leases) != 2 {
+		t.Fatalf("status after a watched ask: %+v", s)
+	}
+}
+
+func TestAnUnruledCommandMeasuredHeavyIsChargedFromItsNextRun(t *testing.T) {
+	b, _ := newBus(t, 8)
+	run(b, "web", "./release.sh", 7.6, 300)
+	first := b.Ask(Request{Ticket: "a", Project: "web", Command: "./release.sh"})
+	if first.State != Granted || first.Lease.CPU != 8 || !first.Lease.Learned {
+		t.Fatalf("the run after one measured at 7.6 cores: %+v, want 8 measured slots", first)
+	}
+	if got := b.Ask(Request{Ticket: "b", Project: "web", Command: "./release.sh"}); got.State != Waiting {
+		t.Fatalf("a second release.sh on an 8-slot machine: %+v, want it to wait", got)
+	}
+	if got := b.Ask(Request{Ticket: "c", Project: "api", Command: "./release.sh"}); got.State != Granted || got.Lease.CPU != 0 {
+		t.Fatalf("the same text in a project where it was never measured: %+v", got)
+	}
+	if e := b.Estimates(); len(e) != 1 || !e[0].InUse || !e[0].Unruled {
+		t.Fatalf("estimates: %+v", e)
+	}
+}
+
+func TestAnUnruledCommandIsForgottenOnceItsHeavyRunHasAgedOut(t *testing.T) {
+	b, _ := newBus(t, 8)
+	run(b, "web", "./release.sh", 7.6, 300)
+	for range KeepSamples - 1 {
+		run(b, "web", "./release.sh", 1.2, 300)
+	}
+	if got := b.Ask(Request{Ticket: "a", Project: "web", Command: "./release.sh"}); got.Lease.CPU != 8 {
+		t.Fatalf("nine small runs after the heavy one: charged %d, want the heavy run's 8 kept", got.Lease.CPU)
+	} else {
+		b.Release(got.Lease.ID, &Sample{WallMS: 60000, PeakCores: 1.2, PeakRSSMB: 300})
+	}
+	if got := b.Ask(Request{Ticket: "b", Project: "web", Command: "./release.sh"}); got.Lease.CPU != 0 || got.Lease.Learned {
+		t.Fatalf("after ten small runs in a row: %+v, want it charged nothing again", got.Lease)
+	}
+	if l := b.Learned(); len(l) != 0 {
+		t.Fatalf("still remembered: %+v", l)
+	}
+}
+
+func TestASmallUnruledRunIsNotRemembered(t *testing.T) {
+	b, _ := newBus(t, 8)
+	run(b, "web", "python3 fmt.py", 2.04, 900)
+	if l := b.Learned(); len(l) != 0 {
+		t.Fatalf("a run at 2 cores and 900 MB was remembered: %+v", l)
+	}
+	run(b, "web", "python3 train.py", 1, 1000)
+	if got := b.Ask(Request{Ticket: "t", Project: "web", Command: "python3 train.py"}); got.Lease.CPU != 1 || got.Lease.RAMMB != 1100 {
+		t.Fatalf("a run at 1 core and 1000 MB, a tenth over which is heavy: %+v, want 1 slot and 1100 MB", got.Lease)
+	}
+}
+
+func TestWhatRunsInsideAWatchedLeaseAsksForItself(t *testing.T) {
+	b, _ := newBus(t, 4)
+	outer := b.Ask(Request{Ticket: "o", Claim: "100@1", Command: "./release.sh"})
+	if outer.State != Granted || outer.Lease.CPU != 0 {
+		t.Fatalf("outer: %+v", outer)
+	}
+	if got := b.Ask(Request{Ticket: "i", Claim: "200@2", Under: []string{"100@1"}, Command: "pnpm build"}); got.State != Granted || got.Lease.CPU != 4 {
+		t.Fatalf("a build started under a lease that costs nothing: %+v, want its own 4 slots", got)
+	}
+}
+
+func TestCostSaysWhichCommandsAreAskedFor(t *testing.T) {
+	b, _ := newBus(t, 4)
+	if err := b.SetConfig(Config{CPU: 4, Rules: []Rule{{Match: `build`, CPU: 4}, {Match: `seed`, Locks: []string{"db"}}}, Light: DefaultLight}); err != nil {
+		t.Fatal(err)
+	}
+	for command, want := range map[string]int{
+		"pnpm build":                            4,
+		"psql -f seed.sql":                      1,
+		"ls -la | head -3":                      0,
+		"cd web && FOO=1 git status; echo done": 0,
+		"for f in *.go; do wc -l $f; done":      0,
+		"if [ -f x ]; then cat x; else ls; fi":  0,
+		"grep -rn 'a && ./b.sh | c' src 2>&1":   0,
+		"# make\nls":                            0,
+		"":                                      0,
+		"./release.sh":                          1,
+		"cd web && python3 gen.py > out.txt":    1,
+		"cat data.csv | python3 -":              1,
+		"echo $(make all)":                      1,
+		"echo `make all`":                       1,
+		"(cd web; node big.js)":                 1,
+		"/usr/bin/ls":                           1,
+		"sudo ls":                               1,
+		"ls &\nnode x.js":                       1,
+		"cat > f.txt <<'EOF'\nmake\nEOF":        1,
+	} {
+		if got := b.Cost(command); got != want {
+			t.Errorf("Cost(%q) = %d, want %d", command, got, want)
+		}
+	}
+	if err := b.SetConfig(Config{CPU: 4, Light: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Cost("ls"); got != 1 {
+		t.Errorf("with an empty light list ls costs %d, want 1: everything is watched", got)
 	}
 }
 
@@ -210,8 +312,11 @@ func TestAWaiterWhoseCommandBecameFreeLeavesTheQueue(t *testing.T) {
 	if err := b.SetConfig(Config{CPU: 4, Rules: []Rule{{Match: `build`, CPU: 4}}}); err != nil {
 		t.Fatal(err)
 	}
-	if got := ask(b, "t2", "go test ./..."); got.State != Free {
-		t.Fatalf("t2 after its rule went: %+v", got)
+	if got := ask(b, "t2", "go test ./..."); got.State != Granted || got.Lease.CPU != 0 {
+		t.Fatalf("t2 after its rule went: %+v, want it run at no cost", got)
+	}
+	if s := b.Status(); len(s.Queue) != 0 {
+		t.Fatalf("t2 is still queued: %+v", s.Queue)
 	}
 	b.Release(running.Lease.ID, nil)
 	if got := ask(b, "t3", "pnpm build"); got.State != Granted {
@@ -306,7 +411,7 @@ func TestACallerMayAskForALockItsRuleDoesNotName(t *testing.T) {
 	if got := ask(b, "t2", "pnpm migrate"); got.State != Waiting {
 		t.Fatalf("migrate while the db lock is held: %+v", got)
 	}
-	if got := ask(b, "t3", "ls"); got.State != Free {
+	if got := ask(b, "t3", "ls"); got.State != Granted || got.Lease.CPU != 0 || len(got.Lease.Locks) != 0 {
 		t.Fatalf("ls: %+v", got)
 	}
 }
@@ -508,13 +613,13 @@ func TestOnlyCommandsThatCanBeChargedTheirFiguresAreLearned(t *testing.T) {
 	b, _ := lockBus(t)
 	for range 3 {
 		out := b.Ask(Request{Ticket: "p", Project: "web", Command: "psql -f seed.sql", Locks: []string{"db"}})
-		b.Release(out.Lease.ID, &Sample{WallMS: 5000, PeakCores: 6, PeakRSSMB: 100})
+		b.Release(out.Lease.ID, &Sample{WallMS: 5000, PeakCores: 2, PeakRSSMB: 100})
 		run(b, "web", "pinned job", 1, 100)
 		run(b, "web", "pnpm build", 2, 100)
 	}
 	got := b.Estimates()
 	if len(got) != 1 || got[0].Command != "pnpm build" || !got[0].InUse {
-		t.Fatalf("learned %+v, want only the build: an unpriced command and a fixed rule are never charged what they measured", got)
+		t.Fatalf("learned %+v, want only the build: a small unruled command and a fixed rule are never charged what they measured", got)
 	}
 	if err := b.SetConfig(Config{CPU: 8, Rules: []Rule{{Match: `build`, CPU: 4, Fixed: true}}}); err != nil {
 		t.Fatal(err)

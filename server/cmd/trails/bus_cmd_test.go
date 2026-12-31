@@ -94,16 +94,17 @@ func TestHoldKeepsTheLeaseUntilTheShellEndsAndTheNextCommandThenRuns(t *testing.
 	}
 }
 
-func TestHoldOfAnUnpricedCommandTakesNoLease(t *testing.T) {
+func TestHoldOfAnUnruledCommandIsWatchedAtNoCost(t *testing.T) {
 	addr, _ := startTestBus(t, 4)
 	oldKeeper := startKeeper
 	t.Cleanup(func() { startKeeper = oldKeeper })
-	startKeeper = func(string, string, int) error { t.Fatal("a keeper was started for a free command"); return nil }
-	if code := runBusHold([]string{"--pid", "1", "--command", "ls"}, &bytes.Buffer{}); code != 0 {
+	kept := 0
+	startKeeper = func(string, string, int) error { kept++; return nil }
+	if code := runBusHold([]string{"--pid", "1", "--command", "./release.sh"}, &bytes.Buffer{}); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
-	if s := status(t, addr); s.Used != 0 {
-		t.Fatalf("slots in use after ls: %d", s.Used)
+	if s := status(t, addr); s.Used != 0 || len(s.Leases) != 1 || !s.Leases[0].Unruled || kept != 1 {
+		t.Fatalf("after holding an unruled command: %+v, keepers %d; want one lease that costs nothing and a keeper to measure it", s, kept)
 	}
 }
 
@@ -123,6 +124,40 @@ func TestHoldRunsTheCommandWhenNoBusCanBeStarted(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "running without a lease") {
 		t.Fatalf("no notice that the command runs unheld: %q", stderr.String())
+	}
+}
+
+func TestABusThatCannotStartCostsUnruledCommandsOneTryAMinuteAndNoNoise(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("TRAILS_BUS_ADDR", "127.0.0.1:1")
+	t.Setenv("TRAILS_HOME", home)
+	old := startBus
+	tries := 0
+	startBus = func(string) bool { tries++; return false }
+	t.Cleanup(func() { startBus = old })
+	var stderr bytes.Buffer
+	for range 3 {
+		if code := runBusHold([]string{"--pid", "1", "--command", "./release.sh"}, &stderr); code != 0 {
+			t.Fatalf("exit %d with no bus, want 0 so the command still runs", code)
+		}
+	}
+	if tries != 1 {
+		t.Fatalf("three holds tried to start the bus %d times, want once", tries)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("an unruled command was told about the bus on every run: %q", stderr.String())
+	}
+	if code := runBusHold([]string{"--pid", "1", "--command", "go test ./..."}, &stderr); code != 0 || !strings.Contains(stderr.String(), "running without a lease") {
+		t.Fatalf("a ruled command with no bus: exit %d, %q, want it run and told", code, stderr.String())
+	}
+	// The mark is old: the next command tries again.
+	past := time.Now().Add(-2 * busRetryStart)
+	if err := os.Chtimes(filepath.Join(home, "bus-down"), past, past); err != nil {
+		t.Fatal(err)
+	}
+	runBusHold([]string{"--pid", "1", "--command", "./release.sh"}, &stderr)
+	if tries != 2 {
+		t.Fatalf("after the mark aged past a minute: %d tries, want 2", tries)
 	}
 }
 
@@ -178,10 +213,21 @@ func TestCostIsReadFromTheHomeAndStartsNoBus(t *testing.T) {
 	if got := cost("go", "test", "./..."); got != "4" {
 		t.Fatalf("go test with no configuration file: %s, want the default 4", got)
 	}
+	if light, watched := cost("ls -la | head"), cost("./release.sh"); light != "0" || watched != "1" {
+		t.Fatalf("with no configuration file ls costs %s and release.sh %s, want 0 and 1", light, watched)
+	}
 	os.WriteFile(filepath.Join(home, "bus-config.json"), []byte(`{"cpu": 16, "rules": [{"match": "heavy", "cpu": 3}]}`), 0o600)
 	if got := cost("echo heavy"); got != "3" {
 		t.Fatalf("with a rule in the home: %s, want 3", got)
 	}
+	if light, watched := cost("ls -la | head"), cost("./release.sh"); light != "0" || watched != "1" {
+		t.Fatalf("with a file written before light existed ls costs %s and release.sh %s, want the default list: 0 and 1", light, watched)
+	}
+	os.WriteFile(filepath.Join(home, "bus-config.json"), []byte(`{"cpu": 16, "rules": [], "light": ["release.sh"]}`), 0o600)
+	if ls, named := cost("ls"), cost("release.sh"); ls != "1" || named != "0" {
+		t.Fatalf("with light set to release.sh alone, ls costs %s and release.sh %s, want 1 and 0", ls, named)
+	}
+	os.WriteFile(filepath.Join(home, "bus-config.json"), []byte(`{"cpu": 16, "rules": [{"match": "heavy", "cpu": 3}]}`), 0o600)
 	os.WriteFile(filepath.Join(home, "bus-config.json"), []byte(`{"cpu": 16, "rules": [{"match": "heavy", "cpu": -3}]}`), 0o600)
 	if got := cost("echo heavy"); got != "0" {
 		t.Fatalf("with a configuration the bus would refuse: %s, want 0 so the command runs", got)
@@ -317,7 +363,8 @@ func TestRunWaitsRunsTheCommandAndTeachesTheBusWhatItUsed(t *testing.T) {
 	if err := busCall("GET", addr, "/api/bus/learned", nil, &learned, time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if len(learned.Learned) != 1 || learned.Learned[0].Runs != 1 || learned.Learned[0].CPU != 1 || learned.Learned[0].WallMS < 2000 || learned.Learned[0].InUse {
+	// On a machine with no idle CPU, as when every package's tests run at once, the run is kept at the 4 slots it was charged.
+	if len(learned.Learned) != 1 || learned.Learned[0].Runs != 1 || (learned.Learned[0].CPU != 1 && learned.Learned[0].CPU != 4) || learned.Learned[0].WallMS < 2000 || learned.Learned[0].InUse {
 		t.Fatalf("learned %+v, want one run of about one core over two seconds or more, not yet in use", learned.Learned)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,6 +73,7 @@ func defaultBusConfig() bus.Config {
 		{Match: ruleStart + `docker\s+(build|buildx|compose\s+build)\b`, CPU: 4, Fixed: true},
 		{Match: ruleStart + `(pytest|tox|mypy)\b`, CPU: 2},
 	}
+	cfg.Light = slices.Clone(bus.DefaultLight)
 	return cfg
 }
 
@@ -175,6 +177,7 @@ func loadBus(home string) (b *bus.Bus, written bool, err error) {
 			RAMMB     *int        `json:"ram_mb"`
 			ReserveMB *int        `json:"reserve_mb"`
 			Rules     *[]bus.Rule `json:"rules"`
+			Light     *[]string   `json:"light"`
 		}
 		if err := json.Unmarshal(raw, &file); err != nil {
 			return nil, true, fmt.Errorf("%s does not parse: %w; fix it or delete it to get the defaults back", path, err)
@@ -190,6 +193,9 @@ func loadBus(home string) (b *bus.Bus, written bool, err error) {
 		}
 		if file.Rules != nil {
 			cfg.Rules = *file.Rules
+		}
+		if file.Light != nil {
+			cfg.Light = *file.Light
 		}
 	}
 	if b, err = bus.New(cfg, time.Now, newLeaseID); err != nil {
@@ -354,13 +360,35 @@ var startBus = func(addr string) bool {
 	return false
 }
 
-// busCallStarting is busCall that starts the bus once when none answers.
+// busRetryStart is how long a bus that could not be started is left alone. Every command that is not light asks, and each would otherwise spend three seconds finding out again.
+const busRetryStart = time.Minute
+
+// busCallStarting is busCall that starts the bus once when none answers. A start that failed is marked in <home>/bus-down and not tried again for busRetryStart.
 func busCallStarting(method, addr, path string, body, out any, timeout time.Duration) error {
 	err := busCall(method, addr, path, body, out, timeout)
-	if errors.Is(err, errNoBus) && startBus(addr) {
+	if !errors.Is(err, errNoBus) {
+		return err
+	}
+	down := ""
+	if home := trailsHome(); home != "" {
+		down = filepath.Join(home, "bus-down")
+		if at, err := os.Stat(down); err == nil && time.Since(at.ModTime()) < busRetryStart {
+			return errNoBus
+		}
+	}
+	if startBus(addr) {
 		return busCall(method, addr, path, body, out, timeout)
 	}
+	if down != "" {
+		os.WriteFile(down, nil, 0o600)
+	}
 	return err
+}
+
+// busRuled says a rule in the configuration file prices command, read without the bus.
+func busRuled(command string) bool {
+	b, _, err := loadBus(trailsHome())
+	return err == nil && b.Ruled(command)
 }
 
 func runBusCost(args []string, stdout io.Writer) int {
@@ -406,6 +434,11 @@ func runBusStatus(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout)
 	}
 	for _, l := range s.Leases {
+		// A lease that costs nothing is there to be measured.
+		if l.CPU == 0 && l.RAMMB == 0 && len(l.Locks) == 0 {
+			fmt.Fprintf(stdout, "watching  %s  %s  (%s)\n", time.Since(l.Granted).Round(time.Second), l.Command, l.Holder)
+			continue
+		}
 		fmt.Fprintf(stdout, "running  %s  %s  %s  (%s)\n", busCharge(l.CPU, l.RAMMB, l.Locks, l.Learned), time.Since(l.Granted).Round(time.Second), l.Command, l.Holder)
 	}
 	for i, w := range s.Queue {
@@ -522,8 +555,10 @@ func waitForLease(addr string, ask map[string]any, wait time.Duration, stderr io
 		var out bus.Outcome
 		ask["wait_ms"] = max(0, min(busAskWait, time.Until(deadline)).Milliseconds())
 		if err := busCallStarting("POST", addr, "/api/bus/ask", ask, &out, busAskWait+10*time.Second); err != nil {
-			// A bus that is down or refuses must not stop work: the command runs unheld.
-			fmt.Fprintf(stderr, "trails bus: running without a lease (%v)\n", err)
+			// A bus that is down or refuses must not stop work: the command runs unheld. It is said only for a command a rule prices; the others ask on every run and would say it on every run.
+			if command, _ := ask["command"].(string); busRuled(command) {
+				fmt.Fprintf(stderr, "trails bus: running without a lease (%v)\n", err)
+			}
 			return "", 0
 		}
 		switch out.State {
@@ -645,7 +680,11 @@ func runBusLearned(args []string, stdout, stderr io.Writer) int {
 	}
 	for _, e := range out.Learned {
 		note := ""
-		if !e.InUse {
+		switch {
+		case e.InUse:
+		case e.Unruled:
+			note = "  (not charged: no rule prices it and these runs are small)"
+		default:
 			note = fmt.Sprintf("  (rule's figures charged until %d runs)", out.MinRuns)
 		}
 		project := e.Project
