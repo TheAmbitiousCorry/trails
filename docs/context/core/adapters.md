@@ -132,7 +132,7 @@ Claude Code only, because the other runtimes have no before-tool event that can 
 
 `hooks/hooks.json` may name one hooks module, so it names `adapters/claude-code/register.ts`, which registers the skill grants and the bus.
 
-The other runtimes cannot change a command before it runs, so their instruction files (`adapters/codex/AGENTS.md`, `adapters/gemini-cli/GEMINI.md`, `adapters/cursor/rules.md`, `adapters/generic/INSTRUCTIONS.md`) end with a `## Heavy commands` section, after `## Seeing the trail`, that tells the agent to put `trails bus run --` in front of a build, a test run, an install or a type check, to name a lock with `--lock`, and to run the line again on exit 75. It is a request to the agent, not a guarantee. The section is not part of the protocol text and the Claude Code skill does not carry it.
+The other runtimes cannot change a command before it runs, so their instruction files (`adapters/codex/AGENTS.md`, `adapters/gemini-cli/GEMINI.md`, `adapters/cursor/rules.md`, `adapters/generic/INSTRUCTIONS.md`) end with a `## Heavy commands` section, after `## Seeing the trail`, that tells the agent to put `trails bus run --` in front of every command that builds, tests, installs, type checks, generates code or runs a script, and to leave commands that only read or move files alone, to name a lock with `--lock`, and to run the line again on exit 75. It is a request to the agent, not a guarantee. The section is not part of the protocol text and the Claude Code skill does not carry it.
 
 ## What an adapter contains
 

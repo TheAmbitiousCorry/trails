@@ -430,10 +430,10 @@ export interface RoadmapItem { id: string; title: string; rank: number; outcome:
 export interface RoadmapLane { lane: string; cap: number; items: RoadmapItem[] }
 
 /** What the resource bus reports, as its status route answers it (see docs/context/core/resources.md). */
-export interface BusLease { id: string; holder: string; project?: string; cwd?: string; dir?: string; command: string; cpu: number; ram_mb?: number; locks?: string[]; learned?: boolean; granted: string }
+export interface BusLease { id: string; holder: string; project?: string; cwd?: string; dir?: string; command: string; cpu: number; ram_mb?: number; locks?: string[]; learned?: boolean; unruled?: boolean; granted: string }
 export interface BusWaiter { ticket: string; holder: string; project?: string; cwd?: string; command: string; cpu: number; ram_mb?: number; locks?: string[]; learned?: boolean; on?: string; since: string }
-export interface BusStatus { cpu: number; used: number; ram_mb: number; used_ram_mb: number; free_mb?: number; leases: BusLease[]; queue: BusWaiter[] }
+export interface BusStatus { cpu: number; used: number; ram_mb: number; used_ram_mb: number; free_mb?: number; idle_cores?: number; cores?: number; total_mb?: number; reserve_mb?: number; leases: BusLease[]; queue: BusWaiter[] }
 export interface BusRule { match: string; cpu?: number; ram_mb?: number; locks?: string[]; fixed?: boolean }
-export interface BusConfig { cpu: number; ram_mb: number; reserve_mb: number; rules: BusRule[] }
-export interface BusEstimate { project: string; dir?: string; command: string; runs: number; in_use: boolean; cpu: number; ram_mb: number; wall_ms: number; last: string }
+export interface BusConfig { cpu: number; ram_mb: number; reserve_mb: number; rules: BusRule[]; light?: string[] }
+export interface BusEstimate { project: string; dir?: string; command: string; runs: number; in_use: boolean; unruled?: boolean; cpu: number; ram_mb: number; wall_ms: number; last: string }
 export interface BusLearned { min_runs: number; learned: BusEstimate[] }

@@ -237,6 +237,8 @@ func serveBus(ctx context.Context, addr, home string, ready chan<- string) error
 	gauge := newLoadGauge()
 	go gauge.watch(ctx)
 	b.Idle = gauge.idle
+	b.Cores = gauge.cores
+	b.TotalMB, _ = meminfoMB("MemTotal:")
 	learnedPath := filepath.Join(home, "bus-learned.json")
 	if raw, err := os.ReadFile(learnedPath); err == nil {
 		var learned []bus.Learned

@@ -174,6 +174,11 @@ type Status struct {
 	FreeMB *int `json:"free_mb,omitempty"`
 	// IdleCores is how many of the machine's cores were idle when the bus last read them; absent where they cannot be read.
 	IdleCores *float64 `json:"idle_cores,omitempty"`
+	// Cores and TotalMB are the machine's own, which the slots and the memory handed out may be set under; absent where they are not known.
+	Cores   int `json:"cores,omitempty"`
+	TotalMB int `json:"total_mb,omitempty"`
+	// ReserveMB is the free memory a new command must leave, as configured.
+	ReserveMB int      `json:"reserve_mb,omitempty"`
 	Leases    []Lease  `json:"leases"`
 	Queue     []Waiter `json:"queue"`
 }
@@ -199,6 +204,8 @@ type Bus struct {
 	FreeMB func() (mb int, ok bool)
 	// Idle reads how many of the machine's cores are idle now; nil, or ok false, means the load cannot be read and is not looked at.
 	Idle func() (cores float64, ok bool)
+	// Cores and TotalMB are the machine's cores and memory, for the status; 0 when not known.
+	Cores, TotalMB int
 	// LoadWait is the longest an ask is kept waiting by the machine's load alone. Load the bus did not hand out may never end, so it delays a command and does not refuse it.
 	LoadWait time.Duration
 	// OnChange is called, outside the lock, after the leases change, with the leases as they now stand.
@@ -761,7 +768,7 @@ func (b *Bus) Status() Status {
 		b.wake()
 	}
 	cpu, ram := b.used()
-	s := Status{CPU: b.cfg.CPU, Used: cpu, RAMMB: b.cfg.RAMMB, UsedRAMMB: ram, Leases: b.snapshot(), Queue: make([]Waiter, 0, len(b.queue))}
+	s := Status{CPU: b.cfg.CPU, Used: cpu, RAMMB: b.cfg.RAMMB, UsedRAMMB: ram, Cores: b.Cores, TotalMB: b.TotalMB, ReserveMB: b.cfg.ReserveMB, Leases: b.snapshot(), Queue: make([]Waiter, 0, len(b.queue))}
 	if b.FreeMB != nil {
 		if free, ok := b.FreeMB(); ok {
 			s.FreeMB = &free

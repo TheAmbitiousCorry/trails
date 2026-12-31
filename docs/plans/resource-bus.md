@@ -115,7 +115,7 @@ Rules the design holds:
   waits though budget remains; with the SSD below its floor, a command
   ruled as a large write to it is refused.
 
-- [ ] **9. The hold in front of every command that is not light.**
+- [x] **9. The hold in front of every command that is not light.**
   `trails bus cost` answers the rule's slots for a ruled command, 0 for a
   command made only of programs on a `light` list in the configuration
   (`ls`, `cat`, `git`, `grep` and the like) and 1 for anything else, so the
@@ -129,7 +129,7 @@ Rules the design holds:
   `--allowedTools 'Bash(python3:*)'`: an unruled `python3` command runs,
   and one outside the allowed tools is refused as before.
 
-- [ ] **10. Watch and learn what no rule prices.** A command no rule
+- [x] **10. Watch and learn what no rule prices.** A command no rule
   matches gets a lease that costs nothing and is measured. One measured at
   3 slots or more, or 1 GB or more, is charged its measured figures from
   its next run, and falls out when its kept runs are all under that. An
@@ -140,7 +140,7 @@ Rules the design holds:
   nothing in the learned list. Live: an unruled CPU burner shows in
   `trails bus learned` after one run.
 
-- [ ] **11. One key per command.** Runs are kept under the command with
+- [x] **11. One key per command.** Runs are kept under the command with
   output redirections and its viewer parts removed, so `make dist > a.log
   2>&1; tail a.log` and `make dist` are one command. The viewer programs
   are a fixed list in the code, apart from `light`, so editing `light`
@@ -153,7 +153,7 @@ Rules the design holds:
   vet ./...` from the root and `go vet ./...` from `server` share one row;
   a learned file with two raw rows for one key loads as one row.
 
-- [ ] **12. Look at the machine before a grant.** `serve` reads the idle
+- [x] **12. Look at the machine before a grant.** `serve` reads the idle
   cores from `/proc/stat` each second. While another lease holds slots, an
   ask for slots waits when fewer cores are idle than it takes, for at most
   60 seconds: load delays a command and never refuses it. Replaces the
@@ -163,7 +163,7 @@ Rules the design holds:
   running, an ask for 4 waits and names the machine's load; the same ask
   60 seconds on is granted; with no lease running it is granted at once.
 
-- [ ] **13. The page and the other runtimes.** Resources shows a lease
+- [x] **13. The page and the other runtimes.** Resources shows a lease
   that costs nothing as watched, the idle cores, and the `light` list as
   an editable field; the Heavy commands text for other runtimes no longer
   asks the agent to judge what is heavy. Domain: web_ui, adapters.
