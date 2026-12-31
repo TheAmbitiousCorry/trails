@@ -171,9 +171,11 @@ type Status struct {
 	RAMMB     int `json:"ram_mb"`
 	UsedRAMMB int `json:"used_ram_mb"`
 	// FreeMB is the machine's free memory as the bus last read it; absent where it cannot be read.
-	FreeMB *int     `json:"free_mb,omitempty"`
-	Leases []Lease  `json:"leases"`
-	Queue  []Waiter `json:"queue"`
+	FreeMB *int `json:"free_mb,omitempty"`
+	// IdleCores is how many of the machine's cores were idle when the bus last read them; absent where they cannot be read.
+	IdleCores *float64 `json:"idle_cores,omitempty"`
+	Leases    []Lease  `json:"leases"`
+	Queue     []Waiter `json:"queue"`
 }
 
 // Bus is the scheduler. Its zero value is not usable; call New.
@@ -195,6 +197,10 @@ type Bus struct {
 	Absent time.Duration
 	// FreeMB reads the machine's free memory; nil, or ok false, means it cannot be read and is not looked at.
 	FreeMB func() (mb int, ok bool)
+	// Idle reads how many of the machine's cores are idle now; nil, or ok false, means the load cannot be read and is not looked at.
+	Idle func() (cores float64, ok bool)
+	// LoadWait is the longest an ask is kept waiting by the machine's load alone. Load the bus did not hand out may never end, so it delays a command and does not refuse it.
+	LoadWait time.Duration
 	// OnChange is called, outside the lock, after the leases change, with the leases as they now stand.
 	OnChange func([]Lease)
 	// OnLearn is called, outside the lock, after a measured run is recorded or forgotten.
@@ -206,7 +212,7 @@ var ErrBadConfig = errors.New("bad configuration")
 
 // New returns a bus with cfg applied. A rule whose pattern does not compile is an error.
 func New(cfg Config, now func() time.Time, newID func() string) (*Bus, error) {
-	b := &Bus{leases: map[string]*Lease{}, tickets: map[string]string{}, learned: map[string]*Learned{}, changed: make(chan struct{}), now: now, newID: newID, LeaseTTL: 45 * time.Second, WaitTTL: 45 * time.Second, Absent: 12 * time.Second}
+	b := &Bus{leases: map[string]*Lease{}, tickets: map[string]string{}, learned: map[string]*Learned{}, changed: make(chan struct{}), now: now, newID: newID, LeaseTTL: 45 * time.Second, WaitTTL: 45 * time.Second, Absent: 12 * time.Second, LoadWait: time.Minute}
 	if err := b.SetConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -434,8 +440,8 @@ func (b *Bus) lockHolder(locks []string) (*Lease, string) {
 	return first, name
 }
 
-// blocked says what in the leases and the machine keeps p from starting now, or "" when nothing does. The lock is held.
-func (b *Bus) blocked(p price) string {
+// blocked says what in the leases and the machine keeps p, asked for since, from starting now, or "" when nothing does. The lock is held.
+func (b *Bus) blocked(p price, since time.Time) string {
 	if l, name := b.lockHolder(p.locks); l != nil {
 		return fmt.Sprintf("the lock %q, held by: %s", name, l.Command)
 	}
@@ -450,6 +456,12 @@ func (b *Bus) blocked(p price) string {
 	if b.cfg.ReserveMB > 0 && b.FreeMB != nil && cpu+ram > 0 && p.needsRoom() {
 		if free, ok := b.FreeMB(); ok && free-p.ram < b.cfg.ReserveMB {
 			return fmt.Sprintf("free memory (%d MB free, %d MB kept in reserve), oldest holder: %s", free, b.cfg.ReserveMB, b.oldest())
+		}
+	}
+	// What the slots say is free may be in use by programs that never asked. As with memory, only while something of the bus's runs, and only for LoadWait.
+	if p.cpu > 0 && cpu > 0 && b.Idle != nil && b.now().Sub(since) < b.LoadWait {
+		if idle, ok := b.Idle(); ok && float64(p.cpu) > idle+coreSlack {
+			return fmt.Sprintf("the machine's load (%.1f cores idle, this command takes %d), oldest holder: %s", idle, p.cpu, b.oldest())
 		}
 	}
 	return ""
@@ -535,7 +547,7 @@ func (b *Bus) ask(r Request) Outcome {
 	w := b.queue[at]
 	w.CPU, w.RAMMB, w.Locks, w.Learned = p.cpu, p.ram, p.locks, p.learned
 	if behind == "" {
-		behind = b.blocked(p)
+		behind = b.blocked(p, w.Since)
 	}
 	if behind == "" {
 		return grant()
@@ -753,6 +765,11 @@ func (b *Bus) Status() Status {
 	if b.FreeMB != nil {
 		if free, ok := b.FreeMB(); ok {
 			s.FreeMB = &free
+		}
+	}
+	if b.Idle != nil {
+		if idle, ok := b.Idle(); ok {
+			s.IdleCores = &idle
 		}
 	}
 	for _, w := range b.queue {

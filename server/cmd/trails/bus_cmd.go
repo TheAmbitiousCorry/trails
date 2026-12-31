@@ -234,6 +234,9 @@ func serveBus(ctx context.Context, addr, home string, ready chan<- string) error
 		}
 	}
 	b.FreeMB = freeMemoryMB
+	gauge := newLoadGauge()
+	go gauge.watch(ctx)
+	b.Idle = gauge.idle
 	learnedPath := filepath.Join(home, "bus-learned.json")
 	if raw, err := os.ReadFile(learnedPath); err == nil {
 		var learned []bus.Learned
@@ -425,7 +428,11 @@ func runBusStatus(args []string, stdout, stderr io.Writer) int {
 		json.NewEncoder(stdout).Encode(s)
 		return 0
 	}
-	fmt.Fprintf(stdout, "%d of %d slots in use\n", s.Used, s.CPU)
+	fmt.Fprintf(stdout, "%d of %d slots in use", s.Used, s.CPU)
+	if s.IdleCores != nil {
+		fmt.Fprintf(stdout, ", %.1f cores idle on the machine", *s.IdleCores)
+	}
+	fmt.Fprintln(stdout)
 	if s.RAMMB > 0 {
 		fmt.Fprintf(stdout, "%d of %d MB handed out", s.UsedRAMMB, s.RAMMB)
 		if s.FreeMB != nil {

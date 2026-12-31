@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -114,6 +117,56 @@ func machineTicks() (idle, all int64, ok bool) {
 		}
 	}
 	return idle, all, true
+}
+
+func newLoadGauge() *loadGauge { return &loadGauge{cores: runtime.NumCPU()} }
+
+// loadGauge keeps how many of the machine's cores were idle over the last few seconds, for the bus to look at before a grant.
+type loadGauge struct {
+	mu    sync.Mutex
+	seen  [][2]int64 // idle and total CPU time at each of the last readings, oldest first
+	cores int
+}
+
+// loadSpan is how many readings the idle figure is taken over: one second would let a pause between two compiler steps read as a free machine.
+const loadSpan = 4
+
+// read takes one reading.
+func (g *loadGauge) read(idle, all int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.seen = append(g.seen, [2]int64{idle, all})
+	if len(g.seen) > loadSpan {
+		g.seen = g.seen[1:]
+	}
+}
+
+// idle is the cores left idle between the oldest and the newest reading kept; ok is false until there are two.
+func (g *loadGauge) idle() (float64, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.seen) < 2 {
+		return 0, false
+	}
+	first, last := g.seen[0], g.seen[len(g.seen)-1]
+	if last[1] <= first[1] {
+		return 0, false
+	}
+	return float64(last[0]-first[0]) / float64(last[1]-first[1]) * float64(g.cores), true
+}
+
+// watch reads the machine every second until ctx ends.
+func (g *loadGauge) watch(ctx context.Context) {
+	for {
+		if idle, all, ok := machineTicks(); ok {
+			g.read(idle, all)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 // tick reads the tree once, when at least meterEvery has passed since the last read.

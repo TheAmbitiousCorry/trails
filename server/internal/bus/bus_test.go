@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -695,5 +696,49 @@ func TestARuleMustCostSomething(t *testing.T) {
 	}
 	if err := b.SetConfig(Config{CPU: 4, RAMMB: -1}); !errors.Is(err, ErrBadConfig) {
 		t.Fatalf("ram_mb -1: %v", err)
+	}
+}
+
+func TestAnAskWaitsForTheMachinesLoadButNotForEver(t *testing.T) {
+	b, c := newBus(t, 16)
+	idle := 2.0
+	b.Idle = func() (float64, bool) { return idle, true }
+	first := ask(b, "first", "pnpm build")
+	if first.State != Granted {
+		t.Fatalf("with nothing of the bus's running, load is not looked at: %+v", first)
+	}
+	got := ask(b, "t2", "pnpm build")
+	if got.State != Waiting || !strings.Contains(got.Ahead, "the machine's load (2.0 cores idle, this command takes 4)") {
+		t.Fatalf("4 slots asked with 12 free and 2 cores idle: %+v, want it to wait on the load", got)
+	}
+	if got := ask(b, "t3", "go test ./..."); got.State != Waiting {
+		t.Fatalf("a 2-slot ask behind one waiting on load: %+v, want it to keep its turn", got)
+	}
+	if got := ask(b, "w", "./release.sh"); got.State != Granted {
+		t.Fatalf("a command that takes no slots: %+v, want it granted whatever the load", got)
+	}
+	// The holder keeps its lease and the waiters keep asking, as live ones do.
+	for range 5 {
+		c.add(11 * time.Second)
+		b.Beat(first.Lease.ID)
+		ask(b, "t3", "go test ./...")
+		if got := ask(b, "t2", "pnpm build"); got.State != Waiting {
+			t.Fatalf("inside its first minute: %+v", got)
+		}
+	}
+	c.add(6 * time.Second)
+	b.Beat(first.Lease.ID)
+	if got := ask(b, "t2", "pnpm build"); got.State != Granted {
+		t.Fatalf("after a minute of waiting on load alone: %+v, want it run: load delays and does not refuse", got)
+	}
+	if got := ask(b, "t3", "go test ./..."); got.State != Granted {
+		t.Fatalf("the one behind it, as long in the queue: %+v", got)
+	}
+	idle = 4
+	if got := ask(b, "t4", "pnpm build"); got.State != Granted {
+		t.Fatalf("4 slots asked with 4 cores idle: %+v", got)
+	}
+	if s := b.Status(); s.IdleCores == nil || *s.IdleCores != 4 {
+		t.Fatalf("status idle cores: %v", s.IdleCores)
 	}
 }

@@ -476,3 +476,26 @@ func TestAnAskForACommandThatChangesDirectoryIsMadeFromThere(t *testing.T) {
 		t.Fatal("the same command from the same place got two tickets")
 	}
 }
+
+func TestLoadGaugeReadsIdleCoresOverItsLastReadings(t *testing.T) {
+	g := &loadGauge{cores: 16}
+	if _, ok := g.idle(); ok {
+		t.Fatal("an idle figure before two readings")
+	}
+	// 100 ticks a second on each of 16 cores: 1600 ticks of machine time a second.
+	g.read(0, 0)
+	g.read(1600, 1600)
+	if idle, ok := g.idle(); !ok || idle != 16 {
+		t.Fatalf("a second fully idle: %v %v, want 16", idle, ok)
+	}
+	g.read(1600, 3200)
+	if idle, _ := g.idle(); idle != 8 {
+		t.Fatalf("one idle second and one busy: %v, want 8 over the two", idle)
+	}
+	for range loadSpan {
+		g.read(1600, 9999999)
+	}
+	if idle, ok := g.idle(); ok {
+		t.Fatalf("readings with no time between them gave %v", idle)
+	}
+}
