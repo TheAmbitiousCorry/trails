@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -41,9 +42,11 @@ const (
 const busUsage = `usage: trails bus <command> [flags]
 
   serve   run the bus (--addr host:port, --home)
-  status  print the slots in use, the leases and the queue (--json)
+  status  print the slots and memory in use, the leases and the queue (--json)
   cost    print how many slots a command costs: trails bus cost -- pnpm build
-  hold    wait for the slots a command costs, then keep them until the shell --pid ends
+  hold    wait for what a command costs, then keep it until the shell --pid ends (--lock name)
+  run     wait for a command's turn, run it, and give back what it held: trails bus run --lock db -- pnpm test
+  learned print what each measured command is charged (--json)
 
 The bus listens at $TRAILS_BUS_ADDR, else 127.0.0.1 on $TRAILS_BUS_PORT, else ` + busFallbackAddr + `.
 `
@@ -53,15 +56,23 @@ The bus listens at $TRAILS_BUS_ADDR, else 127.0.0.1 on $TRAILS_BUS_PORT, else ` 
 const ruleStart = `(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*(?:(?:npx|bunx|pnpm\s+exec|pnpm|yarn|bun|time|sudo|env|nice)\s+)*`
 
 func defaultBusConfig() bus.Config {
-	return bus.Config{CPU: runtime.NumCPU(), Rules: []bus.Rule{
+	cfg := bus.Config{CPU: runtime.NumCPU()}
+	// Four fifths of the machine's memory is handed out, and a new command must leave a tenth free while others run. Nothing is charged until a command has been measured, so the figures only bind learned commands.
+	if total, ok := meminfoMB("MemTotal:"); ok {
+		cfg.RAMMB, cfg.ReserveMB = total*4/5, total/10
+	}
+	cfg.Rules = []bus.Rule{
 		{Match: ruleStart + `(pnpm|npm|yarn|bun)\s+(run\s+)?(build|test|install|i|ci|typecheck|lint)\b`, CPU: 4},
 		{Match: ruleStart + `(vitest|jest|playwright|tsc|eslint|webpack|vite build)\b`, CPU: 4},
 		{Match: ruleStart + `go\s+(build|test|vet|install)\b`, CPU: 4},
 		{Match: ruleStart + `cargo\s+(build|test|check|clippy|run)\b`, CPU: 8},
-		{Match: ruleStart + `(make|cmake|ninja|gradle|mvn)\b`, CPU: 4},
-		{Match: ruleStart + `docker\s+(build|compose\s+build)\b`, CPU: 4},
+		{Match: ruleStart + `(make|cmake|ninja|mvn)\b`, CPU: 4},
+		// These hand the work to a daemon outside the shell's process tree, where it cannot be measured: their figures stay as written.
+		{Match: ruleStart + `(gradle|\./gradlew)\b`, CPU: 4, Fixed: true},
+		{Match: ruleStart + `docker\s+(build|buildx|compose\s+build)\b`, CPU: 4, Fixed: true},
 		{Match: ruleStart + `(pytest|tox|mypy)\b`, CPU: 2},
-	}}
+	}
+	return cfg
 }
 
 // busEnvAddr is the bus address the environment names, or "".
@@ -104,11 +115,15 @@ func runBus(args []string, stdout, stderr io.Writer) int {
 		return runBusHold(args[1:], stderr)
 	case "keep":
 		return runBusKeep(args[1:])
+	case "run":
+		return runBusRun(args[1:], stdout, stderr)
+	case "learned":
+		return runBusLearned(args[1:], stdout, stderr)
 	case "-h", "--help", "-help":
 		fmt.Fprint(stderr, busUsage)
 		return 0
 	}
-	fmt.Fprintf(stderr, "trails bus: unknown command %q, want serve, status, cost or hold\n", args[0])
+	fmt.Fprintf(stderr, "trails bus: unknown command %q, want serve, status, cost, hold, run or learned\n", args[0])
 	return 2
 }
 
@@ -154,8 +169,27 @@ func loadBus(home string) (b *bus.Bus, written bool, err error) {
 	cfg := defaultBusConfig()
 	if raw, err := os.ReadFile(path); err == nil {
 		written = true
-		if err := json.Unmarshal(raw, &cfg); err != nil {
+		// Read apart from the defaults: decoded over them, a rule in the file would keep the fields of the default rule in its place.
+		var file struct {
+			CPU       *int        `json:"cpu"`
+			RAMMB     *int        `json:"ram_mb"`
+			ReserveMB *int        `json:"reserve_mb"`
+			Rules     *[]bus.Rule `json:"rules"`
+		}
+		if err := json.Unmarshal(raw, &file); err != nil {
 			return nil, true, fmt.Errorf("%s does not parse: %w; fix it or delete it to get the defaults back", path, err)
+		}
+		if file.CPU != nil {
+			cfg.CPU = *file.CPU
+		}
+		if file.RAMMB != nil {
+			cfg.RAMMB = *file.RAMMB
+		}
+		if file.ReserveMB != nil {
+			cfg.ReserveMB = *file.ReserveMB
+		}
+		if file.Rules != nil {
+			cfg.Rules = *file.Rules
 		}
 	}
 	if b, err = bus.New(cfg, time.Now, newLeaseID); err != nil {
@@ -191,6 +225,24 @@ func serveBus(ctx context.Context, addr, home string, ready chan<- string) error
 		var held []bus.Lease
 		if json.Unmarshal(raw, &held) == nil {
 			b.Restore(held)
+		}
+	}
+	b.FreeMB = freeMemoryMB
+	learnedPath := filepath.Join(home, "bus-learned.json")
+	if raw, err := os.ReadFile(learnedPath); err == nil {
+		var learned []bus.Learned
+		if err := json.Unmarshal(raw, &learned); err != nil {
+			fmt.Fprintf(os.Stderr, "trails bus: %s does not parse (%v); every command starts from its rule's figures again\n", learnedPath, err)
+		} else {
+			b.LoadLearned(learned)
+		}
+	}
+	var learning sync.Mutex
+	b.OnLearn = func() {
+		learning.Lock()
+		defer learning.Unlock()
+		if raw, err := json.Marshal(b.Learned()); err == nil {
+			writeFileAtomic(learnedPath, raw)
 		}
 	}
 	// Changes arrive from many requests at once; each writer takes the leases as they stand when its turn comes, so the last write is never an older state.
@@ -346,29 +398,42 @@ func runBusStatus(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	fmt.Fprintf(stdout, "%d of %d slots in use\n", s.Used, s.CPU)
+	if s.RAMMB > 0 {
+		fmt.Fprintf(stdout, "%d of %d MB handed out", s.UsedRAMMB, s.RAMMB)
+		if s.FreeMB != nil {
+			fmt.Fprintf(stdout, ", %d MB free on the machine", *s.FreeMB)
+		}
+		fmt.Fprintln(stdout)
+	}
 	for _, l := range s.Leases {
-		fmt.Fprintf(stdout, "running  %d  %s  %s  (%s)\n", l.CPU, time.Since(l.Granted).Round(time.Second), l.Command, l.Holder)
+		fmt.Fprintf(stdout, "running  %s  %s  %s  (%s)\n", busCharge(l.CPU, l.RAMMB, l.Locks, l.Learned), time.Since(l.Granted).Round(time.Second), l.Command, l.Holder)
 	}
 	for i, w := range s.Queue {
-		fmt.Fprintf(stdout, "waiting  %d  #%d %s  %s  (%s)\n", w.CPU, i+1, time.Since(w.Since).Round(time.Second), w.Command, w.Holder)
+		fmt.Fprintf(stdout, "waiting  %s  #%d %s  %s  (%s)\n", busCharge(w.CPU, w.RAMMB, w.Locks, w.Learned), i+1, time.Since(w.Since).Round(time.Second), w.Command, w.Holder)
 	}
 	return 0
 }
 
-// busHolder names who asks the way the hooks name a session: the runtime's session id, with /<agent> for a subagent.
-func busHolder(pid int, agent string) string {
-	session := os.Getenv("CLAUDE_CODE_SESSION_ID")
-	if session == "" {
-		session = os.Getenv("TRAILS_RUNTIME_SESSION_ID")
+// busCharge prints what a command is charged: its slots, then its memory, its locks and whether the figures were measured, each only when there is one.
+func busCharge(cpu, ramMB int, locks []string, learned bool) string {
+	out := fmt.Sprint(cpu)
+	if ramMB > 0 {
+		out += fmt.Sprintf(" +%dMB", ramMB)
 	}
-	if session == "" {
-		session = fmt.Sprintf("pid-%d", pid)
+	for _, l := range locks {
+		out += " lock:" + l
 	}
-	if agent != "" {
-		return session + "/" + agent
+	if learned {
+		out += " measured"
 	}
-	return session
+	return out
 }
+
+// lockFlags collects a flag given several times.
+type lockFlags []string
+
+func (l *lockFlags) String() string     { return strings.Join(*l, ",") }
+func (l *lockFlags) Set(v string) error { *l = append(*l, v); return nil }
 
 // startKeeper runs `trails bus keep` detached; a variable so tests start none.
 var startKeeper = func(addr, lease string, pid int) error {
@@ -387,11 +452,13 @@ var startKeeper = func(addr, lease string, pid int) error {
 func runBusHold(args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("bus hold", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	holder := fs.String("holder", "", "who asks (default $CLAUDE_CODE_SESSION_ID, else $TRAILS_RUNTIME_SESSION_ID, else pid-<pid>, with /<agent> when --agent is given)")
+	holder := fs.String("holder", "", "the name the status shows for who asks (default $CLAUDE_CODE_SESSION_ID, else $TRAILS_RUNTIME_SESSION_ID, else pid-<pid>, with /<agent> when --agent is given)")
 	agent := fs.String("agent", "", "the subagent that asks, when one does")
 	pid := fs.Int("pid", 0, "the shell that runs the command; the lease is kept until it ends")
 	command := fs.String("command", "", "the command text, which the bus prices")
 	wait := fs.Duration("wait", 90*time.Second, "how long to wait in the queue before giving up")
+	var locks lockFlags
+	fs.Var(&locks, "lock", "a named lock to hold while the command runs, beyond those its rule names (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -399,47 +466,198 @@ func runBusHold(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "trails bus hold: --pid and --command are required, as in: trails bus hold --pid $$ --command 'pnpm build'")
 		return 2
 	}
+	ask := busAsk(*holder, *agent, *pid, *command, locks)
+	addr := busAddr()
+	lease, code := waitForLease(addr, ask, *wait, stderr)
+	if lease == "" {
+		return code
+	}
+	if err := startKeeper(addr, lease, *pid); err != nil {
+		busCall("POST", addr, "/api/bus/release", map[string]any{"v": bus.Version, "lease": lease}, nil, time.Second)
+		fmt.Fprintf(stderr, "trails bus: running without a lease (the keeper did not start: %v)\n", err)
+	}
+	return 0
+}
+
+// busAsk builds the ask for command, run by process pid, from where this process stands.
+func busAsk(holder, agent string, pid int, command string, locks []string) map[string]any {
 	cwd, _ := os.Getwd()
-	project, _, _ := projectRoot(cwd)
-	if *holder == "" {
-		*holder = busHolder(*pid, *agent)
+	project, root, _ := projectRoot(cwd)
+	dir := ""
+	if rel, err := filepath.Rel(root, cwd); root != "" && err == nil && rel != "." {
+		dir = rel
 	}
-	// The ticket is the same for the same command asked again, so a caller that gave up and came back keeps its place.
-	sum := sha256.Sum256([]byte(*holder + "\x00" + cwd + "\x00" + *command))
-	// The claim is this run of it: the shell, so the same command started twice at once holds two leases.
-	claim := fmt.Sprint(*pid)
-	if born, ok := processStart(*pid); ok {
-		claim += "@" + fmt.Sprint(born.UnixNano())
+	session := busSession()
+	if holder == "" {
+		holder = session
+		if holder == "" {
+			holder = fmt.Sprintf("pid-%d", pid)
+		}
+		if agent != "" {
+			holder += "/" + agent
+		}
 	}
-	ask := map[string]any{"v": bus.Version, "ticket": hex.EncodeToString(sum[:8]), "claim": claim, "holder": *holder, "project": project, "cwd": cwd, "command": *command}
-	addr, started, deadline := busAddr(), time.Now(), time.Now().Add(*wait)
+	// The ticket is the same for the same command asked again from the same place, so a caller that gave up and came back keeps its place. A pid is no part of it: a caller that comes back is a new process.
+	sum := sha256.Sum256([]byte(session + "\x00" + agent + "\x00" + cwd + "\x00" + command))
+	return map[string]any{
+		"v": bus.Version, "ticket": hex.EncodeToString(sum[:8]),
+		// The claim is this run of it, so the same command started twice at once holds two leases.
+		"claim": claimOf(pid), "under": claimsAbove(pid),
+		"holder": holder, "project": project, "cwd": cwd, "dir": dir, "command": command, "locks": locks,
+	}
+}
+
+// busSession is the runtime's session id, where the runtime gives its shells one.
+func busSession() string {
+	if s := os.Getenv("CLAUDE_CODE_SESSION_ID"); s != "" {
+		return s
+	}
+	return os.Getenv("TRAILS_RUNTIME_SESSION_ID")
+}
+
+// waitForLease asks until the command may run or wait has passed. It returns the lease to keep, or "" with the exit code: 0 when the command is free or the bus cannot be asked, and then it runs unheld, exitBusy when it is still queued.
+func waitForLease(addr string, ask map[string]any, wait time.Duration, stderr io.Writer) (lease string, code int) {
+	started, deadline := time.Now(), time.Now().Add(wait)
 	for {
 		var out bus.Outcome
 		ask["wait_ms"] = max(0, min(busAskWait, time.Until(deadline)).Milliseconds())
 		if err := busCallStarting("POST", addr, "/api/bus/ask", ask, &out, busAskWait+10*time.Second); err != nil {
 			// A bus that is down or refuses must not stop work: the command runs unheld.
 			fmt.Fprintf(stderr, "trails bus: running without a lease (%v)\n", err)
-			return 0
+			return "", 0
 		}
 		switch out.State {
 		case bus.Free:
-			return 0
+			return "", 0
 		case bus.Granted:
-			if err := startKeeper(addr, out.Lease.ID, *pid); err != nil {
-				busCall("POST", addr, "/api/bus/release", map[string]any{"v": bus.Version, "lease": out.Lease.ID}, nil, time.Second)
-				fmt.Fprintf(stderr, "trails bus: running without a lease (the keeper did not start: %v)\n", err)
-				return 0
-			}
 			if waited := time.Since(started); waited > time.Second {
 				fmt.Fprintf(stderr, "trails bus: waited %s for the machine\n", waited.Round(time.Second))
 			}
-			return 0
+			return out.Lease.ID, 0
 		}
 		if time.Now().After(deadline) {
-			fmt.Fprintf(stderr, "trails bus: the machine is busy and this command was not run. It is number %d in the queue, behind: %s\nRun the same command again to keep waiting; its place is kept for 45 seconds.\n", out.Position, out.Ahead)
-			return exitBusy
+			fmt.Fprintf(stderr, "trails bus: the machine is busy and this command was not run. It is number %d in the queue, behind: %s\nRun the same command again from the same directory to keep waiting; its place is kept for 45 seconds.\n", out.Position, out.Ahead)
+			return "", exitBusy
 		}
 	}
+}
+
+// runBusRun is the hold for a caller with no hook: it waits for the command's turn, runs it, and gives the lease back with what the run used.
+func runBusRun(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("bus run", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	holder := fs.String("holder", "", "who asks (default as for hold)")
+	agent := fs.String("agent", "", "the subagent that asks, when one does")
+	wait := fs.Duration("wait", 10*time.Minute, "how long to wait in the queue before giving up")
+	var locks lockFlags
+	fs.Var(&locks, "lock", "a named lock to hold while the command runs (repeatable)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	argv := fs.Args()
+	if len(argv) == 0 {
+		fmt.Fprintln(stderr, "trails bus run: name the command after --, as in: trails bus run --lock db -- pnpm test")
+		return 2
+	}
+	ask := busAsk(*holder, *agent, os.Getpid(), strings.Join(argv, " "), locks)
+	addr := busAddr()
+	lease, code := waitForLease(addr, ask, *wait, stderr)
+	if lease == "" && code != 0 {
+		return code
+	}
+	release := func() {
+		if lease != "" {
+			busCall("POST", addr, "/api/bus/release", map[string]any{"v": bus.Version, "lease": lease}, nil, time.Second)
+		}
+	}
+	child := exec.Command(argv[0], argv[1:]...)
+	child.Stdin, child.Stdout, child.Stderr = os.Stdin, stdout, stderr
+	started := time.Now()
+	if err := child.Start(); err != nil {
+		release()
+		fmt.Fprintf(stderr, "trails bus run: %v\n", err)
+		return 127
+	}
+	// A signal meant to stop the command reaches this process: it goes on to the child, and this process stays to give the lease back.
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(signals)
+	go func() {
+		for sig := range signals {
+			child.Process.Signal(sig)
+		}
+	}()
+	var running atomic.Bool
+	running.Store(true)
+	kept := make(chan struct{})
+	go func() {
+		defer close(kept)
+		if lease != "" {
+			keepLease(addr, lease, running.Load, busWatch, busBeat, newMeter(child.Process.Pid, started), func() *bus.Sample {
+				return usageSample(child.ProcessState, started, time.Now())
+			})
+		}
+	}()
+	err := child.Wait()
+	running.Store(false)
+	<-kept
+	if err == nil {
+		return 0
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return 1
+	}
+	// A command a signal ended reports 128 plus the signal, as a shell does, so a kill for memory does not read as a failed test.
+	if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		return 128 + int(status.Signal())
+	}
+	return exit.ExitCode()
+}
+
+func runBusLearned(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("bus learned", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	asJSON := fs.Bool("json", false, "print the answer as JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	addr := busAddr()
+	var out struct {
+		MinRuns int            `json:"min_runs"`
+		Learned []bus.Estimate `json:"learned"`
+	}
+	if err := busCall("GET", addr, "/api/bus/learned", nil, &out, 2*time.Second); err != nil {
+		if errors.Is(err, errNoBus) {
+			fmt.Fprintf(stderr, "trails bus: no bus answers at %s; one starts with the first command that asks, or run: trails bus serve\n", addr)
+			return 1
+		}
+		fmt.Fprintln(stderr, "trails bus:", err)
+		return 1
+	}
+	if *asJSON {
+		json.NewEncoder(stdout).Encode(out)
+		return 0
+	}
+	if len(out.Learned) == 0 {
+		fmt.Fprintln(stdout, "no command has been measured yet")
+		return 0
+	}
+	for _, e := range out.Learned {
+		note := ""
+		if !e.InUse {
+			note = fmt.Sprintf("  (rule's figures charged until %d runs)", out.MinRuns)
+		}
+		project := e.Project
+		if project == "" {
+			project = "-"
+		}
+		if e.Dir != "" {
+			project += "/" + e.Dir
+		}
+		fmt.Fprintf(stdout, "%d slots  %d MB  %s  %d runs  %s  %s%s\n", e.CPU, e.RAMMB, (time.Duration(e.WallMS) * time.Millisecond).Round(time.Second), e.Runs, project, e.Command, note)
+	}
+	return 0
 }
 
 func runBusKeep(args []string) int {
@@ -460,15 +678,18 @@ func runBusKeep(args []string) int {
 		now, ok := processStart(*pid)
 		return ok && now.Equal(born)
 	}
-	keepLease(*addr, *lease, alive, busWatch, busBeat)
+	keepLease(*addr, *lease, alive, busWatch, busBeat, newMeter(*pid, time.Now()), nil)
 	return 0
 }
 
-// keepLease holds lease until alive reports false, then releases it. It stops early when the bus no longer holds the lease.
-func keepLease(addr, lease string, alive func() bool, watch, beat time.Duration) {
+// keepLease holds lease until alive reports false, then releases it with what m measured, or with what short reports for a run that ended before m measured anything. It stops early when the bus no longer holds the lease.
+func keepLease(addr, lease string, alive func() bool, watch, beat time.Duration, m *meter, short func() *bus.Sample) {
 	body := map[string]any{"v": bus.Version, "lease": lease}
 	last := time.Now()
 	for alive() {
+		if m != nil {
+			m.tick(time.Now())
+		}
 		time.Sleep(watch)
 		if time.Since(last) >= beat {
 			last = time.Now()
@@ -477,6 +698,16 @@ func keepLease(addr, lease string, alive func() bool, watch, beat time.Duration)
 				return
 			}
 		}
+	}
+	var measured *bus.Sample
+	if m != nil {
+		measured = m.sample(time.Now())
+	}
+	if measured == nil && short != nil {
+		measured = short()
+	}
+	if measured != nil {
+		body["sample"] = measured
 	}
 	busCall("POST", addr, "/api/bus/release", body, nil, 2*time.Second)
 }

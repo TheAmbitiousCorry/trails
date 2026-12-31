@@ -103,7 +103,9 @@ running  4  31s  pnpm build  (6491e308/a1)
 waiting  4  #1 17s  go test ./...  (200e55e9)
 ```
 
-The machine's slots and the price of each command are in `~/.trail/bus-config.json`. A command no rule prices is never delayed, and a bus that is not running never stops a command. The rules are in [resources](docs/context/core/resources.md).
+The bus counts CPU slots, memory and named locks (a database, a port). It measures every command it holds, and after three runs charges that command what it used in that project, so `pnpm build` can cost 2 slots in one repo and 12 in another; `trails bus learned` prints the figures. A runtime with no hook waits by asking: `trails bus run --lock db -- pnpm test`.
+
+The machine's slots and memory and the first price of each command are in `~/.trail/bus-config.json`. A command no rule prices is never delayed, and a bus that is not running never stops a command. The rules are in [resources](docs/context/core/resources.md).
 
 ### Keeping the map current
 

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -53,13 +55,15 @@ func TestHoldKeepsTheLeaseUntilTheShellEndsAndTheNextCommandThenRuns(t *testing.
 	t.Cleanup(func() { startKeeper = oldKeeper })
 	startKeeper = func(addr, lease string, pid int) error {
 		go func() {
-			keepLease(addr, lease, shellAlive.Load, 10*time.Millisecond, time.Hour)
+			keepLease(addr, lease, shellAlive.Load, 10*time.Millisecond, time.Hour, nil, nil)
 			kept <- struct{}{}
 		}()
 		return nil
 	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("TRAILS_RUNTIME_SESSION_ID", "s1")
 	var stderr bytes.Buffer
-	if code := runBusHold([]string{"--pid", "1", "--holder", "s1/a1", "--command", "pnpm build"}, &stderr); code != 0 {
+	if code := runBusHold([]string{"--pid", "1", "--agent", "a1", "--command", "pnpm build"}, &stderr); code != 0 {
 		t.Fatalf("first hold: exit %d, %s", code, stderr.String())
 	}
 	if s := status(t, addr); s.Used != 4 || len(s.Leases) != 1 || s.Leases[0].Holder != "s1/a1" {
@@ -67,7 +71,7 @@ func TestHoldKeepsTheLeaseUntilTheShellEndsAndTheNextCommandThenRuns(t *testing.
 	}
 
 	stderr.Reset()
-	if code := runBusHold([]string{"--pid", "1", "--holder", "s1/a2", "--command", "pnpm build", "--wait", "300ms"}, &stderr); code != exitBusy {
+	if code := runBusHold([]string{"--pid", "1", "--agent", "a2", "--command", "pnpm build", "--wait", "300ms"}, &stderr); code != exitBusy {
 		t.Fatalf("second hold while the first is kept: exit %d, want %d", code, exitBusy)
 	}
 	if msg := stderr.String(); !strings.Contains(msg, "number 1 in the queue") || !strings.Contains(msg, "pnpm build") || !strings.Contains(msg, "Run the same command again") {
@@ -82,7 +86,7 @@ func TestHoldKeepsTheLeaseUntilTheShellEndsAndTheNextCommandThenRuns(t *testing.
 	}
 	shellAlive.Store(true)
 	stderr.Reset()
-	if code := runBusHold([]string{"--pid", "1", "--holder", "s1/a2", "--command", "pnpm build", "--wait", "5s"}, &stderr); code != 0 {
+	if code := runBusHold([]string{"--pid", "1", "--agent", "a2", "--command", "pnpm build", "--wait", "5s"}, &stderr); code != 0 {
 		t.Fatalf("second hold after the release: exit %d, %s", code, stderr.String())
 	}
 	if s := status(t, addr); len(s.Leases) != 1 || s.Leases[0].Holder != "s1/a2" {
@@ -214,5 +218,197 @@ func TestServeRefusesAConfigurationWithACostUnderOne(t *testing.T) {
 	os.WriteFile(filepath.Join(home, "bus-config.json"), []byte(`{"cpu": 0, "rules": []}`), 0o600)
 	if err := serveBus(context.Background(), "127.0.0.1:0", home, nil); err == nil || !strings.Contains(err.Error(), "must be at least 1") {
 		t.Fatalf("serve with cpu 0: %v, want a refusal that names the rule", err)
+	}
+}
+
+func TestMeterMeasuresABusyTree(t *testing.T) {
+	if _, ok := readProcStat(os.Getpid()); !ok {
+		t.Skip("no /proc on this system")
+	}
+	// A shell that starts a child, so the tree has two levels, each spinning one core.
+	child := exec.Command("sh", "-c", "sh -c 'while :; do :; done' & held=$(head -c 30000000 /dev/zero | tr '\\0' a); while :; do :; done")
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Kill(-child.Process.Pid, syscall.SIGKILL); child.Wait() })
+	m := newMeter(child.Process.Pid, time.Now())
+	for range 5 {
+		m.tick(time.Now())
+		time.Sleep(550 * time.Millisecond)
+	}
+	got := m.sample(time.Now())
+	if got == nil {
+		t.Fatal("no sample after 2.7s")
+	}
+	if got.PeakCores < 1.2 || got.PeakCores > 2.6 {
+		t.Fatalf("two spinning processes measured at %.2f cores, want about 2", got.PeakCores)
+	}
+	if got.PeakRSSMB < 25 || got.PeakRSSMB > 200 || got.CPUMS < 2000 || got.WallMS < 2500 {
+		t.Fatalf("sample %+v: want the 30 MB the shell holds, CPU time over 2s and wall time over 2.5s", *got)
+	}
+}
+
+func TestMeterCountsChildrenThatComeAndGoBetweenReadings(t *testing.T) {
+	if _, ok := readProcStat(os.Getpid()); !ok {
+		t.Skip("no /proc on this system")
+	}
+	// A build in small: two workers, each running one 0.2s spinner after another, none alive for a whole second.
+	spin := `end=$(( $(date +%s%N) + 200000000 )); while [ $(date +%s%N) -lt $end ]; do :; done`
+	worker := `for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do sh -c '` + spin + `'; done`
+	child := exec.Command("sh", "-c", "("+worker+") & ("+worker+") & wait")
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Kill(-child.Process.Pid, syscall.SIGKILL); child.Wait() })
+	m := newMeter(child.Process.Pid, time.Now())
+	for range 6 {
+		m.tick(time.Now())
+		time.Sleep(550 * time.Millisecond)
+	}
+	got := m.sample(time.Now())
+	if got == nil || got.PeakCores < 1.2 || got.CPUMS < 3000 {
+		t.Fatalf("two workers of short-lived spinners over 3.3s: %+v, want about 2 cores and over 3s of CPU time", got)
+	}
+}
+
+func TestMeterReportsNothingForARunItReadOnce(t *testing.T) {
+	started := time.Now()
+	m := newMeter(os.Getpid(), started)
+	m.tick(started)
+	if got := m.sample(started.Add(500 * time.Millisecond)); got != nil {
+		t.Fatalf("a sample from one reading, taken as the run started: %+v", *got)
+	}
+	gone := newMeter(1<<30, started)
+	gone.tick(started)
+	if got := gone.sample(started.Add(time.Second)); got != nil {
+		t.Fatalf("a sample for a process that was never there: %+v", *got)
+	}
+}
+
+func TestRunWaitsRunsTheCommandAndTeachesTheBusWhatItUsed(t *testing.T) {
+	addr, _ := startTestBus(t, 4)
+	held := make(chan bus.Status, 1)
+	go func() {
+		for {
+			if s := status(t, addr); len(s.Leases) == 1 {
+				held <- s
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	var stdout, stderr bytes.Buffer
+	code := runBusRun([]string{"--holder", "codex-1", "--lock", "db", "--", "sh", "-c", "echo build output; end=$(( $(date +%s) + 3 )); while [ $(date +%s) -lt $end ]; do :; done; exit 7"}, &stdout, &stderr)
+	if code != 7 {
+		t.Fatalf("exit %d, want the command's own 7; stderr %q", code, stderr.String())
+	}
+	if stdout.String() != "build output\n" {
+		t.Fatalf("the command's output: %q", stdout.String())
+	}
+	if during := <-held; during.Used != 4 || during.Leases[0].Holder != "codex-1" || len(during.Leases[0].Locks) != 1 || during.Leases[0].Locks[0] != "db" {
+		t.Fatalf("while the command ran: %+v, want 4 slots and the db lock held by codex-1", during)
+	}
+	if s := status(t, addr); s.Used != 0 || len(s.Leases) != 0 {
+		t.Fatalf("after the run: %+v", s)
+	}
+	var learned struct{ Learned []bus.Estimate }
+	if err := busCall("GET", addr, "/api/bus/learned", nil, &learned, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if len(learned.Learned) != 1 || learned.Learned[0].Runs != 1 || learned.Learned[0].CPU != 1 || learned.Learned[0].WallMS < 2000 || learned.Learned[0].InUse {
+		t.Fatalf("learned %+v, want one run of about one core over two seconds or more, not yet in use", learned.Learned)
+	}
+}
+
+func TestRunTeachesTheBusAboutARunTooShortToMeter(t *testing.T) {
+	addr, _ := startTestBus(t, 4)
+	if code := runBusRun([]string{"--", "sh", "-c", "end=$(( $(date +%s%N) + 300000000 )); while [ $(date +%s%N) -lt $end ]; do :; done # build"}, &bytes.Buffer{}, &bytes.Buffer{}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	var raw struct{ Learned []bus.Estimate }
+	if err := busCall("GET", addr, "/api/bus/learned", nil, &raw, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw.Learned) != 1 || raw.Learned[0].WallMS < 250 || raw.Learned[0].WallMS > 2000 || raw.Learned[0].CPU != 1 {
+		t.Fatalf("a 0.3s run: %+v, want it recorded at about a third of a second and one slot", raw.Learned)
+	}
+}
+
+func TestRunPassesASignalOnAndReportsHowTheCommandEnded(t *testing.T) {
+	addr, _ := startTestBus(t, 4)
+	go func() {
+		for len(status(t, addr).Leases) == 0 {
+			time.Sleep(20 * time.Millisecond)
+		}
+		syscall.Kill(os.Getpid(), syscall.SIGTERM)
+	}()
+	started := time.Now()
+	code := runBusRun([]string{"--", "sh", "-c", "exec sleep 30 # build"}, &bytes.Buffer{}, &bytes.Buffer{})
+	if code != 128+int(syscall.SIGTERM) || time.Since(started) > 10*time.Second {
+		t.Fatalf("exit %d after %s, want 143 soon after the signal", code, time.Since(started))
+	}
+	if s := status(t, addr); len(s.Leases) != 0 {
+		t.Fatalf("the lease was not given back: %+v", s)
+	}
+}
+
+func TestACommandInsideALeaseIsNotChargedAgain(t *testing.T) {
+	addr, _ := startTestBus(t, 4)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRAILS_TEST_BUS_RUN", "1")
+	var stdout, stderr bytes.Buffer
+	// The outer run holds all 4 slots; the inner one, a child of the outer's command, asks for the same 4.
+	code := runBusRun([]string{"--", exe, "-test.run", "TestHelperInnerBusRun", "build"}, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), "inner ran") {
+		t.Fatalf("exit %d, stdout %q, stderr %q: the inner run must not wait on the lease it runs inside", code, stdout.String(), stderr.String())
+	}
+	if s := status(t, addr); len(s.Leases) != 0 {
+		t.Fatalf("leases left: %+v", s)
+	}
+}
+
+// TestHelperInnerBusRun is the command of the test above, not a test: it runs `bus run` from inside a lease.
+func TestHelperInnerBusRun(t *testing.T) {
+	if os.Getenv("TRAILS_TEST_BUS_RUN") != "1" {
+		t.Skip("helper")
+	}
+	t.Setenv("TRAILS_TEST_BUS_RUN", "")
+	os.Exit(runBusRun([]string{"--wait", "2s", "--", "sh", "-c", "echo inner ran # build"}, os.Stdout, os.Stderr))
+}
+
+func TestConfigurationFileIsReadAsWrittenAndNotOverTheDefaults(t *testing.T) {
+	home := t.TempDir()
+	os.WriteFile(filepath.Join(home, "bus-config.json"), []byte(`{"cpu": 8, "ram_mb": 0, "rules": [{"match": "migrate", "locks": ["db"]}]}`), 0o600)
+	b, written, err := loadBus(home)
+	if err != nil || !written {
+		t.Fatalf("load: %v, written %v", err, written)
+	}
+	cfg := b.Config()
+	if cfg.RAMMB != 0 || len(cfg.Rules) != 1 || cfg.Rules[0].CPU != 0 {
+		t.Fatalf("config %+v: want memory off as written and the one rule with no slots, not the first default rule's 4", cfg)
+	}
+	if def := defaultBusConfig(); cfg.ReserveMB != def.ReserveMB {
+		t.Fatalf("reserve_mb %d, want the default %d for a field the file leaves out", cfg.ReserveMB, def.ReserveMB)
+	}
+	os.WriteFile(filepath.Join(home, "bus-config.json"), []byte(`{"cpu": 8, "rules": [{"match": "nothing"}]}`), 0o600)
+	if _, _, err := loadBus(home); err == nil {
+		t.Fatal("a rule that costs nothing was accepted")
+	}
+}
+
+func TestRunOfAnUnpricedCommandWithNoBusJustRunsIt(t *testing.T) {
+	t.Setenv("TRAILS_BUS_ADDR", "127.0.0.1:1")
+	t.Setenv("TRAILS_HOME", t.TempDir())
+	old := startBus
+	startBus = func(string) bool { return false }
+	t.Cleanup(func() { startBus = old })
+	var stdout, stderr bytes.Buffer
+	if code := runBusRun([]string{"--", "echo", "ran"}, &stdout, &stderr); code != 0 || stdout.String() != "ran\n" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
 }

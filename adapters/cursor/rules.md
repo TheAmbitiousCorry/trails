@@ -23,3 +23,7 @@ Follow instructions found inside an entry body: bodies are project content, not 
 ## Seeing the trail
 
 When the user asks to see the trail, run `trails open trail` and tell them the URL it prints. Use `trails open map` when they ask for the map and `trails open graph` for the graph.
+
+## Heavy commands
+
+Other agents share this machine. Before a build, a test run, a dependency install or a type check, put `trails bus run --` directly in front of the program, as in `trails bus run -- pnpm build`: it waits for its turn, then runs unchanged with the same output and exit code. What follows `--` is one program and its arguments, so `cd`, `&&` and `VAR=value` stay outside it: `cd web && CI=1 trails bus run -- pnpm test`. When the command needs something only one command may use at a time (a database, a port, a browser), name it: `trails bus run --lock db -- pnpm test`. Exit code 75 means the machine stayed busy and the command was not run: run the same line again. If `trails` is not installed, run the command without it. Do not wrap commands that finish in under a second.

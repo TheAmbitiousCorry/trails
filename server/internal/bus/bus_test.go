@@ -3,6 +3,7 @@ package bus
 import (
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 )
@@ -47,7 +48,7 @@ func TestSecondCommandWaitsUntilTheFirstIsReleased(t *testing.T) {
 	if second.State != Waiting || second.Position != 1 || second.Ahead != "pnpm build" {
 		t.Fatalf("second: %+v", second)
 	}
-	if !b.Release(first.Lease.ID) {
+	if !b.Release(first.Lease.ID, nil) {
 		t.Fatal("release of a held lease reported false")
 	}
 	if again := ask(b, "t2", "pnpm build"); again.State != Granted {
@@ -75,7 +76,7 @@ func TestSmallCommandDoesNotJumpALargeOneAhead(t *testing.T) {
 	if got := ask(b, "t3", "go test ./..."); got.State != Waiting || got.Position != 2 {
 		t.Fatalf("test behind a waiting build: %+v, want waiting at 2 though 2 slots are free", got)
 	}
-	b.Release(running.Lease.ID)
+	b.Release(running.Lease.ID, nil)
 	if got := ask(b, "t3", "go test ./..."); got.State != Waiting || got.Position != 2 {
 		t.Fatalf("test asked before the build ahead of it: %+v", got)
 	}
@@ -147,7 +148,7 @@ func TestChangedFiresOnRelease(t *testing.T) {
 	b, _ := newBus(t, 4)
 	first := ask(b, "t1", "pnpm build")
 	ch := b.Changed()
-	b.Release(first.Lease.ID)
+	b.Release(first.Lease.ID, nil)
 	select {
 	case <-ch:
 	default:
@@ -175,7 +176,7 @@ func TestTheSameCommandRunTwiceAtOnceHoldsTwoLeases(t *testing.T) {
 	if s := b.Status(); s.Used != 8 {
 		t.Fatalf("used %d with two builds running, want 8", s.Used)
 	}
-	b.Release(one.Lease.ID)
+	b.Release(one.Lease.ID, nil)
 	if got := ask(b, "t3", "pnpm build"); got.State != Granted {
 		t.Fatalf("after the first run ended: %+v", got)
 	}
@@ -189,7 +190,7 @@ func TestAWaiterThatStoppedAskingIsNotWaitedFor(t *testing.T) {
 	running := ask(b, "t1", "pnpm build")
 	ask(b, "t2", "pnpm build")
 	ask(b, "t3", "pnpm build")
-	b.Release(running.Lease.ID)
+	b.Release(running.Lease.ID, nil)
 	if got := ask(b, "t3", "pnpm build"); got.State != Waiting || got.Position != 2 {
 		t.Fatalf("t3 right behind a waiter that has just asked: %+v", got)
 	}
@@ -212,7 +213,7 @@ func TestAWaiterWhoseCommandBecameFreeLeavesTheQueue(t *testing.T) {
 	if got := ask(b, "t2", "go test ./..."); got.State != Free {
 		t.Fatalf("t2 after its rule went: %+v", got)
 	}
-	b.Release(running.Lease.ID)
+	b.Release(running.Lease.ID, nil)
 	if got := ask(b, "t3", "pnpm build"); got.State != Granted {
 		t.Fatalf("t3 behind a waiter that was told it is free: %+v", got)
 	}
@@ -240,7 +241,7 @@ func TestReleaseOfAGoneLeaseReportsTheLeasesItsSweepDropped(t *testing.T) {
 	c.add(46 * time.Second)
 	changed, saved := b.Changed(), -1
 	b.OnChange = func(l []Lease) { saved = len(l) }
-	if b.Release("no-such-lease") {
+	if b.Release("no-such-lease", nil) {
 		t.Fatal("release of an unknown lease reported true")
 	}
 	select {
@@ -250,5 +251,344 @@ func TestReleaseOfAGoneLeaseReportsTheLeasesItsSweepDropped(t *testing.T) {
 	}
 	if saved != 0 {
 		t.Fatalf("OnChange saw %d leases, want 0 after the expiry", saved)
+	}
+}
+
+func lockBus(t *testing.T) (*Bus, *clock) {
+	t.Helper()
+	b, c := newBus(t, 8)
+	err := b.SetConfig(Config{CPU: 8, RAMMB: 8000, ReserveMB: 1000, Rules: []Rule{
+		{Match: `build`, CPU: 4},
+		{Match: `e2e`, CPU: 2, Locks: []string{"browser"}},
+		{Match: `migrate`, Locks: []string{"db"}},
+		{Match: `pinned`, CPU: 6, Fixed: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, c
+}
+
+func TestALockIsHeldByOneCommandAtATime(t *testing.T) {
+	b, _ := lockBus(t)
+	first := ask(b, "t1", "pnpm e2e")
+	if first.State != Granted || len(first.Lease.Locks) != 1 || first.Lease.Locks[0] != "browser" {
+		t.Fatalf("first e2e: %+v", first)
+	}
+	second := ask(b, "t2", "pnpm e2e --shard 2")
+	if second.State != Waiting || second.Ahead != `the lock "browser", held by: pnpm e2e` {
+		t.Fatalf("second e2e with 6 slots free: %+v", second)
+	}
+	b.Release(first.Lease.ID, nil)
+	if got := ask(b, "t2", "pnpm e2e --shard 2"); got.State != Granted {
+		t.Fatalf("second e2e after the lock came back: %+v", got)
+	}
+}
+
+func TestAWaiterHeldUpOnlyByALockDoesNotHoldUpOthers(t *testing.T) {
+	b, _ := lockBus(t)
+	ask(b, "t1", "pnpm e2e")
+	ask(b, "t2", "pnpm e2e --shard 2") // waits for the browser, with room to spare
+	if got := ask(b, "t3", "pnpm build"); got.State != Granted {
+		t.Fatalf("a build behind a waiter that only lacks a lock: %+v", got)
+	}
+	if got := ask(b, "t4", "pnpm e2e --shard 3"); got.State != Waiting || got.Position != 2 {
+		t.Fatalf("a third e2e must stay behind the second, which wants the same lock: %+v", got)
+	}
+}
+
+func TestACallerMayAskForALockItsRuleDoesNotName(t *testing.T) {
+	b, _ := lockBus(t)
+	held := b.Ask(Request{Ticket: "t1", Command: "psql -f seed.sql", Locks: []string{"db"}})
+	if held.State != Granted || held.Lease.CPU != 0 {
+		t.Fatalf("an unpriced command asking for a lock: %+v", held)
+	}
+	if got := ask(b, "t2", "pnpm migrate"); got.State != Waiting {
+		t.Fatalf("migrate while the db lock is held: %+v", got)
+	}
+	if got := ask(b, "t3", "ls"); got.State != Free {
+		t.Fatalf("ls: %+v", got)
+	}
+}
+
+func TestMemoryHandedOutIsBounded(t *testing.T) {
+	b, _ := newBus(t, 16)
+	if err := b.SetConfig(Config{CPU: 16, RAMMB: 8000, Rules: []Rule{{Match: `build`, CPU: 2, RAMMB: 5000}, {Match: `huge`, CPU: 1, RAMMB: 64000}}}); err != nil {
+		t.Fatal(err)
+	}
+	first := ask(b, "t1", "pnpm build")
+	second := ask(b, "t2", "pnpm build")
+	if second.State != Waiting || second.Ahead != "memory (5000 of 8000 MB handed out, this command takes 5000), oldest holder: pnpm build" {
+		t.Fatalf("second build, 10000 MB asked of 8000: %+v", second)
+	}
+	b.Release(first.Lease.ID, nil)
+	if got := ask(b, "t2", "pnpm build"); got.State != Granted {
+		t.Fatalf("second build after the first ended: %+v", got)
+	}
+	b.Release(b.Leases()[0].ID, nil)
+	if got := ask(b, "t3", "huge"); got.State != Granted || got.Lease.RAMMB != 8000 {
+		t.Fatalf("a command priced above the machine must run alone, charged the whole of it: %+v", got)
+	}
+}
+
+func TestANewCommandLeavesTheReserveFreeWhileOthersRun(t *testing.T) {
+	b, _ := lockBus(t)
+	free := 900
+	b.FreeMB = func() (int, bool) { return free, true }
+	first := ask(b, "t1", "pnpm build")
+	if first.State != Granted {
+		t.Fatalf("with nothing running, low memory is not the bus's to wait out: %+v", first)
+	}
+	second := ask(b, "t2", "pnpm build")
+	if second.State != Waiting || second.Ahead != "free memory (900 MB free, 1000 MB kept in reserve), oldest holder: pnpm build" {
+		t.Fatalf("second build with 900 MB free and 1000 in reserve: %+v", second)
+	}
+	if got := ask(b, "t9", "pnpm migrate"); got.State != Granted {
+		t.Fatalf("a lock-only command takes no memory and must not wait for the reserve: %+v", got)
+	}
+	free = 4000
+	if got := ask(b, "t2", "pnpm build"); got.State != Granted {
+		t.Fatalf("second build once memory came back: %+v", got)
+	}
+}
+
+func run(b *Bus, project, command string, cores float64, rssMB int) {
+	out := b.Ask(Request{Ticket: "run", Project: project, Command: command})
+	b.Release(out.Lease.ID, &Sample{WallMS: 60000, CPUMS: 90000, PeakCores: cores, PeakRSSMB: rssMB})
+}
+
+func TestACommandIsChargedWhatItsRunsUsedOnceThreeAreMeasured(t *testing.T) {
+	b, _ := lockBus(t)
+	run(b, "web", "pnpm build", 1.6, 900)
+	run(b, "web", "pnpm build", 1.9, 1100)
+	if got := b.Ask(Request{Ticket: "t", Project: "web", Command: "pnpm build"}); got.Lease.CPU != 4 || got.Lease.Learned {
+		t.Fatalf("after two runs the rule still prices it: %+v", got.Lease)
+	} else {
+		b.Release(got.Lease.ID, &Sample{WallMS: 60000, PeakCores: 2.3, PeakRSSMB: 1000})
+	}
+	got := b.Ask(Request{Ticket: "t", Project: "web", Command: "pnpm build"})
+	if got.Lease.CPU != 3 || got.Lease.RAMMB != 1210 || !got.Lease.Learned {
+		t.Fatalf("after runs peaking at 1.6, 1.9 and 2.3 cores and 1100 MB: %+v, want 3 slots and 1210 MB", got.Lease)
+	}
+	other := b.Ask(Request{Ticket: "o", Project: "api", Command: "pnpm build"})
+	if other.Lease.CPU != 4 || other.Lease.Learned {
+		t.Fatalf("the same command in another project is priced by its rule: %+v", other.Lease)
+	}
+}
+
+func TestALearnedCostCanExceedTheRuleAndIsCappedAtTheMachine(t *testing.T) {
+	b, _ := lockBus(t)
+	for range 3 {
+		run(b, "web", "pnpm build", 11.5, 20000)
+	}
+	got := b.Ask(Request{Ticket: "t", Project: "web", Command: "pnpm build"})
+	if got.Lease.CPU != 8 || got.Lease.RAMMB != 8000 {
+		t.Fatalf("a build measured at 11.5 cores and 20000 MB on an 8-slot, 8000 MB bus: %+v", got.Lease)
+	}
+}
+
+func TestAFixedRuleAndAForgottenCommandKeepTheRulesFigures(t *testing.T) {
+	b, _ := lockBus(t)
+	for range 3 {
+		run(b, "web", "pinned job", 1, 100)
+		run(b, "web", "pnpm build", 1, 100)
+	}
+	pinned := b.Ask(Request{Ticket: "p", Project: "web", Command: "pinned job"})
+	if pinned.Lease.CPU != 6 || pinned.Lease.Learned {
+		t.Fatalf("a fixed rule: %+v", pinned.Lease)
+	}
+	b.Release(pinned.Lease.ID, nil)
+	if got := b.Ask(Request{Ticket: "l", Project: "web", Command: "pnpm build"}); got.Lease.CPU != 1 || !got.Lease.Learned {
+		t.Fatalf("before forgetting, three runs at one core: %+v", got.Lease)
+	} else {
+		b.Release(got.Lease.ID, nil)
+	}
+	learnt := 0
+	b.OnLearn = func() { learnt++ }
+	if !b.Forget("web", "", "pnpm build") || b.Forget("web", "", "pnpm build") {
+		t.Fatal("forget must report true once and false after")
+	}
+	if got := b.Ask(Request{Ticket: "b", Project: "web", Command: "pnpm build"}); got.Lease.CPU != 4 || got.Lease.Learned {
+		t.Fatalf("after forgetting: %+v, want the rule's 4 slots", got.Lease)
+	}
+	if learnt != 1 {
+		t.Fatalf("OnLearn ran %d times for one forgotten command", learnt)
+	}
+}
+
+func TestOnlyTheLastTenRunsAreKeptAndTheyComeBackAfterARestart(t *testing.T) {
+	b, _ := lockBus(t)
+	for i := range 14 {
+		run(b, "web", "pnpm build", float64(i), 100)
+	}
+	kept := b.Learned()
+	if len(kept) != 1 || len(kept[0].Samples) != 10 || kept[0].Samples[0].PeakCores != 4 {
+		t.Fatalf("kept %+v, want the last ten runs, from the fifth on", kept)
+	}
+	fresh, _ := lockBus(t)
+	fresh.LoadLearned(kept)
+	if got := fresh.Estimates(); len(got) != 1 || got[0].Runs != 10 || !got[0].InUse || got[0].CPU != 13 {
+		t.Fatalf("after a restart: %+v, want 10 runs in use at 13 slots, the most any of them used", got)
+	}
+}
+
+func TestASampleOutOfBoundsTeachesNothing(t *testing.T) {
+	b, _ := lockBus(t)
+	for _, bad := range []Sample{
+		{},
+		{WallMS: 100, PeakCores: -1},
+		{WallMS: 100, PeakCores: 1e300},
+		{WallMS: 100, PeakCores: math.NaN()},
+		{WallMS: 100, PeakCores: 1, PeakRSSMB: 9e17},
+		{WallMS: 100, PeakCores: 1, PeakRSSMB: -5},
+	} {
+		out := ask(b, "t1", "pnpm build")
+		b.Release(out.Lease.ID, &bad)
+	}
+	if got := b.Learned(); len(got) != 0 {
+		t.Fatalf("learned from samples out of bounds: %+v", got)
+	}
+	b.LoadLearned([]Learned{{Project: "web", Command: "pnpm build", Samples: []Sample{{WallMS: 1, PeakRSSMB: 9e17}, {WallMS: 1, PeakCores: 1e300}, {WallMS: 1, PeakCores: -3}}}})
+	if got := b.Learned(); len(got) != 0 {
+		t.Fatalf("loaded samples out of bounds from the file: %+v", got)
+	}
+}
+
+func TestOneColdRunAmongCachedOnesSetsTheCharge(t *testing.T) {
+	b, _ := newBus(t, 16)
+	run(b, "web", "pnpm build", 12, 4000)
+	for range 8 {
+		run(b, "web", "pnpm build", 0.9, 300)
+	}
+	got := b.Ask(Request{Ticket: "t", Project: "web", Command: "pnpm build"})
+	if got.Lease.CPU != 12 || got.Lease.RAMMB != 4400 {
+		t.Fatalf("eight cached runs after one cold one at 12 cores: %+v, want the cold run's 12 slots and 4400 MB", got.Lease)
+	}
+}
+
+func TestARunOnABusyMachineDoesNotLowerTheCharge(t *testing.T) {
+	b, _ := newBus(t, 16)
+	for range 3 {
+		out := b.Ask(Request{Ticket: "run", Project: "web", Command: "pnpm build"})
+		b.Release(out.Lease.ID, &Sample{WallMS: 60000, PeakCores: 1.5, PeakRSSMB: 100, Busy: true})
+	}
+	if got := b.Ask(Request{Ticket: "t", Project: "web", Command: "pnpm build"}); got.Lease.CPU != 4 {
+		t.Fatalf("three runs held to 1.5 cores by a machine with none idle: charged %d, want the rule's 4 kept", got.Lease.CPU)
+	}
+}
+
+func TestAPeakJustOverAWholeCoreIsChargedThatCore(t *testing.T) {
+	b, _ := newBus(t, 16)
+	for _, cores := range []float64{2.04, 2.04, 2.04} {
+		run(b, "a", "pnpm build", cores, 100)
+	}
+	for _, cores := range []float64{2.2, 2.2, 2.2} {
+		run(b, "b", "pnpm build", cores, 100)
+	}
+	a, c := b.Ask(Request{Ticket: "a", Project: "a", Command: "pnpm build"}), b.Ask(Request{Ticket: "b", Project: "b", Command: "pnpm build"})
+	if a.Lease.CPU != 2 || c.Lease.CPU != 3 {
+		t.Fatalf("2.04 cores charged %d and 2.2 charged %d, want 2 and 3", a.Lease.CPU, c.Lease.CPU)
+	}
+}
+
+func TestWhatACommandUsesIsKeptPerDirectoryOfTheProject(t *testing.T) {
+	b, _ := newBus(t, 16)
+	for range 3 {
+		out := b.Ask(Request{Ticket: "run", Project: "mono", Dir: "packages/api", Command: "pnpm build"})
+		b.Release(out.Lease.ID, &Sample{WallMS: 60000, PeakCores: 9, PeakRSSMB: 100})
+	}
+	api := b.Ask(Request{Ticket: "a", Project: "mono", Dir: "packages/api", Command: "pnpm build"})
+	ui := b.Ask(Request{Ticket: "u", Project: "mono", Dir: "packages/ui", Command: "pnpm build"})
+	if api.Lease.CPU != 9 || ui.Lease.CPU != 4 || ui.Lease.Learned {
+		t.Fatalf("api charged %d and ui %d, want api's own 9 and the rule's 4 for ui", api.Lease.CPU, ui.Lease.CPU)
+	}
+}
+
+func TestOnlyCommandsThatCanBeChargedTheirFiguresAreLearned(t *testing.T) {
+	b, _ := lockBus(t)
+	for range 3 {
+		out := b.Ask(Request{Ticket: "p", Project: "web", Command: "psql -f seed.sql", Locks: []string{"db"}})
+		b.Release(out.Lease.ID, &Sample{WallMS: 5000, PeakCores: 6, PeakRSSMB: 100})
+		run(b, "web", "pinned job", 1, 100)
+		run(b, "web", "pnpm build", 2, 100)
+	}
+	got := b.Estimates()
+	if len(got) != 1 || got[0].Command != "pnpm build" || !got[0].InUse {
+		t.Fatalf("learned %+v, want only the build: an unpriced command and a fixed rule are never charged what they measured", got)
+	}
+	if err := b.SetConfig(Config{CPU: 8, Rules: []Rule{{Match: `build`, CPU: 4, Fixed: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Estimates(); len(got) != 1 || got[0].InUse {
+		t.Fatalf("after its rule was fixed: %+v, want the build shown as not in use", got)
+	}
+}
+
+func TestACallerInsideALeaseIsFree(t *testing.T) {
+	b, _ := newBus(t, 4)
+	outer := b.Ask(Request{Ticket: "o", Claim: "100@1", Command: "pnpm build"})
+	if outer.State != Granted {
+		t.Fatalf("outer: %+v", outer)
+	}
+	if got := b.Ask(Request{Ticket: "i", Claim: "200@2", Under: []string{"150@1", "100@1"}, Command: "pnpm build"}); got.State != Free {
+		t.Fatalf("a build started by the build that holds every slot: %+v, want free", got)
+	}
+	if got := b.Ask(Request{Ticket: "x", Claim: "300@3", Under: []string{"1@0"}, Command: "pnpm build"}); got.State != Waiting {
+		t.Fatalf("a build outside the lease: %+v", got)
+	}
+}
+
+func TestALockOnlyLeaseDoesNotSwitchTheReserveOn(t *testing.T) {
+	b, _ := lockBus(t)
+	b.FreeMB = func() (int, bool) { return 900, true }
+	if got := b.Ask(Request{Ticket: "s", Command: "node server.js", Locks: []string{"port:3000"}}); got.State != Granted {
+		t.Fatalf("a dev server holding only a lock: %+v", got)
+	}
+	if got := ask(b, "t1", "pnpm build"); got.State != Granted {
+		t.Fatalf("a build with 900 MB free while only a lock is held: %+v, want it run, as with nothing leased", got)
+	}
+}
+
+func TestALockOnlyAskDoesNotWaitForSlots(t *testing.T) {
+	b, _ := lockBus(t)
+	ask(b, "t1", "pnpm build")
+	ask(b, "t2", "pnpm build")
+	if err := b.SetConfig(Config{CPU: 4, Rules: []Rule{{Match: `build`, CPU: 4}, {Match: `migrate`, Locks: []string{"db"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ask(b, "t3", "pnpm migrate"); got.State != Granted {
+		t.Fatalf("a lock-only command with 8 of 4 slots in use: %+v, want it run, as it takes no slot", got)
+	}
+}
+
+func TestOrderComesBackOnceTheLockIsFree(t *testing.T) {
+	b, _ := lockBus(t)
+	first := ask(b, "t1", "pnpm e2e")
+	ask(b, "t2", "pnpm e2e --shard 2")
+	build := ask(b, "t3", "pnpm build")
+	more := ask(b, "t4", "pnpm build")
+	if build.State != Granted || more.State != Waiting {
+		t.Fatalf("builds while t2 only lacks the lock: %+v, %+v", build, more)
+	}
+	b.Release(first.Lease.ID, nil)
+	b.Release(build.Lease.ID, nil)
+	if got := ask(b, "t4", "pnpm build"); got.State != Waiting || got.Position != 2 {
+		t.Fatalf("t4 with the lock free again: %+v, want it behind t2, which came first", got)
+	}
+	if got := ask(b, "t2", "pnpm e2e --shard 2"); got.State != Granted {
+		t.Fatalf("t2: %+v", got)
+	}
+}
+
+func TestARuleMustCostSomething(t *testing.T) {
+	b, _ := newBus(t, 4)
+	if err := b.SetConfig(Config{CPU: 4, Rules: []Rule{{Match: `migrate`, Locks: []string{"db"}}, {Match: `mem`, RAMMB: 100}}}); err != nil {
+		t.Fatalf("a rule that charges only a lock, and one only memory: %v", err)
+	}
+	if got := b.Cost("pnpm migrate"); got != 1 {
+		t.Fatalf("a command priced only in a lock must still count as priced: cost %d, want 1", got)
+	}
+	if err := b.SetConfig(Config{CPU: 4, RAMMB: -1}); !errors.Is(err, ErrBadConfig) {
+		t.Fatalf("ram_mb -1: %v", err)
 	}
 }

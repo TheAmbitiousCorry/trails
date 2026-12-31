@@ -14,19 +14,31 @@ const maxWait = 25 * time.Second
 const refresh = 5 * time.Second
 
 type askBody struct {
-	V       int    `json:"v"`
-	Ticket  string `json:"ticket"`
-	Claim   string `json:"claim"`
-	Holder  string `json:"holder"`
-	Project string `json:"project"`
-	Cwd     string `json:"cwd"`
-	Command string `json:"command"`
-	WaitMS  int    `json:"wait_ms"`
+	V       int      `json:"v"`
+	Ticket  string   `json:"ticket"`
+	Claim   string   `json:"claim"`
+	Holder  string   `json:"holder"`
+	Project string   `json:"project"`
+	Cwd     string   `json:"cwd"`
+	Dir     string   `json:"dir"`
+	Command string   `json:"command"`
+	Locks   []string `json:"locks"`
+	Under   []string `json:"under"`
+	WaitMS  int      `json:"wait_ms"`
 }
 
 type leaseBody struct {
 	V     int    `json:"v"`
 	Lease string `json:"lease"`
+	// Sample is what the run used, sent with a release by a holder that measured it. It is read apart from the rest, so one that does not parse costs the measurement and not the release.
+	Sample json.RawMessage `json:"sample"`
+}
+
+type forgetBody struct {
+	V       int    `json:"v"`
+	Project string `json:"project"`
+	Dir     string `json:"dir"`
+	Command string `json:"command"`
 }
 
 type refusal struct {
@@ -65,11 +77,21 @@ func Handler(b *Bus, saveConfig func(Config) error) http.Handler {
 		if !read(w, r, &body) || !versioned(w, body.V) {
 			return
 		}
+		if len(body.Under) > 64 {
+			reply(w, http.StatusBadRequest, refusal{"bad_ask", "under holds at most 64 claims"})
+			return
+		}
+		for _, name := range body.Locks {
+			if name == "" || len(name) > 200 {
+				reply(w, http.StatusBadRequest, refusal{"bad_lock", "a lock is a name of 1 to 200 characters"})
+				return
+			}
+		}
 		if body.Ticket == "" || body.Command == "" {
 			reply(w, http.StatusBadRequest, refusal{"bad_ask", "send ticket, the caller's own id for this request, and command, the command text"})
 			return
 		}
-		req := Request{Ticket: body.Ticket, Claim: body.Claim, Holder: body.Holder, Project: body.Project, Cwd: body.Cwd, Command: body.Command}
+		req := Request{Ticket: body.Ticket, Claim: body.Claim, Holder: body.Holder, Project: body.Project, Cwd: body.Cwd, Dir: body.Dir, Command: body.Command, Locks: body.Locks, Under: body.Under}
 		deadline := time.Now().Add(min(time.Duration(body.WaitMS)*time.Millisecond, maxWait))
 		for {
 			changed := b.Changed()
@@ -106,10 +128,26 @@ func Handler(b *Bus, saveConfig func(Config) error) http.Handler {
 		if !read(w, r, &body) || !versioned(w, body.V) {
 			return
 		}
-		reply(w, http.StatusOK, map[string]bool{"released": b.Release(body.Lease)})
+		var measured *Sample
+		if len(body.Sample) > 0 {
+			if s := new(Sample); json.Unmarshal(body.Sample, s) == nil {
+				measured = s
+			}
+		}
+		reply(w, http.StatusOK, map[string]bool{"released": b.Release(body.Lease, measured)})
 	})
 	mux.HandleFunc("GET /api/bus/status", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, b.Status())
+	})
+	mux.HandleFunc("GET /api/bus/learned", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, http.StatusOK, map[string]any{"min_runs": MinSamples, "learned": b.Estimates()})
+	})
+	mux.HandleFunc("POST /api/bus/forget", func(w http.ResponseWriter, r *http.Request) {
+		var body forgetBody
+		if !read(w, r, &body) || !versioned(w, body.V) {
+			return
+		}
+		reply(w, http.StatusOK, map[string]bool{"forgotten": b.Forget(body.Project, body.Dir, body.Command)})
 	})
 	mux.HandleFunc("GET /api/bus/config", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, b.Config())

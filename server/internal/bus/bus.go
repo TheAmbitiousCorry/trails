@@ -1,10 +1,14 @@
-// Package bus hands out the machine's CPU slots to shell commands that ask for them, first come first served, so several agent sessions cannot start more heavy work than the machine holds.
+// Package bus hands out the machine's CPU slots, memory and named locks to shell commands that ask for them, first come first served, so several agent sessions cannot start more heavy work than the machine holds.
 package bus
 
 import (
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
+	"slices"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -12,52 +16,122 @@ import (
 // Version is the format of every request body; a body with another v is refused.
 const Version = 1
 
+const (
+	// KeepSamples is how many measured runs of one command in one project are kept, newest last.
+	KeepSamples = 10
+	// MinSamples is how many runs must be measured before their figures replace the rule's.
+	MinSamples = 3
+	// maxLearned bounds the commands remembered; past it the one measured longest ago is forgotten.
+	maxLearned = 500
+)
+
 // Rule prices a command: the first rule whose pattern matches the command text sets its cost.
 type Rule struct {
 	Match string `json:"match"`
 	CPU   int    `json:"cpu"`
+	RAMMB int    `json:"ram_mb,omitempty"`
+	// Locks are names only one running command may hold at a time, such as a port or a database.
+	Locks []string `json:"locks,omitempty"`
+	// Fixed keeps the rule's figures whatever the command was measured to use.
+	Fixed bool `json:"fixed,omitempty"`
 }
 
-// Config is what a person sets: how many CPU slots the bus hands out and what each kind of command costs.
+// Config is what a person sets: what the bus hands out and what each kind of command costs.
 type Config struct {
-	CPU   int    `json:"cpu"`
-	Rules []Rule `json:"rules"`
+	CPU int `json:"cpu"`
+	// RAMMB is the memory the bus hands out; 0 means memory is not counted.
+	RAMMB int `json:"ram_mb"`
+	// ReserveMB is the free memory a new command must leave while others run; 0 means free memory is not looked at.
+	ReserveMB int    `json:"reserve_mb"`
+	Rules     []Rule `json:"rules"`
 }
 
-// Lease is a grant of slots to one running command. It ends when its holder releases it or stops sending heartbeats.
+// Lease is a grant to one running command. It ends when its holder releases it or stops sending heartbeats.
 type Lease struct {
 	ID string `json:"id"`
 	// Claim is the run of the command the lease was granted to; the same command run twice at once is two claims and two leases.
-	Claim   string    `json:"claim,omitempty"`
-	Holder  string    `json:"holder"`
-	Project string    `json:"project,omitempty"`
-	Cwd     string    `json:"cwd,omitempty"`
-	Command string    `json:"command"`
-	CPU     int       `json:"cpu"`
+	Claim   string `json:"claim,omitempty"`
+	Holder  string `json:"holder"`
+	Project string `json:"project,omitempty"`
+	Cwd     string `json:"cwd,omitempty"`
+	// Dir is the working directory inside the project, "" at its root; what a command is measured to use is kept per project and Dir.
+	Dir     string   `json:"dir,omitempty"`
+	Command string   `json:"command"`
+	CPU     int      `json:"cpu"`
+	RAMMB   int      `json:"ram_mb,omitempty"`
+	Locks   []string `json:"locks,omitempty"`
+	// Learned says the figures come from measured runs and not from the rule.
+	Learned bool `json:"learned,omitempty"`
+	// Learns says a measurement of this run is kept: a rule priced the command and does not fix its figures.
+	Learns  bool      `json:"learns,omitempty"`
 	Granted time.Time `json:"granted"`
 	Beat    time.Time `json:"beat"`
 }
 
 // Waiter is a command in the queue. Its ticket is the caller's own id for the request, so a caller that asks again keeps its place.
 type Waiter struct {
-	Ticket  string    `json:"ticket"`
-	Holder  string    `json:"holder"`
-	Project string    `json:"project,omitempty"`
-	Cwd     string    `json:"cwd,omitempty"`
-	Command string    `json:"command"`
-	CPU     int       `json:"cpu"`
-	Since   time.Time `json:"since"`
-	seen    time.Time
+	Ticket  string   `json:"ticket"`
+	Holder  string   `json:"holder"`
+	Project string   `json:"project,omitempty"`
+	Cwd     string   `json:"cwd,omitempty"`
+	Command string   `json:"command"`
+	CPU     int      `json:"cpu"`
+	RAMMB   int      `json:"ram_mb,omitempty"`
+	Locks   []string `json:"locks,omitempty"`
+	Learned bool     `json:"learned,omitempty"`
+	// On is what the waiter is waiting on, as last told to its caller.
+	On    string    `json:"on,omitempty"`
+	Since time.Time `json:"since"`
+	seen  time.Time
 }
 
-// Request is one ask for slots.
+// Request is one ask.
 type Request struct {
 	Ticket  string
 	Claim   string
 	Holder  string
 	Project string
 	Cwd     string
+	Dir     string
 	Command string
+	// Locks are named locks the caller asks for beyond those its rule names.
+	Locks []string
+	// Under holds the claims of the processes the caller runs inside. A caller inside a lease is part of that command and is not charged again.
+	Under []string
+}
+
+// Sample is what one run of a command was measured to use.
+type Sample struct {
+	At     time.Time `json:"at"`
+	WallMS int64     `json:"wall_ms"`
+	CPUMS  int64     `json:"cpu_ms"`
+	// PeakCores is the most CPU the run used over one measuring interval, in cores.
+	PeakCores float64 `json:"peak_cores"`
+	PeakRSSMB int     `json:"peak_rss_mb"`
+	// Busy says the machine had no idle CPU to speak of during the run, so the run may have wanted more than it got.
+	Busy bool `json:"busy,omitempty"`
+}
+
+// Learned is the measured runs of one command in one project.
+type Learned struct {
+	Project string   `json:"project"`
+	Dir     string   `json:"dir,omitempty"`
+	Command string   `json:"command"`
+	Samples []Sample `json:"samples"`
+}
+
+// Estimate is what the bus charges a learned command, and what it is based on.
+type Estimate struct {
+	Project string `json:"project"`
+	Dir     string `json:"dir,omitempty"`
+	Command string `json:"command"`
+	Runs    int    `json:"runs"`
+	// InUse is false while there are fewer than MinSamples runs, and for a command whose rule is gone or fixed: the figures are shown and the rule's are charged.
+	InUse  bool      `json:"in_use"`
+	CPU    int       `json:"cpu"`
+	RAMMB  int       `json:"ram_mb"`
+	WallMS int64     `json:"wall_ms"`
+	Last   time.Time `json:"last"`
 }
 
 // Outcome states.
@@ -72,14 +146,18 @@ type Outcome struct {
 	State    string `json:"state"`
 	Lease    *Lease `json:"lease,omitempty"`
 	Position int    `json:"position,omitempty"`
-	// Ahead is the lease or waiter the caller is waiting on, for the message a person or agent reads.
+	// Ahead is what the caller is waiting on, for the message a person or agent reads.
 	Ahead string `json:"ahead,omitempty"`
 }
 
 // Status is the whole state, for the browser and `trails bus status`.
 type Status struct {
-	CPU    int      `json:"cpu"`
-	Used   int      `json:"used"`
+	CPU       int `json:"cpu"`
+	Used      int `json:"used"`
+	RAMMB     int `json:"ram_mb"`
+	UsedRAMMB int `json:"used_ram_mb"`
+	// FreeMB is the machine's free memory as the bus last read it; absent where it cannot be read.
+	FreeMB *int     `json:"free_mb,omitempty"`
 	Leases []Lease  `json:"leases"`
 	Queue  []Waiter `json:"queue"`
 }
@@ -92,6 +170,7 @@ type Bus struct {
 	leases  map[string]*Lease
 	tickets map[string]string // ticket -> lease id, so an ask whose answer was lost gets the same lease
 	queue   []*Waiter
+	learned map[string]*Learned
 	changed chan struct{}
 	now     func() time.Time
 	newID   func() string
@@ -99,16 +178,20 @@ type Bus struct {
 	LeaseTTL, WaitTTL time.Duration
 	// Absent is how long a waiter may go without asking before those behind it stop waiting for it. It keeps its place until WaitTTL.
 	Absent time.Duration
+	// FreeMB reads the machine's free memory; nil, or ok false, means it cannot be read and is not looked at.
+	FreeMB func() (mb int, ok bool)
 	// OnChange is called, outside the lock, after the leases change, with the leases as they now stand.
 	OnChange func([]Lease)
+	// OnLearn is called, outside the lock, after a measured run is recorded or forgotten.
+	OnLearn func()
 }
 
-// ErrBadConfig is a capacity or a rule cost under 1. A cost under 1 would hand out a lease that frees slots.
+// ErrBadConfig is a figure under 0, a capacity under 1 or a rule that costs nothing. A cost under 0 would hand out a lease that frees slots.
 var ErrBadConfig = errors.New("bad configuration")
 
 // New returns a bus with cfg applied. A rule whose pattern does not compile is an error.
 func New(cfg Config, now func() time.Time, newID func() string) (*Bus, error) {
-	b := &Bus{leases: map[string]*Lease{}, tickets: map[string]string{}, changed: make(chan struct{}), now: now, newID: newID, LeaseTTL: 45 * time.Second, WaitTTL: 45 * time.Second, Absent: 12 * time.Second}
+	b := &Bus{leases: map[string]*Lease{}, tickets: map[string]string{}, learned: map[string]*Learned{}, changed: make(chan struct{}), now: now, newID: newID, LeaseTTL: 45 * time.Second, WaitTTL: 45 * time.Second, Absent: 12 * time.Second}
 	if err := b.SetConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -120,10 +203,16 @@ func (b *Bus) SetConfig(cfg Config) error {
 	if cfg.CPU < 1 {
 		return fmt.Errorf("%w: cpu, the number of slots, is %d and must be at least 1", ErrBadConfig, cfg.CPU)
 	}
+	if cfg.RAMMB < 0 || cfg.ReserveMB < 0 {
+		return fmt.Errorf("%w: ram_mb and reserve_mb must be 0, for not counted, or more", ErrBadConfig)
+	}
 	rules := make([]*regexp.Regexp, len(cfg.Rules))
 	for i, r := range cfg.Rules {
-		if r.CPU < 1 {
-			return fmt.Errorf("%w: the rule %q costs %d slots and must cost at least 1; delete a rule to make its commands free", ErrBadConfig, r.Match, r.CPU)
+		if r.CPU < 0 || r.RAMMB < 0 {
+			return fmt.Errorf("%w: the rule %q has a cost under 0", ErrBadConfig, r.Match)
+		}
+		if r.CPU == 0 && r.RAMMB == 0 && len(r.Locks) == 0 {
+			return fmt.Errorf("%w: the rule %q costs nothing: give it cpu of at least 1, ram_mb or a lock, or delete it to make its commands free", ErrBadConfig, r.Match)
 		}
 		re, err := regexp.Compile(r.Match)
 		if err != nil {
@@ -145,28 +234,90 @@ func (b *Bus) Config() Config {
 	return b.cfg
 }
 
-// Cost is the number of slots command needs: that of the first rule matching it, capped at the capacity so no command waits for ever, and 0 when no rule matches.
+// price is what one command is charged.
+type price struct {
+	cpu, ram int
+	locks    []string
+	// learned says the figures are measured ones; learns says a measurement of this run is to be kept.
+	learned, learns bool
+}
+
+func (p price) free() bool { return p.cpu == 0 && p.ram == 0 && len(p.locks) == 0 }
+
+// needsRoom says the command takes slots or memory, which a lock alone does not.
+func (p price) needsRoom() bool { return p.cpu > 0 || p.ram > 0 }
+
+// Cost is the number of slots command needs under its rule: that of the first rule matching it, capped at the capacity so no command waits for ever, at least 1 for a rule that charges only memory or a lock, and 0 when no rule matches. Measured runs are not looked at: this answers whether a command is priced at all.
 func (b *Bus) Cost(command string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.cost(command)
-}
-
-func (b *Bus) cost(command string) int {
 	for i, re := range b.rules {
 		if re.MatchString(command) {
-			return min(b.cfg.Rules[i].CPU, b.cfg.CPU)
+			return max(1, min(b.cfg.Rules[i].CPU, b.cfg.CPU))
 		}
 	}
 	return 0
 }
 
-func (b *Bus) used() int {
-	n := 0
-	for _, l := range b.leases {
-		n += l.CPU
+// price charges a command by its rule, or by its measured runs once there are enough, plus any locks the caller asked for. A command no rule matches is charged only those locks. The lock is held.
+func (b *Bus) price(r Request) price {
+	p := price{locks: slices.Clone(r.Locks)}
+	for i, re := range b.rules {
+		if !re.MatchString(r.Command) {
+			continue
+		}
+		rule := b.cfg.Rules[i]
+		p.cpu, p.ram = rule.CPU, rule.RAMMB
+		p.locks = append(p.locks, rule.Locks...)
+		p.learns = !rule.Fixed
+		if l := b.learned[learnedKey(r.Project, r.Dir, r.Command)]; l != nil && p.learns {
+			if e := estimate(l); e.InUse {
+				p.cpu, p.ram, p.learned = e.CPU, e.RAMMB, true
+			}
+		}
+		break
 	}
-	return n
+	p.cpu = min(p.cpu, b.cfg.CPU)
+	if b.cfg.RAMMB > 0 {
+		p.ram = min(p.ram, b.cfg.RAMMB)
+	}
+	slices.Sort(p.locks)
+	p.locks = slices.Compact(p.locks)
+	return p
+}
+
+func learnedKey(project, dir, command string) string {
+	return project + "\x00" + dir + "\x00" + command
+}
+
+// coreSlack is how far over a whole number of cores a run may peak and still be charged that number: a single-threaded command measures a little over 1.
+const coreSlack = 0.05
+
+// estimate turns measured runs into a charge: the most cores any kept run peaked at, rounded up, and a tenth over the most memory any reached. The most and not the usual, because a run that found everything cached says nothing about the next one that does not.
+func estimate(l *Learned) Estimate {
+	e := Estimate{Project: l.Project, Dir: l.Dir, Command: l.Command, Runs: len(l.Samples), InUse: len(l.Samples) >= MinSamples}
+	if e.Runs == 0 {
+		return e
+	}
+	cores, walls := 0.0, make([]int64, e.Runs)
+	for i, s := range l.Samples {
+		cores, walls[i] = max(cores, s.PeakCores), s.WallMS
+		e.RAMMB = max(e.RAMMB, s.PeakRSSMB)
+	}
+	slices.Sort(walls)
+	e.CPU = max(1, int(math.Ceil(cores-coreSlack)))
+	e.RAMMB = (e.RAMMB*11 + 9) / 10
+	e.WallMS = walls[e.Runs/2]
+	e.Last = l.Samples[e.Runs-1].At
+	return e
+}
+
+func (b *Bus) used() (cpu, ram int) {
+	for _, l := range b.leases {
+		cpu += l.CPU
+		ram += l.RAMMB
+	}
+	return cpu, ram
 }
 
 // wake tells every caller blocked in Changed to look again. The lock is held.
@@ -206,7 +357,7 @@ func (b *Bus) expire() bool {
 	return gone
 }
 
-// Ask answers one request without blocking. The queue is strict: a small command behind a large one waits for it, so the large one is never starved. A waiter that stopped asking for Absent is not waited for.
+// Ask answers one request without blocking. The queue is strict: a small command behind a large one waits for it, so the large one is never starved. A waiter that stopped asking for Absent is not waited for, and neither is one held up only by a lock the asker does not want.
 func (b *Bus) Ask(r Request) Outcome {
 	b.mu.Lock()
 	changed := b.expire()
@@ -223,6 +374,64 @@ func (b *Bus) Ask(r Request) Outcome {
 	return out
 }
 
+// lockHolder returns the lease holding one of locks, or nil. The lock is held.
+func (b *Bus) lockHolder(locks []string) (*Lease, string) {
+	var first *Lease
+	name := ""
+	for _, l := range b.leases {
+		for _, held := range l.Locks {
+			if slices.Contains(locks, held) && (first == nil || l.Granted.Before(first.Granted)) {
+				first, name = l, held
+			}
+		}
+	}
+	return first, name
+}
+
+// blocked says what in the leases and the machine keeps p from starting now, or "" when nothing does. The lock is held.
+func (b *Bus) blocked(p price) string {
+	if l, name := b.lockHolder(p.locks); l != nil {
+		return fmt.Sprintf("the lock %q, held by: %s", name, l.Command)
+	}
+	cpu, ram := b.used()
+	if p.cpu > 0 && cpu+p.cpu > b.cfg.CPU {
+		return b.oldest()
+	}
+	if p.ram > 0 && b.cfg.RAMMB > 0 && ram+p.ram > b.cfg.RAMMB {
+		return fmt.Sprintf("memory (%d of %d MB handed out, this command takes %d), oldest holder: %s", ram, b.cfg.RAMMB, p.ram, b.oldest())
+	}
+	// With nothing of the bus's taking slots or memory the shortage is not of its making and waiting would not end it.
+	if b.cfg.ReserveMB > 0 && b.FreeMB != nil && cpu+ram > 0 && p.needsRoom() {
+		if free, ok := b.FreeMB(); ok && free-p.ram < b.cfg.ReserveMB {
+			return fmt.Sprintf("free memory (%d MB free, %d MB kept in reserve), oldest holder: %s", free, b.cfg.ReserveMB, b.oldest())
+		}
+	}
+	return ""
+}
+
+// oldest names the command of the lease granted longest ago. The lock is held.
+func (b *Bus) oldest() string {
+	var oldest *Lease
+	for _, l := range b.leases {
+		if oldest == nil || l.Granted.Before(oldest.Granted) {
+			oldest = l
+		}
+	}
+	if oldest == nil {
+		return ""
+	}
+	return oldest.Command
+}
+
+func shares(a, b []string) bool {
+	for _, x := range a {
+		if slices.Contains(b, x) {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *Bus) ask(r Request) Outcome {
 	if id, ok := b.tickets[r.Ticket]; ok {
 		if l := *b.leases[id]; l.Claim == r.Claim {
@@ -235,20 +444,30 @@ func (b *Bus) ask(r Request) Outcome {
 			return Outcome{State: Granted, Lease: &l}
 		}
 	}
-	cpu := b.cost(r.Command)
+	for _, l := range b.leases {
+		if l.Claim != "" && slices.Contains(r.Under, l.Claim) {
+			return Outcome{State: Free}
+		}
+	}
+	p := b.price(r)
 	now := b.now()
-	at, behindSomeone := -1, false
+	at, behind := -1, ""
 	for i, w := range b.queue {
 		if w.Ticket == r.Ticket {
 			at = i
 			w.seen = now
 			break
 		}
-		if now.Sub(w.seen) <= b.Absent {
-			behindSomeone = true
+		if behind != "" || now.Sub(w.seen) > b.Absent {
+			continue
+		}
+		// A waiter ahead is waited for when it wants a lock the asker wants, or when both want room and it is room the waiter lacks: one held up only by a lock is not in the asker's way.
+		heldUp, _ := b.lockHolder(w.Locks)
+		if shares(w.Locks, p.locks) || (p.needsRoom() && (w.CPU > 0 || w.RAMMB > 0) && heldUp == nil) {
+			behind = w.Command
 		}
 	}
-	if cpu == 0 {
+	if p.free() {
 		// A rule change can unprice a command that is already waiting.
 		if at != -1 {
 			b.queue = append(b.queue[:at], b.queue[at+1:]...)
@@ -256,35 +475,24 @@ func (b *Bus) ask(r Request) Outcome {
 		return Outcome{State: Free}
 	}
 	if at == -1 {
-		b.queue = append(b.queue, &Waiter{Ticket: r.Ticket, Holder: r.Holder, Project: r.Project, Cwd: r.Cwd, Command: r.Command, CPU: cpu, Since: now, seen: now})
+		b.queue = append(b.queue, &Waiter{Ticket: r.Ticket, Holder: r.Holder, Project: r.Project, Cwd: r.Cwd, Command: r.Command, Since: now, seen: now})
 		at = len(b.queue) - 1
 	}
-	if !behindSomeone && b.used()+cpu <= b.cfg.CPU {
-		l := &Lease{ID: b.newID(), Claim: r.Claim, Holder: r.Holder, Project: r.Project, Cwd: r.Cwd, Command: r.Command, CPU: cpu, Granted: now, Beat: now}
+	w := b.queue[at]
+	w.CPU, w.RAMMB, w.Locks, w.Learned = p.cpu, p.ram, p.locks, p.learned
+	if behind == "" {
+		behind = b.blocked(p)
+	}
+	if behind == "" {
+		l := &Lease{ID: b.newID(), Claim: r.Claim, Holder: r.Holder, Project: r.Project, Cwd: r.Cwd, Dir: r.Dir, Command: r.Command, CPU: p.cpu, RAMMB: p.ram, Locks: p.locks, Learned: p.learned, Learns: p.learns, Granted: now, Beat: now}
 		b.leases[l.ID] = l
 		b.tickets[r.Ticket] = l.ID
 		b.queue = append(b.queue[:at], b.queue[at+1:]...)
 		out := *l
 		return Outcome{State: Granted, Lease: &out}
 	}
-	return Outcome{State: Waiting, Position: at + 1, Ahead: b.ahead(at)}
-}
-
-// ahead names what the waiter at index at is waiting on: the waiter before it, else the oldest lease.
-func (b *Bus) ahead(at int) string {
-	if at > 0 {
-		return b.queue[at-1].Command
-	}
-	var oldest *Lease
-	for _, l := range b.leases {
-		if oldest == nil || l.Granted.Before(oldest.Granted) {
-			oldest = l
-		}
-	}
-	if oldest == nil {
-		return ""
-	}
-	return oldest.Command
+	w.On = behind
+	return Outcome{State: Waiting, Position: at + 1, Ahead: behind}
 }
 
 // Beat keeps a lease alive and reports whether the bus still holds it.
@@ -298,11 +506,12 @@ func (b *Bus) Beat(id string) bool {
 	return ok
 }
 
-// Release ends a lease and reports whether the bus held it.
-func (b *Bus) Release(id string) bool {
+// Release ends a lease and reports whether the bus held it. measured, when not nil, is what the run used, and is kept for the next time the command is priced.
+func (b *Bus) Release(id string, measured *Sample) bool {
 	b.mu.Lock()
-	_, ok := b.leases[id]
+	l, ok := b.leases[id]
 	delete(b.leases, id)
+	learnt := ok && measured != nil && b.record(l, *measured)
 	changed := b.expire() || ok
 	if changed {
 		b.wake()
@@ -311,6 +520,129 @@ func (b *Bus) Release(id string) bool {
 	b.mu.Unlock()
 	if changed && b.OnChange != nil {
 		b.OnChange(leases)
+	}
+	if learnt && b.OnLearn != nil {
+		b.OnLearn()
+	}
+	return ok
+}
+
+// Bounds on a sample: past them it is a mistake or a forgery, and a figure that large would overflow the arithmetic that charges it.
+const (
+	maxSampleCores = 4096
+	maxSampleMB    = 1 << 24
+)
+
+func (s Sample) sane() bool {
+	return s.WallMS > 0 && s.PeakCores >= 0 && s.PeakCores <= maxSampleCores && s.PeakRSSMB >= 0 && s.PeakRSSMB <= maxSampleMB
+}
+
+// record keeps one measured run of the lease's command, when its rule lets it learn. The lock is held.
+func (b *Bus) record(l *Lease, s Sample) bool {
+	if !l.Learns || !s.sane() {
+		return false
+	}
+	// On a machine with no idle CPU the run was held to its share, and a share is no measure of a need: it may not pull the charge below what was charged.
+	if s.Busy {
+		s.PeakCores = max(s.PeakCores, float64(l.CPU))
+	}
+	if s.At.IsZero() {
+		s.At = b.now()
+	}
+	key := learnedKey(l.Project, l.Dir, l.Command)
+	known := b.learned[key]
+	if known == nil {
+		known = &Learned{Project: l.Project, Dir: l.Dir, Command: l.Command}
+		b.learned[key] = known
+	}
+	known.Samples = append(known.Samples, s)
+	if n := len(known.Samples); n > KeepSamples {
+		known.Samples = slices.Clone(known.Samples[n-KeepSamples:])
+	}
+	b.forgetOldest()
+	return true
+}
+
+// forgetOldest drops the commands measured longest ago until at most maxLearned are left. The lock is held.
+func (b *Bus) forgetOldest() {
+	for len(b.learned) > maxLearned {
+		stale, when := "", time.Time{}
+		for k, v := range b.learned {
+			if last := v.Samples[len(v.Samples)-1].At; stale == "" || last.Before(when) {
+				stale, when = k, last
+			}
+		}
+		delete(b.learned, stale)
+	}
+}
+
+// Learned returns every command's measured runs, ordered by project then command, for writing to disk.
+func (b *Bus) Learned() []Learned {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]Learned, 0, len(b.learned))
+	for _, l := range b.learned {
+		out = append(out, Learned{Project: l.Project, Dir: l.Dir, Command: l.Command, Samples: slices.Clone(l.Samples)})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.Compare(learnedKey(out[i].Project, out[i].Dir, out[i].Command), learnedKey(out[j].Project, out[j].Dir, out[j].Command)) < 0
+	})
+	return out
+}
+
+// LoadLearned puts back the measured runs a bus that stopped had kept, held to the same bounds as runs it records: a sample out of bounds and a command left with none are dropped.
+func (b *Bus) LoadLearned(all []Learned) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, l := range all {
+		kept := make([]Sample, 0, len(l.Samples))
+		for _, s := range l.Samples {
+			if s.sane() {
+				kept = append(kept, s)
+			}
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		if n := len(kept); n > KeepSamples {
+			kept = kept[n-KeepSamples:]
+		}
+		b.learned[learnedKey(l.Project, l.Dir, l.Command)] = &Learned{Project: l.Project, Dir: l.Dir, Command: l.Command, Samples: kept}
+	}
+	b.forgetOldest()
+}
+
+// Estimates returns what each measured command is charged, most recently run first.
+func (b *Bus) Estimates() []Estimate {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]Estimate, 0, len(b.learned))
+	for _, l := range b.learned {
+		e := estimate(l)
+		e.InUse = e.InUse && b.price(Request{Project: l.Project, Dir: l.Dir, Command: l.Command}).learned
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].Last.Equal(out[j].Last) {
+			return out[i].Last.After(out[j].Last)
+		}
+		return strings.Compare(learnedKey(out[i].Project, out[i].Dir, out[i].Command), learnedKey(out[j].Project, out[j].Dir, out[j].Command)) < 0
+	})
+	return out
+}
+
+// Forget drops the measured runs of one command in one directory of one project, so its rule prices it again, and reports whether there were any.
+func (b *Bus) Forget(project, dir, command string) bool {
+	b.mu.Lock()
+	key := learnedKey(project, dir, command)
+	_, ok := b.learned[key]
+	delete(b.learned, key)
+	if ok {
+		b.wake()
+	}
+	b.mu.Unlock()
+	if ok && b.OnLearn != nil {
+		b.OnLearn()
 	}
 	return ok
 }
@@ -349,7 +681,13 @@ func (b *Bus) Status() Status {
 	if changed {
 		b.wake()
 	}
-	s := Status{CPU: b.cfg.CPU, Used: b.used(), Leases: b.snapshot(), Queue: make([]Waiter, 0, len(b.queue))}
+	cpu, ram := b.used()
+	s := Status{CPU: b.cfg.CPU, Used: cpu, RAMMB: b.cfg.RAMMB, UsedRAMMB: ram, Leases: b.snapshot(), Queue: make([]Waiter, 0, len(b.queue))}
+	if b.FreeMB != nil {
+		if free, ok := b.FreeMB(); ok {
+			s.FreeMB = &free
+		}
+	}
 	for _, w := range b.queue {
 		s.Queue = append(s.Queue, *w)
 	}

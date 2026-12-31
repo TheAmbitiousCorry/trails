@@ -140,3 +140,20 @@ Rules the design holds:
 - **Not checked**: Claude Code's sandboxed shell (the keeper and the
   loopback call may not survive it), and an interactive permission dialog
   for a held command.
+
+## Deviations, 2026-12-31, second commit
+
+- **Measured from /proc, not from a systemd scope.** The keeper reads the
+  shell's process tree once a second. It needs no D-Bus and no cgroup
+  delegation, and it works the same for `trails bus run`. The cost: work
+  a command hands to a daemon is not seen, so those rules are `fixed`.
+- **Samples are in a JSON file**, `bus-learned.json`, not a database: at
+  most 500 commands of 10 runs each.
+- **The charge is the highest kept run**, not a percentile, after a review
+  showed cached runs outvoting a cold one.
+- **Other runtimes got `trails bus run`** and a section in their
+  instruction files, in place of MCP `acquire`/`release` tools: one line in
+  front of a command needs no second call to give the lease back.
+- **Done**: steps 2, 3, 4, 5 and 7. **Left**: the Resources page (step 6)
+  and, from step 8, pressure stall figures, per-drive locks and free-space
+  floors. The memory reserve covers the commonest way a machine runs out.
