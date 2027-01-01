@@ -73,6 +73,10 @@ export const register: Register = on => {
     const verdict = await $.tool.check({ tool: 'Bash', input: { ...(e.input as object), command } })
     if (verdict.decision !== 'ask') return verdict
 
+    // An ask this hook words is a person's alone: no mode's decider may settle it, and a subagent nobody can ask is refused. Core's own ask for the held text is handed up as heard, so auto mode still judges it.
+    const asHeld = await next(e)
+    if (asHeld.decision !== 'allow') return asHeld
+
     return { decision: 'ask', reason: `This command needs permission, as it would without the trails bus hold in front of it: ${command}` }
   })
 }

@@ -152,3 +152,28 @@ test('a command of several lines is found again behind its hold', async ($, on) 
   expect(judged).toEqual([script])
   expect(ran.length).toBe(1)
 })
+
+test('an ask about a held command is core\'s own, so the mode that decides asks still decides it', async ($, on) => {
+  engine(on, () => 'watch\n')
+  on('tool.check', { tool: 'Bash' }, () => ({ decision: 'ask', reason: 'no rule allows it' }))
+  const held = "\"${TRAILS_BIN:-trails}\" bus hold --pid $$ --command './release.sh'; [ $? -eq 75 ] && exit 75\n./release.sh"
+
+  const verdict = await $.tool.check({ tool: 'Bash', input: { command: held } })
+
+  expect(verdict.decision).toBe('ask')
+  expect(verdict.reason).toBe('no rule allows it')
+  expect(verdict.plugin).toBeUndefined()
+})
+
+test('a rule that allows the hold itself does not allow the command behind it', async ($, on) => {
+  engine(on, () => 'watch\n')
+  on('tool.check', { tool: 'Bash' }, (_, e) =>
+    (e.input as { command: string }).command.startsWith('"${TRAILS_BIN') ? { decision: 'allow' } : { decision: 'ask' },
+  )
+  const held = "\"${TRAILS_BIN:-trails}\" bus hold --pid $$ --command './release.sh'; [ $? -eq 75 ] && exit 75\n./release.sh"
+
+  const verdict = await $.tool.check({ tool: 'Bash', input: { command: held } })
+
+  expect(verdict.decision).toBe('ask')
+  expect(verdict.reason).toContain('./release.sh')
+})
