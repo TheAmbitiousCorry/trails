@@ -99,37 +99,45 @@ interface Part { kind: 'bus' | 'outside' | 'free' | 'reserve'; size: number; lab
 const short = (command: string) => command.length > 22 ? `${command.slice(0, 21)}…` : command
 const cores = (n: number) => n.toFixed(1).replace(/\.0$/, '')
 
-/** CPU: each lease's slots, the cores busy with work the bus did not hand out, and what is idle. Drawn against the machine's cores when the bus reports them, else against the slots. */
+/** What a running command uses now, as its holder last measured it: "2.3 cores, 1.6 GB". Empty until the first measurement arrives. */
+const using = (l: BusLease) => l.use ? `${cores(l.use.cores)} ${cores(l.use.cores) === '1' ? 'core' : 'cores'}, ${mb(l.use.mb)}` : ''
+const unitsOf = (l: BusLease) => l.use?.units?.length ? `Counted with it: ${l.use.units.join(', ')}` : undefined
+
+/** CPU: the cores each running command uses now, the cores busy with other programs, and what is idle. Drawn against the machine's cores when the bus reports them, else against the slots. */
 const cpuBar = computed<{ parts: Part[]; text: string } | null>(() => {
   const s = status.value
   if (!s) return null
-  const whole = Math.max(s.cores ?? s.cpu, s.used)
-  const parts: Part[] = s.leases.filter((l) => l.cpu > 0).map((l) => ({ kind: 'bus', size: l.cpu, label: `${short(l.command)} · ${l.cpu}`, tip: `${l.command}: ${l.cpu} ${l.cpu === 1 ? 'slot' : 'slots'}, ${l.holder}` }))
-  let text = `${s.used} of ${s.cpu} slots handed out`
+  const used = s.use_cores ?? 0
+  const whole = Math.max(s.cores ?? s.cpu, used)
+  const parts: Part[] = s.leases.filter((l) => (l.use?.cores ?? 0) >= 0.25).map((l) => ({ kind: 'bus', size: l.use!.cores, label: `${short(l.command)} · ${cores(l.use!.cores)}`, tip: `${l.command}: ${cores(l.use!.cores)} cores now, ${l.holder}` }))
+  const shown = parts.reduce((n, p) => n + p.size, 0)
+  let text = `${cores(used)} ${cores(used) === '1' ? 'core' : 'cores'} used by commands the bus runs`
   let outside = 0
   if (s.idle_cores !== undefined) {
-    // Busy cores past what the leases account for: programs that never asked, and commands still only watched.
-    outside = Math.min(whole - s.used, Math.max(0, whole - s.idle_cores - s.used))
-    text += `, ${cores(s.idle_cores)} cores idle`
+    outside = Math.min(whole - shown, Math.max(0, whole - s.idle_cores - shown))
+    text += `, ${cores(s.idle_cores)} idle`
   }
-  if (outside >= 0.5) parts.push({ kind: 'outside', size: outside, label: `outside · ${cores(outside)}`, tip: `${cores(outside)} cores busy with work the bus did not hand out` })
-  const free = whole - s.used - (outside >= 0.5 ? outside : 0)
+  text += `. ${s.used} of ${s.cpu} slots charged.`
+  if (outside >= 0.5) parts.push({ kind: 'outside', size: outside, label: `other · ${cores(outside)}`, tip: `${cores(outside)} cores busy with programs the bus does not run` })
+  const free = whole - shown - (outside >= 0.5 ? outside : 0)
   if (free > 0) parts.push({ kind: 'free', size: free, label: `${cores(free)} free`, tip: `${cores(free)} free` })
   return { parts, text }
 })
 
-/** Memory: what the bus handed out, what is in use outside it, what is free and the reserve inside that. */
+/** Memory: what the running commands hold now, what other programs hold, what is free and the reserve inside that. */
 const memBar = computed<{ parts: Part[]; text: string } | null>(() => {
   const s = status.value
   if (!s || s.free_mb === undefined || !s.total_mb) return null
-  const outside = Math.max(0, s.total_mb - s.free_mb - s.used_ram_mb)
+  const used = Math.min(s.use_mb ?? 0, s.total_mb - s.free_mb)
+  const outside = Math.max(0, s.total_mb - s.free_mb - used)
   const reserve = Math.min(s.reserve_mb ?? 0, s.free_mb)
   const parts: Part[] = []
-  if (s.used_ram_mb > 0) parts.push({ kind: 'bus', size: s.used_ram_mb, label: mb(s.used_ram_mb), tip: `${mb(s.used_ram_mb)} handed out to running commands` })
-  if (outside > 0) parts.push({ kind: 'outside', size: outside, label: `outside · ${mb(outside)}`, tip: `${mb(outside)} in use that the bus did not hand out` })
+  if (used > 0) parts.push({ kind: 'bus', size: used, label: mb(used), tip: `${mb(used)} held by commands the bus runs` })
+  if (outside > 0) parts.push({ kind: 'outside', size: outside, label: `other · ${mb(outside)}`, tip: `${mb(outside)} held by programs the bus does not run` })
   if (s.free_mb - reserve > 0) parts.push({ kind: 'free', size: s.free_mb - reserve, label: `${mb(s.free_mb - reserve)} free`, tip: `${mb(s.free_mb)} free on the machine` })
   if (reserve > 0) parts.push({ kind: 'reserve', size: reserve, label: 'reserve', tip: `${mb(reserve)} kept free while commands run` })
-  const text = s.ram_mb ? `${mb(s.used_ram_mb)} of ${mb(s.ram_mb)} handed out, ${mb(s.free_mb)} free` : `${mb(s.free_mb)} free`
+  let text = `${mb(used)} used by commands the bus runs, ${mb(s.free_mb)} free.`
+  if (s.ram_mb) text += ` ${mb(s.used_ram_mb)} of ${mb(s.ram_mb)} charged.`
   return { parts, text }
 })
 
@@ -241,23 +249,24 @@ async function save() {
       <div class="cap-text">{{ memBar.text }}</div>
     </div>
     <p class="cap-legend muted small">
-      <span><i class="cap-key cap-bus"></i>handed out by the bus</span>
-      <span><i class="cap-key cap-outside"></i>in use outside the bus</span>
+      <span><i class="cap-key cap-bus"></i>used by commands the bus runs</span>
+      <span><i class="cap-key cap-outside"></i>used by other programs</span>
       <span><i class="cap-key cap-free"></i>free</span>
       <span v-if="memBar"><i class="cap-key cap-reserve"></i>reserve</span>
     </p>
-    <p class="muted small">Handed out is what the bus has charged to running commands, not what the machine is using. A command is charged memory only when its rule names some or its runs were measured to hold some, so memory handed out is often 0 on a busy machine.</p>
+    <p class="muted small">The bars show what is in use now, measured every 5 seconds, with the work a command hands to systemd counted as its own. Charged is what the bus set aside when it let a command start: a command no rule names is charged nothing until a run of it was measured to be heavy.</p>
 
     <h2 class="section-label">Running</h2>
     <p v-if="!status.leases.length" class="muted">Nothing is running through the bus.</p>
     <div v-else class="table-wrap">
       <table>
-        <thead><tr><th>Command</th><th>Holder</th><th>Where</th><th>Charged</th><th>Running</th></tr></thead>
+        <thead><tr><th>Command</th><th>Holder</th><th>Where</th><th>Using now</th><th>Charged</th><th>Running</th></tr></thead>
         <tbody>
           <tr v-for="l in status.leases" :key="l.id">
             <td><code>{{ l.command }}</code></td>
             <td>{{ l.holder }}</td>
             <td :title="l.cwd">{{ where(l) }}</td>
+            <td :title="unitsOf(l)">{{ using(l) }}</td>
             <td v-if="watched(l)" class="muted" title="No rule prices this command. It is measured, and charged from its next run if it is heavy.">nothing, watched</td>
             <td v-else>{{ charge(l) }} <span v-if="l.learned" class="chip chip-verified">measured</span></td>
             <td class="num">{{ since(l.granted) }}</td>
