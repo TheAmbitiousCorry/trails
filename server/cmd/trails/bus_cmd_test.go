@@ -538,45 +538,73 @@ func TestTheUnitsACommandStartsAreReadFromItsWords(t *testing.T) {
 		"systemd-run --user --wait --collect --unit=navvy-ui-r2 tools/test.sh":        {"navvy-ui-r2.service"},
 		"cd web; systemd-run --user -u build.service -p MemoryMax=4G make; sleep 590": {"build.service"},
 		"/usr/bin/systemd-run --user --unit 'nightly' ./run.sh && echo ok":            {"nightly.service"},
+		"systemd-run --user -p MemoryMax=4G -E CI=1 -qu packed make":                  {"packed.service"},
+		"systemd-run --user -ubuild make":                                             {"build.service"},
 		"systemd-run --user --scope --unit=inline make":                               nil,
+		"systemd-run --user --on-calendar=daily --unit=later make":                    nil,
 		"systemd-run --user --unit=navvy-$n tools/test.sh":                            nil,
+		"systemd-run --user --unit=system.slice make":                                 nil,
 		"systemd-run --user make":                                                     nil,
 		"systemd-run --user -- make --unit=other":                                     nil,
-		"make dist": nil,
+		"systemd-run --user --wait make -C dir --unit=other":                          nil,
+		"systemd-run --user --wait docker run -u 1000 img":                            nil,
+		"systemd-run --wait sort -u big.txt":                                          nil,
+		"make dist":                                                                   nil,
 	} {
 		got := unitsNamedIn(command)
 		if strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Errorf("unitsNamedIn(%q) = %v, want %v", command, got, want)
 		}
 	}
+	// A program's own --scope is not the call's: the unit systemd names is still followed.
+	if name, follow := startedUnit([]string{"--user", "--wait", "mytool", "--scope"}); name != "" || !follow {
+		t.Errorf("startedUnit read the program's --scope as its own: %q, %v", name, follow)
+	}
+}
+
+// unitTree makes a control group tree with two units the command started and returns a meter that looks there; every process began at tick 500 but those in old, which began at 100.
+func unitTree(t *testing.T, old ...int) (*meter, string) {
+	t.Helper()
+	root := t.TempDir()
+	write := func(dir, pids string) {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, dir, "cgroup.procs"), []byte(pids), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("app.slice/app-jobs.slice/build.service", "11\n12\n")
+	write("app.slice/app-jobs.slice/build.service/worker", "13\n")
+	write("other.scope/build.service", "99\n")
+	write("app.slice/run-p77-i1.service", "21\n")
+	write("system.slice/journal.service", "5\n")
+	m := &meter{root: 1, rootStart: 400, cgroups: []string{root}}
+	m.stat = func(pid int) (procStat, bool) {
+		for _, o := range old {
+			if o == pid {
+				return procStat{start: 100}, true
+			}
+		}
+		return procStat{start: 500}, true
+	}
+	return m, root
 }
 
 func TestAUnitIsFoundInsideSlicesAndItsProcessesCounted(t *testing.T) {
-	root := t.TempDir()
-	unit := filepath.Join(root, "app.slice", "app-jobs.slice", "build.service")
-	if err := os.MkdirAll(filepath.Join(unit, "worker"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	os.MkdirAll(filepath.Join(root, "other.scope", "build.service"), 0o755)
-	os.WriteFile(filepath.Join(unit, "cgroup.procs"), []byte("11\n12\n"), 0o644)
-	os.WriteFile(filepath.Join(unit, "worker", "cgroup.procs"), []byte("13\n"), 0o644)
-	os.MkdirAll(filepath.Join(root, "app.slice", "run-p77-i1.service"), 0o755)
-	os.WriteFile(filepath.Join(root, "app.slice", "run-p77-i1.service", "cgroup.procs"), []byte("21\n"), 0o644)
-
-	m := newMeter(1, time.Now())
-	m.cgroups = []string{root}
+	m, root := unitTree(t)
 	m.follow("build.service", false)
 	m.follow("build.service", false)
 	m.follow("run-p77-", true)
 	m.follow("absent.service", false)
-	pids, found := m.unitRoots()
-	if !found || fmt.Sprint(pids) != "[11 12 13 21]" {
-		t.Fatalf("unitRoots = %v, found %v: want the four processes of the two units that exist", pids, found)
+	if pids := m.unitRoots(); !m.joined || fmt.Sprint(pids) != "[11 12 13 21]" {
+		t.Fatalf("unitRoots = %v, joined %v: want the four processes of the two units that exist", pids, m.joined)
 	}
 	if got := fmt.Sprint(m.unitNames()); got != "[build.service run-p77-i1.service]" {
 		t.Errorf("unitNames = %s", got)
 	}
-	if _, again := m.unitRoots(); again {
+	m.joined = false
+	if m.unitRoots(); m.joined {
 		t.Error("a unit found before was reported as found again")
 	}
 	if !m.unitsRunning() {
@@ -585,5 +613,49 @@ func TestAUnitIsFoundInsideSlicesAndItsProcessesCounted(t *testing.T) {
 	os.RemoveAll(filepath.Join(root, "app.slice"))
 	if m.unitsRunning() {
 		t.Error("units whose groups are gone must not count as running")
+	}
+	if got := fmt.Sprint(m.unitNames()); got != "[]" {
+		t.Errorf("ended units are still listed: %s", got)
+	}
+	if len(m.units) != 2 {
+		t.Errorf("%d units still followed, want 2: the named ones, which the command may start again", len(m.units))
+	}
+}
+
+func TestAUnitThatRanBeforeTheCommandIsNotCountedWithIt(t *testing.T) {
+	// A command that only names a running service (in a commit message, or a second run of a job still going) did not start it.
+	m, _ := unitTree(t, 5, 12)
+	m.follow("journal.service", false)
+	m.follow("build.service", false)
+	if pids := m.unitRoots(); len(pids) != 0 || m.joined {
+		t.Fatalf("unitRoots = %v: a unit with a process older than the shell is another program's", pids)
+	}
+	if m.unitsRunning() {
+		t.Error("an older unit must not keep the lease")
+	}
+	// Without the shell's start there is no telling, so nothing is followed.
+	m, _ = unitTree(t)
+	m.rootStart = 0
+	m.follow("build.service", false)
+	if pids := m.unitRoots(); len(pids) != 0 {
+		t.Errorf("unitRoots = %v with no shell start known, want none", pids)
+	}
+}
+
+func TestAUnitSystemdNamedIsNotLookedForForever(t *testing.T) {
+	m, _ := unitTree(t)
+	m.follow("run-p4242-", true)
+	m.units[0].added = time.Now().Add(-2 * unfoundFor)
+	m.follow("later.service", false)
+	m.units[1].added = time.Now().Add(-2 * unfoundFor)
+	m.unitRoots()
+	if len(m.units) != 1 || m.units[0].name != "later.service" {
+		t.Errorf("followed after the wait: %d units, want only the named one", len(m.units))
+	}
+	for i := range 2 * maxFollowed {
+		m.follow(fmt.Sprintf("job-%d.service", i), false)
+	}
+	if len(m.units) != maxFollowed {
+		t.Errorf("%d units followed, want the cap of %d", len(m.units), maxFollowed)
 	}
 }

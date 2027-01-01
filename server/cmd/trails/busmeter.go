@@ -39,12 +39,24 @@ type meter struct {
 	nowKB    int64
 	// units are the systemd units the command started, counted with it; seenRuns the systemd-run processes already read; cgroups where units are looked for, the machine's own when nil.
 	units    []*followed
-	seenRuns map[int]bool
+	seenRuns map[[2]int64]bool
 	cgroups  []string
+	// rootStart is when the root process began, in the kernel's ticks since boot: what tells it from a later process with its pid, and a unit the command started from one that was already running. 0 where it could not be read.
+	rootStart int64
+	// lost is the CPU time of processes that left the tree without a parent in it to wait for them, as a unit's do when it ends.
+	lost int64
+	// joined says a unit was found since the last reading.
+	joined bool
+	// stat reads one process; readProcStat but in tests.
+	stat func(pid int) (procStat, bool)
 }
 
 func newMeter(root int, now time.Time) *meter {
-	return &meter{root: root, started: now}
+	m := &meter{root: root, started: now, stat: readProcStat}
+	if st, ok := readProcStat(root); ok {
+		m.rootStart = st.start
+	}
+	return m
 }
 
 // procStat is the part of /proc/<pid>/stat the meter reads.
@@ -54,6 +66,8 @@ type procStat struct {
 	// ticks is the CPU time of the process and of every child it has waited for, so a compiler that came and went between two readings is counted through its parent.
 	ticks int64
 	pages int64
+	// start is when the process began, in ticks since boot.
+	start int64
 }
 
 func readProcStat(pid int) (procStat, bool) {
@@ -86,6 +100,9 @@ func readProcStat(pid int) (procStat, bool) {
 		st.ticks += n
 	}
 	st.pages, err2 = strconv.ParseInt(f[21], 10, 64)
+	if st.start, err = strconv.ParseInt(f[19], 10, 64); err != nil {
+		return procStat{}, false
+	}
 	if err1 != nil || err2 != nil {
 		return procStat{}, false
 	}
@@ -201,14 +218,21 @@ func (m *meter) tick(now time.Time) {
 			children[st.ppid] = append(children[st.ppid], pid)
 		}
 	}
-	unitPids, joined := m.unitRoots()
+	unitPids := m.unitRoots()
+	joined := m.joined
+	m.joined = false
+	// The shell is the process with this pid that began when the meter's did: a later one with its pid is another program.
+	todo := unitPids
+	if st, ok := stats[m.root]; ok && (m.rootStart == 0 || st.start == m.rootStart) {
+		todo = append([]int{m.root}, unitPids...)
+	}
 	// The shell may be gone while a unit it started still runs.
-	if _, ok := stats[m.root]; !ok && len(unitPids) == 0 {
+	if len(todo) == 0 {
 		return
 	}
 	var ticks, kb int64
 	seen := map[int]bool{}
-	for todo := append([]int{m.root}, unitPids...); len(todo) > 0; {
+	for len(todo) > 0 {
 		pid := todo[0]
 		todo = todo[1:]
 		st, ok := stats[pid]
@@ -220,9 +244,10 @@ func (m *meter) tick(now time.Time) {
 		ticks += st.ticks
 		kb += memoryKB(pid, st.pages)
 		if st.name == "systemd-run" {
-			m.followRun(pid)
+			m.followRun(pid, st.start)
 		}
 	}
+	ticks += m.lost
 	idle, all, ok := machineTicks()
 	if m.last.IsZero() {
 		m.baseTicks, m.lastTicks = ticks, ticks
@@ -230,8 +255,11 @@ func (m *meter) tick(now time.Time) {
 			m.idle0, m.all0 = idle, all
 		}
 	} else {
-		// A process that left the tree without being waited for takes its time with it: the total never goes back.
-		ticks = max(ticks, m.lastTicks)
+		// A process that left the tree without being waited for takes its time with it. That time is kept as lost, so the total never goes back and what the rest does next still shows.
+		if ticks < m.lastTicks {
+			m.lost += m.lastTicks - ticks
+			ticks = m.lastTicks
+		}
 		// A unit found on this reading brings the time it has used since it started, which is no burst of this second.
 		if !joined {
 			m.nowCores = float64(ticks-m.lastTicks) / userHZ / now.Sub(m.last).Seconds()

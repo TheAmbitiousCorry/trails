@@ -6,42 +6,75 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // A command that hands its work to systemd-run is a shell waiting on nothing: the program runs under systemd, outside the shell's process tree. The meter follows it there through the unit's control group.
 
-// unitSuffixes are the endings a unit name may carry; a name with none is a service.
-var unitSuffixes = []string{".service", ".scope", ".timer", ".socket", ".path", ".slice", ".mount", ".target"}
+// runValueOptions are the systemd-run options whose value is the next argument when it is not joined on with "=".
+var runValueOptions = map[string]bool{
+	"--unit": true, "--property": true, "--description": true, "--slice": true, "--setenv": true, "--uid": true, "--gid": true, "--nice": true,
+	"--working-directory": true, "--machine": true, "--host": true, "--service-type": true, "--timer-property": true, "--path-property": true,
+	"--socket-property": true, "--background": true, "--json": true, "--capsule": true, "--job-mode": true,
+	"--on-active": true, "--on-boot": true, "--on-startup": true, "--on-unit-active": true, "--on-unit-inactive": true, "--on-calendar": true,
+}
 
-// startedUnit reads the arguments of one systemd-run call: the unit it names, or "" when it names none, and whether the call is one to follow. A --scope call is not: its program stays a child of the caller, where the meter already looks.
+// runValueLetters are its one-letter options that take a value: -u, -p, -E, -M, -H and -C.
+const runValueLetters = "upEMHC"
+
+// startedUnit reads the arguments of one systemd-run call, up to the program it runs: the unit it names, or "" when it names none, and whether the call is one to follow. A --scope call is not, because its program stays a child of the caller, where the meter already looks; nor is a timer, whose program starts later.
 func startedUnit(args []string) (name string, follow bool) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
-		case a == "--":
+		case a == "--" || !strings.HasPrefix(a, "-") || a == "-":
+			// The program and its own arguments begin here: a --unit past this point is the program's.
 			return unitName(name), true
-		case a == "--scope":
+		case a == "--scope" || strings.HasPrefix(a, "--on-"):
 			return "", false
 		case strings.HasPrefix(a, "--unit="):
 			name = a[len("--unit="):]
-		case (a == "--unit" || a == "-u") && i+1 < len(args):
+		case a == "--unit":
+			if i+1 < len(args) {
+				name = args[i+1]
+			}
 			i++
-			name = args[i]
+		case strings.HasPrefix(a, "--"):
+			if !strings.Contains(a, "=") && runValueOptions[a] {
+				i++
+			}
+		default:
+			// One-letter options: the first value letter takes the rest of the word, or the next argument when it ends the word.
+			at := strings.IndexAny(a[1:], runValueLetters) + 1
+			if at == 0 {
+				continue
+			}
+			value := a[at+1:]
+			if value == "" {
+				i++
+				if i < len(args) {
+					value = args[i]
+				}
+			}
+			if a[at] == 'u' {
+				name = value
+			}
 		}
 	}
 	return unitName(name), true
 }
 
-// unitName is a unit name as systemd files it, or "" for one this reading cannot know: empty, or written with a variable.
+// unitName is a service's name as systemd files it, or "" for one this reading will not follow: empty, written with a variable, or not a service (a slice named here would bring every program in it).
 func unitName(name string) string {
 	name = strings.Trim(name, `'"`)
-	if name == "" || strings.ContainsAny(name, "$`*?{}\\ \t'\"") {
+	if name == "" || strings.ContainsAny(name, "$`*?{}\\ \t'\"/") {
 		return ""
 	}
-	for _, s := range unitSuffixes {
-		if strings.HasSuffix(name, s) {
-			return name
-		}
+	if strings.HasSuffix(name, ".service") {
+		return name
+	}
+	if strings.Contains(name, ".") {
+		return ""
 	}
 	return name + ".service"
 }
@@ -129,8 +162,18 @@ type followed struct {
 	// name is the unit's name, or for a unit systemd named itself the start of it, which holds the pid of the systemd-run that asked.
 	name   string
 	prefix bool
-	dir    string
+	// dir is the unit's control group while it runs, "" before it is found and after it ends.
+	dir string
+	// foreign says the unit was running before the command was: another program's, never counted.
+	foreign bool
+	added   time.Time
 }
+
+// maxFollowed bounds the units one command is followed into, and unfoundFor how long a unit systemd named itself is looked for: a job shorter than a reading is never found, and a script that loops such jobs must not leave the meter searching for them all.
+const (
+	maxFollowed = 64
+	unfoundFor  = 10 * time.Second
+)
 
 func (f *followed) matches(unit string) bool {
 	if f.prefix {
@@ -141,17 +184,21 @@ func (f *followed) matches(unit string) bool {
 
 // follow adds a unit to those the meter counts, once.
 func (m *meter) follow(name string, prefix bool) {
+	if len(m.units) >= maxFollowed {
+		return
+	}
 	for _, f := range m.units {
 		if f.name == name {
 			return
 		}
 	}
-	m.units = append(m.units, &followed{name: name, prefix: prefix})
+	m.units = append(m.units, &followed{name: name, prefix: prefix, added: time.Now()})
 }
 
-// followRun has the meter count the unit a systemd-run process asked for.
-func (m *meter) followRun(pid int) {
-	if m.seenRuns[pid] {
+// followRun has the meter count the unit a systemd-run process asked for. born is when the process started, in the kernel's ticks, so a pid used again is read again.
+func (m *meter) followRun(pid int, born int64) {
+	key := [2]int64{int64(pid), born}
+	if m.seenRuns[key] {
 		return
 	}
 	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
@@ -159,9 +206,9 @@ func (m *meter) followRun(pid int) {
 		return
 	}
 	if m.seenRuns == nil {
-		m.seenRuns = map[int]bool{}
+		m.seenRuns = map[[2]int64]bool{}
 	}
-	m.seenRuns[pid] = true
+	m.seenRuns[key] = true
 	args := strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
 	name, follow := startedUnit(args[1:])
 	switch {
@@ -173,29 +220,75 @@ func (m *meter) followRun(pid int) {
 	}
 }
 
-// unitRoots finds the control group of each unit not yet found and returns the processes of all that are running, and whether a unit was found on this call.
-func (m *meter) unitRoots() (pids []int, found bool) {
+// startedByCommand says every process in pids began no earlier than the command's shell: a unit with an older process was running before the command and is another program's.
+func (m *meter) startedByCommand(pids []int) bool {
+	for _, pid := range pids {
+		if st, ok := m.stat(pid); ok && st.start < m.rootStart {
+			return false
+		}
+	}
+	return true
+}
+
+// unitRoots returns the processes of the followed units that are running, looking first for each unit not yet found. A unit found on this call sets m.joined.
+func (m *meter) unitRoots() (pids []int) {
+	// Without the shell's own start there is nothing to tell the command's units from older ones by.
+	if m.rootStart == 0 {
+		return nil
+	}
 	roots := m.cgroups
 	if roots == nil {
 		roots = cgroupRoots()
 	}
+	kept := m.units[:0]
 	for _, f := range m.units {
-		if f.dir == "" {
-			for _, root := range roots {
-				if f.dir = findUnit(root, f.matches, 4); f.dir != "" {
-					found = true
-					break
-				}
-			}
+		if f.foreign {
+			kept = append(kept, f)
+			continue
 		}
 		if f.dir != "" {
-			pids = append(pids, unitPids(f.dir)...)
+			in := unitPids(f.dir)
+			if len(in) > 0 {
+				pids = append(pids, in...)
+				kept = append(kept, f)
+				continue
+			}
+			// It ended. A name may be started again by the same command; a unit systemd named is gone for good.
+			f.dir = ""
+			if f.prefix {
+				continue
+			}
+		}
+		if f.prefix && time.Since(f.added) > unfoundFor {
+			continue
+		}
+		kept = append(kept, f)
+		for _, root := range roots {
+			dir := findUnit(root, f.matches, 4)
+			if dir == "" {
+				continue
+			}
+			in := unitPids(dir)
+			if len(in) == 0 {
+				break
+			}
+			if !m.startedByCommand(in) {
+				f.foreign = true
+				break
+			}
+			f.dir, m.joined = dir, true
+			pids = append(pids, in...)
+			break
 		}
 	}
-	return pids, found
+	for i := len(kept); i < len(m.units); i++ {
+		m.units[i] = nil
+	}
+	m.units = kept
+	return pids
 }
 
-// unitNames lists the units the meter has found, for the status.
+// unitNames lists the units now counted with the command, for the status.
 func (m *meter) unitNames() []string {
 	var out []string
 	for _, f := range m.units {
@@ -211,6 +304,5 @@ func (m *meter) unitsRunning() bool {
 	if m == nil || len(m.units) == 0 {
 		return false
 	}
-	pids, _ := m.unitRoots()
-	return len(pids) > 0
+	return len(m.unitRoots()) > 0
 }
