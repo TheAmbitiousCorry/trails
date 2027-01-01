@@ -11,7 +11,7 @@ import (
 )
 
 // Version is what initialize reports as serverInfo.version; the release commit bumps it with .claude-plugin/plugin.json.
-const Version = "0.14.1"
+const Version = "0.14.2"
 
 // Mount adds routes to the server's mux behind the same Host and Origin guard as every other route.
 type Mount func(mux *http.ServeMux, guard func(http.Handler) http.Handler)
