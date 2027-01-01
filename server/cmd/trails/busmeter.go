@@ -34,6 +34,13 @@ type meter struct {
 	intervals int
 	// The machine's idle and total CPU time at the first and the latest reading.
 	idle0, all0, idle, all int64
+	// nowCores and nowKB are what the tree used at the latest reading.
+	nowCores float64
+	nowKB    int64
+	// units are the systemd units the command started, counted with it; seenRuns the systemd-run processes already read; cgroups where units are looked for, the machine's own when nil.
+	units    []*followed
+	seenRuns map[int]bool
+	cgroups  []string
 }
 
 func newMeter(root int, now time.Time) *meter {
@@ -42,6 +49,7 @@ func newMeter(root int, now time.Time) *meter {
 
 // procStat is the part of /proc/<pid>/stat the meter reads.
 type procStat struct {
+	name string
 	ppid int
 	// ticks is the CPU time of the process and of every child it has waited for, so a compiler that came and went between two readings is counted through its parent.
 	ticks int64
@@ -60,10 +68,14 @@ func readProcStat(pid int) (procStat, bool) {
 		return procStat{}, false
 	}
 	f := strings.Fields(s[i+1:])
+	open := strings.Index(s, "(")
+	if open < 0 || open > i {
+		return procStat{}, false
+	}
 	if len(f) < 22 { // ppid is field 4 overall, utime 14, stime 15, cutime 16, cstime 17, rss 24
 		return procStat{}, false
 	}
-	st := procStat{}
+	st := procStat{name: s[open+1 : i]}
 	var err1, err2 error
 	st.ppid, err1 = strconv.Atoi(f[1])
 	for _, at := range []int{11, 12, 13, 14} {
@@ -189,15 +201,27 @@ func (m *meter) tick(now time.Time) {
 			children[st.ppid] = append(children[st.ppid], pid)
 		}
 	}
-	if _, ok := stats[m.root]; !ok {
+	unitPids, joined := m.unitRoots()
+	// The shell may be gone while a unit it started still runs.
+	if _, ok := stats[m.root]; !ok && len(unitPids) == 0 {
 		return
 	}
 	var ticks, kb int64
-	for todo := []int{m.root}; len(todo) > 0; {
+	seen := map[int]bool{}
+	for todo := append([]int{m.root}, unitPids...); len(todo) > 0; {
 		pid := todo[0]
-		todo = append(todo[1:], children[pid]...)
-		ticks += stats[pid].ticks
-		kb += memoryKB(pid, stats[pid].pages)
+		todo = todo[1:]
+		st, ok := stats[pid]
+		if !ok || seen[pid] {
+			continue
+		}
+		seen[pid] = true
+		todo = append(todo, children[pid]...)
+		ticks += st.ticks
+		kb += memoryKB(pid, st.pages)
+		if st.name == "systemd-run" {
+			m.followRun(pid)
+		}
 	}
 	idle, all, ok := machineTicks()
 	if m.last.IsZero() {
@@ -208,13 +232,18 @@ func (m *meter) tick(now time.Time) {
 	} else {
 		// A process that left the tree without being waited for takes its time with it: the total never goes back.
 		ticks = max(ticks, m.lastTicks)
-		m.peakCores = max(m.peakCores, float64(ticks-m.lastTicks)/userHZ/now.Sub(m.last).Seconds())
+		// A unit found on this reading brings the time it has used since it started, which is no burst of this second.
+		if !joined {
+			m.nowCores = float64(ticks-m.lastTicks) / userHZ / now.Sub(m.last).Seconds()
+			m.peakCores = max(m.peakCores, m.nowCores)
+		}
 		m.lastTicks = ticks
 		m.intervals++
 	}
 	if ok {
 		m.idle, m.all = idle, all
 	}
+	m.nowKB = kb
 	m.peakKB = max(m.peakKB, kb)
 	m.last = now
 }

@@ -33,6 +33,8 @@ type leaseBody struct {
 	Lease string `json:"lease"`
 	// Sample is what the run used, sent with a release by a holder that measured it. It is read apart from the rest, so one that does not parse costs the measurement and not the release.
 	Sample json.RawMessage `json:"sample"`
+	// Use is what the command uses now, sent with a heartbeat by a holder that measures it.
+	Use *Use `json:"use"`
 }
 
 type forgetBody struct {
@@ -122,7 +124,11 @@ func Handler(b *Bus, saveConfig func(Config) error) http.Handler {
 		if !read(w, r, &body) || !versioned(w, body.V) {
 			return
 		}
-		reply(w, http.StatusOK, map[string]bool{"held": b.Beat(body.Lease)})
+		held := b.Beat(body.Lease)
+		if held && body.Use != nil {
+			b.Tell(body.Lease, *body.Use)
+		}
+		reply(w, http.StatusOK, map[string]bool{"held": held})
 	})
 	mux.HandleFunc("POST /api/bus/release", func(w http.ResponseWriter, r *http.Request) {
 		var body leaseBody

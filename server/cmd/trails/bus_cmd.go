@@ -32,8 +32,8 @@ const (
 	busFallbackAddr = "127.0.0.1:7778"
 	// exitBusy is what `trails bus hold` exits with when the wait ran out: EX_TEMPFAIL, "try again later".
 	exitBusy = 75
-	// busBeat is how often a kept lease tells the bus it is still held, a third of the bus's 45 seconds.
-	busBeat = 15 * time.Second
+	// busBeat is how often a kept lease tells the bus it is still held and what its command uses now: often enough for the page to show a build as it runs, and well inside the bus's 45 seconds.
+	busBeat = 5 * time.Second
 	// busAskWait is how long one ask is left open at the bus, under its 25-second cap.
 	busAskWait = 20 * time.Second
 	// busWatch is how often the keeper looks whether the shell it keeps the lease for is still there.
@@ -460,18 +460,33 @@ func runBusStatus(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintln(stdout)
 	}
+	if s.UseMB > 0 || s.UseCores > 0 {
+		fmt.Fprintf(stdout, "%.1f cores and %d MB used now by the commands below\n", s.UseCores, s.UseMB)
+	}
 	for _, l := range s.Leases {
 		// A lease that costs nothing is there to be measured.
 		if l.CPU == 0 && l.RAMMB == 0 && len(l.Locks) == 0 {
-			fmt.Fprintf(stdout, "watching  %s  %s  (%s)\n", time.Since(l.Granted).Round(time.Second), l.Command, l.Holder)
+			fmt.Fprintf(stdout, "watching  %s%s  %s  (%s)\n", busUse(l.Use), time.Since(l.Granted).Round(time.Second), l.Command, l.Holder)
 			continue
 		}
-		fmt.Fprintf(stdout, "running  %s  %s  %s  (%s)\n", busCharge(l.CPU, l.RAMMB, l.Locks, l.Learned), time.Since(l.Granted).Round(time.Second), l.Command, l.Holder)
+		fmt.Fprintf(stdout, "running  %s  %s%s  %s  (%s)\n", busCharge(l.CPU, l.RAMMB, l.Locks, l.Learned), busUse(l.Use), time.Since(l.Granted).Round(time.Second), l.Command, l.Holder)
 	}
 	for i, w := range s.Queue {
 		fmt.Fprintf(stdout, "waiting  %s  #%d %s  %s  (%s)\n", busCharge(w.CPU, w.RAMMB, w.Locks, w.Learned), i+1, time.Since(w.Since).Round(time.Second), w.Command, w.Holder)
 	}
 	return 0
+}
+
+// busUse prints what a running command uses now, with a gap after it, or nothing before its holder has measured it.
+func busUse(u *bus.Use) string {
+	if u == nil {
+		return ""
+	}
+	out := fmt.Sprintf("using %.1f cores %d MB", u.Cores, u.MB)
+	if len(u.Units) > 0 {
+		out += " with " + strings.Join(u.Units, ", ")
+	}
+	return out + "  "
 }
 
 // busCharge prints what a command is charged: its slots, then its memory, its locks and whether the figures were measured, each only when there is one.
@@ -496,12 +511,16 @@ func (l *lockFlags) String() string     { return strings.Join(*l, ",") }
 func (l *lockFlags) Set(v string) error { *l = append(*l, v); return nil }
 
 // startKeeper runs `trails bus keep` detached; a variable so tests start none.
-var startKeeper = func(addr, lease string, pid int) error {
+var startKeeper = func(addr, lease string, pid int, units []string) error {
 	exe, err := startExe()
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(exe, "bus", "keep", "--addr", addr, "--lease", lease, "--pid", fmt.Sprint(pid))
+	args := []string{"bus", "keep", "--addr", addr, "--lease", lease, "--pid", fmt.Sprint(pid)}
+	for _, u := range units {
+		args = append(args, "--unit", u)
+	}
+	cmd := exec.Command(exe, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return err
@@ -532,7 +551,7 @@ func runBusHold(args []string, stderr io.Writer) int {
 	if lease == "" {
 		return code
 	}
-	if err := startKeeper(addr, lease, *pid); err != nil {
+	if err := startKeeper(addr, lease, *pid, unitsNamedIn(*command)); err != nil {
 		busCall("POST", addr, "/api/bus/release", map[string]any{"v": bus.Version, "lease": lease}, nil, time.Second)
 		fmt.Fprintf(stderr, "trails bus: running without a lease (the keeper did not start: %v)\n", err)
 	}
@@ -750,6 +769,8 @@ func runBusKeep(args []string) int {
 	addr := fs.String("addr", busAddr(), "")
 	lease := fs.String("lease", "", "")
 	pid := fs.Int("pid", 0, "")
+	var units lockFlags
+	fs.Var(&units, "unit", "")
 	if err := fs.Parse(args); err != nil || *lease == "" || *pid <= 0 {
 		return 2
 	}
@@ -762,21 +783,28 @@ func runBusKeep(args []string) int {
 		now, ok := processStart(*pid)
 		return ok && now.Equal(born)
 	}
-	keepLease(*addr, *lease, alive, busWatch, busBeat, newMeter(*pid, time.Now()), nil)
+	m := newMeter(*pid, time.Now())
+	for _, u := range units {
+		m.follow(u, false)
+	}
+	keepLease(*addr, *lease, alive, busWatch, busBeat, m, nil)
 	return 0
 }
 
-// keepLease holds lease until alive reports false, then releases it with what m measured, or with what short reports for a run that ended before m measured anything. It stops early when the bus no longer holds the lease.
+// keepLease holds lease until alive reports false and no systemd unit the command started is still running, then releases it with what m measured, or with what short reports for a run that ended before m measured anything. It stops early when the bus no longer holds the lease.
 func keepLease(addr, lease string, alive func() bool, watch, beat time.Duration, m *meter, short func() *bus.Sample) {
 	body := map[string]any{"v": bus.Version, "lease": lease}
 	last := time.Now()
-	for alive() {
+	for alive() || m.unitsRunning() {
 		if m != nil {
 			m.tick(time.Now())
 		}
 		time.Sleep(watch)
 		if time.Since(last) >= beat {
 			last = time.Now()
+			if m != nil && !m.last.IsZero() {
+				body["use"] = bus.Use{Cores: m.nowCores, MB: int(m.nowKB >> 10), Units: m.unitNames()}
+			}
 			var out struct{ Held bool }
 			if busCall("POST", addr, "/api/bus/beat", body, &out, 2*time.Second) == nil && !out.Held {
 				return

@@ -258,3 +258,14 @@ Rules the design holds:
   Keys and rule matching now read the command without those bodies. Every
   script fed to one program shares a key, which is coarse: a heavy script has
   the next small one queued until ten small runs clear it.
+
+## Deviations, 2027-01-01, work outside the shell
+
+- Agents ran engine tests through `systemd-run`, and the keeper measured a
+  shell that slept: 8 GB of test runs were charged nothing and could never be
+  learned as heavy. The keeper now follows the units a command starts, holds
+  the lease while one runs, and reports what the command uses with each
+  heartbeat. The page's bars changed from what was charged to what is used.
+- Not done: keying a one-off script by its heavy part, so that a script
+  wrapped around `tools/test.sh` meets the cost learned for it.
+

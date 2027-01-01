@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -54,7 +55,7 @@ func TestHoldKeepsTheLeaseUntilTheShellEndsAndTheNextCommandThenRuns(t *testing.
 	kept := make(chan struct{}, 4)
 	oldKeeper := startKeeper
 	t.Cleanup(func() { startKeeper = oldKeeper })
-	startKeeper = func(addr, lease string, pid int) error {
+	startKeeper = func(addr, lease string, pid int, _ []string) error {
 		go func() {
 			keepLease(addr, lease, shellAlive.Load, 10*time.Millisecond, time.Hour, nil, nil)
 			kept <- struct{}{}
@@ -100,7 +101,7 @@ func TestHoldOfAnUnruledCommandIsWatchedAtNoCost(t *testing.T) {
 	oldKeeper := startKeeper
 	t.Cleanup(func() { startKeeper = oldKeeper })
 	kept := 0
-	startKeeper = func(string, string, int) error { kept++; return nil }
+	startKeeper = func(string, string, int, []string) error { kept++; return nil }
 	if code := runBusHold([]string{"--pid", "1", "--command", "./release.sh"}, &bytes.Buffer{}); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
@@ -529,5 +530,60 @@ func TestABusThatDoesNotAnswerIsLeftAloneForAMinute(t *testing.T) {
 	runBusHold([]string{"--pid", "1", "--command", "./release.sh"}, &bytes.Buffer{})
 	if took := time.Since(started); took > 500*time.Millisecond {
 		t.Fatalf("the next hold took %s, want none: the bus is marked down", took)
+	}
+}
+
+func TestTheUnitsACommandStartsAreReadFromItsWords(t *testing.T) {
+	for command, want := range map[string][]string{
+		"systemd-run --user --wait --collect --unit=navvy-ui-r2 tools/test.sh":        {"navvy-ui-r2.service"},
+		"cd web; systemd-run --user -u build.service -p MemoryMax=4G make; sleep 590": {"build.service"},
+		"/usr/bin/systemd-run --user --unit 'nightly' ./run.sh && echo ok":            {"nightly.service"},
+		"systemd-run --user --scope --unit=inline make":                               nil,
+		"systemd-run --user --unit=navvy-$n tools/test.sh":                            nil,
+		"systemd-run --user make":                                                     nil,
+		"systemd-run --user -- make --unit=other":                                     nil,
+		"make dist": nil,
+	} {
+		got := unitsNamedIn(command)
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("unitsNamedIn(%q) = %v, want %v", command, got, want)
+		}
+	}
+}
+
+func TestAUnitIsFoundInsideSlicesAndItsProcessesCounted(t *testing.T) {
+	root := t.TempDir()
+	unit := filepath.Join(root, "app.slice", "app-jobs.slice", "build.service")
+	if err := os.MkdirAll(filepath.Join(unit, "worker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(root, "other.scope", "build.service"), 0o755)
+	os.WriteFile(filepath.Join(unit, "cgroup.procs"), []byte("11\n12\n"), 0o644)
+	os.WriteFile(filepath.Join(unit, "worker", "cgroup.procs"), []byte("13\n"), 0o644)
+	os.MkdirAll(filepath.Join(root, "app.slice", "run-p77-i1.service"), 0o755)
+	os.WriteFile(filepath.Join(root, "app.slice", "run-p77-i1.service", "cgroup.procs"), []byte("21\n"), 0o644)
+
+	m := newMeter(1, time.Now())
+	m.cgroups = []string{root}
+	m.follow("build.service", false)
+	m.follow("build.service", false)
+	m.follow("run-p77-", true)
+	m.follow("absent.service", false)
+	pids, found := m.unitRoots()
+	if !found || fmt.Sprint(pids) != "[11 12 13 21]" {
+		t.Fatalf("unitRoots = %v, found %v: want the four processes of the two units that exist", pids, found)
+	}
+	if got := fmt.Sprint(m.unitNames()); got != "[build.service run-p77-i1.service]" {
+		t.Errorf("unitNames = %s", got)
+	}
+	if _, again := m.unitRoots(); again {
+		t.Error("a unit found before was reported as found again")
+	}
+	if !m.unitsRunning() {
+		t.Error("units with processes must count as running")
+	}
+	os.RemoveAll(filepath.Join(root, "app.slice"))
+	if m.unitsRunning() {
+		t.Error("units whose groups are gone must not count as running")
 	}
 }

@@ -843,3 +843,28 @@ func TestASecondRunKeepsItsPlaceWhenTheFirstEnds(t *testing.T) {
 		t.Fatalf("queue after: %+v, want only the other command", s.Queue)
 	}
 }
+
+func TestWhatARunningCommandUsesIsShownAndSummed(t *testing.T) {
+	b, _ := newBus(t, 4)
+	first := b.Ask(Request{Ticket: "a", Holder: "s1", Command: "./gen.sh"})
+	second := b.Ask(Request{Ticket: "b", Holder: "s2", Command: "./other.sh"})
+	if first.Lease == nil || second.Lease == nil {
+		t.Fatalf("both commands should run at once: %+v %+v", first, second)
+	}
+	b.Tell(first.Lease.ID, Use{Cores: 2.5, MB: 900, Units: []string{"gen.service"}})
+	b.Tell(second.Lease.ID, Use{Cores: 0.5, MB: 100})
+	b.Tell(second.Lease.ID, Use{Cores: -1, MB: 5000})
+	b.Tell("gone", Use{Cores: 9, MB: 9000})
+	s := b.Status()
+	if s.UseCores != 3 || s.UseMB != 1000 {
+		t.Errorf("status shows %.1f cores and %d MB in use, want 3 and 1000", s.UseCores, s.UseMB)
+	}
+	if s.UsedRAMMB != 0 {
+		t.Errorf("what a command uses is not what it was charged: %d MB handed out, want 0", s.UsedRAMMB)
+	}
+	for _, l := range s.Leases {
+		if l.ID == first.Lease.ID && (l.Use == nil || len(l.Use.Units) != 1) {
+			t.Errorf("the lease does not show its use and its unit: %+v", l.Use)
+		}
+	}
+}

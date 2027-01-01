@@ -78,6 +78,16 @@ type Lease struct {
 	Unruled bool      `json:"unruled,omitempty"`
 	Granted time.Time `json:"granted"`
 	Beat    time.Time `json:"beat"`
+	// Use is what the command was measured to use at its holder's last heartbeat; nil until one says.
+	Use *Use `json:"use,omitempty"`
+}
+
+// Use is what a running command uses at one moment, as its holder measured it.
+type Use struct {
+	Cores float64 `json:"cores"`
+	MB    int     `json:"mb"`
+	// Units are the systemd units the command started, whose processes are counted with it.
+	Units []string `json:"units,omitempty"`
 }
 
 // Waiter is a command in the queue. Its ticket is the caller's own id for the request, so a caller that asks again keeps its place.
@@ -182,9 +192,12 @@ type Status struct {
 	Cores   int `json:"cores,omitempty"`
 	TotalMB int `json:"total_mb,omitempty"`
 	// ReserveMB is the free memory a new command must leave, as configured.
-	ReserveMB int      `json:"reserve_mb,omitempty"`
-	Leases    []Lease  `json:"leases"`
-	Queue     []Waiter `json:"queue"`
+	ReserveMB int `json:"reserve_mb,omitempty"`
+	// UseCores and UseMB are what the running commands use now, summed over the leases whose holder measures them.
+	UseCores float64  `json:"use_cores"`
+	UseMB    int      `json:"use_mb"`
+	Leases   []Lease  `json:"leases"`
+	Queue    []Waiter `json:"queue"`
 }
 
 // Bus is the scheduler. Its zero value is not usable; call New.
@@ -605,6 +618,18 @@ func (b *Bus) Beat(id string) bool {
 	return ok
 }
 
+// Tell records what a lease's command uses now. A figure that is no measurement (negative, or not a number) is dropped.
+func (b *Bus) Tell(id string, use Use) {
+	if !(use.Cores >= 0) || use.Cores > 1e6 || use.MB < 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if l, ok := b.leases[id]; ok {
+		l.Use = &use
+	}
+}
+
 // Release ends a lease and reports whether the bus held it. measured, when not nil, is what the run used, and is kept for the next time the command is priced.
 func (b *Bus) Release(id string, measured *Sample) bool {
 	b.mu.Lock()
@@ -811,6 +836,12 @@ func (b *Bus) Status() Status {
 	if b.Idle != nil {
 		if idle, ok := b.Idle(); ok {
 			s.IdleCores = &idle
+		}
+	}
+	for _, l := range s.Leases {
+		if l.Use != nil {
+			s.UseCores += l.Use.Cores
+			s.UseMB += l.Use.MB
 		}
 	}
 	for _, w := range b.queue {
